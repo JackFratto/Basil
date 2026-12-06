@@ -1,0 +1,114 @@
+{
+  "id": "input-drag-orbit",
+  "description": "A left-button drag through the input mapper orbits the camera; the height is unchanged by horizontal drags.",
+  "invariants": [
+    "CAM-001",
+    "INP-001"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      2.0
+    ]
+  },
+  "steps": [
+    {
+      "input": {
+        "type": "pointerDown",
+        "x": 640.0,
+        "y": 360.0,
+        "button": "primary",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerMove",
+        "x": 700.0,
+        "y": 360.0,
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerMove",
+        "x": 700.0,
+        "y": 360.0,
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerMove",
+        "x": 820.0,
+        "y": 360.0,
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerUp",
+        "button": "primary"
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      -16.910769080148555,
+      -36.24949501879842,
+      18.0
+    ],
+    "pivot": [
+      0.0,
+      0.0,
+      2.0
+    ],
+    "forward": [
+      0.39253137289652684,
+      0.8414202795328914,
+      -0.3713906763541037
+    ],
+    "right": [
+      0.9062373754699607,
+      -0.4227692270037134,
+      0.0
+    ],
+    "up": [
+      0.15701254915861074,
+      0.33656811181315655,
+      0.9284766908852593
+    ]
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "id": "turn-in-place",
+  "description": "Turning 90° left in place: the eye stays put and the pivot swings from (0,0,0) to (20,-20,0).",
+  "invariants": [
+    "CAM-019"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      20.0,
+      0.0,
+      10.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "type": "camera",
+        "command": {
+          "type": "turn",
+          "yaw": 1.5707963267948966,
+          "pitch": 0.0
+        }
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      20.0,
+      0.0,
+      10.0
+    ],
+    "pivot": [
+      20.0,
+      -20.0,
+      0.0
+    ],
+    "forward": [
+      5.476786982642026e-17,
+      -0.8944271909999159,
+      -0.4472135954999579
+    ],
+    "right": [
+      -1.0,
+      -6.123233995736766e-17,
+      0.0
+    ],
+    "up": [
+      2.738393491321013e-17,
+      -0.4472135954999579,
+      0.8944271909999159
+    ]
+  }
+}

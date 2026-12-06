@@ -1,0 +1,649 @@
+// Basil scene shaders: every view mode is a drawing on paper. Every position is
+// camera-relative (the eye is at the origin), in meters, with a Z-up world orientation.
+//
+// - Paper: natural white, with fine tooth, fibers and soft tone variation, fixed to the screen (the sheet
+//   doesn't move; the drawing does).
+// - Faces: washes of pigment multiplied into the paper, blotchy like marker or watercolor, with
+//   pigment pooling at the borders. Variation lives in object space, so it doesn't swim.
+// - Outlines: screen-space ink strokes (see `vs_line`) that vary in weight, drift slightly, and
+//   overshoot the corners.
+// - Shade and shadow (render mode): pencil hatching.
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
+    cam_forward: vec4<f32>,
+    cam_right: vec4<f32>,
+    cam_up: vec4<f32>,
+    // xy: eye position modulo the major spacing; z: minor spacing; w: eye height above z = 0
+    grid_a: vec4<f32>,
+    // xy: world origin relative to the eye; z: fade distance; w: quad half-extent
+    grid_b: vec4<f32>,
+    // x: minor-line LOD fade
+    grid_c: vec4<f32>,
+    // xyz: pivot relative to the eye; w: half-size in world units
+    marker: vec4<f32>,
+    // x, y: target size in px; z: 1 if the shader must sRGB-encode its output; w: physical
+    // pixels per logical pixel
+    target_info: vec4<f32>,
+    // xyz: unit direction toward the sun; w: 1 if the shadow map is valid
+    sun: vec4<f32>,
+    // x: ground/eye height (render mode); y: ground quad half-extent; z: 1 = wireframe washes
+    // every face (color by property)
+    scene: vec4<f32>,
+    // rgb: paper color (sRGB)
+    paper: vec4<f32>,
+    // rgb: hull wash color (sRGB); a: opacity
+    hull: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+// Render mode only.
+@group(1) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(1) var shadow_sampler: sampler_comparison;
+
+const INK: vec3<f32> = vec3(0.16, 0.16, 0.19);
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3(0.055)) / 1.055, vec3(2.4));
+    return select(hi, lo, c <= vec3(0.04045));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - vec3(0.055);
+    return select(hi, lo, c <= vec3(0.0031308));
+}
+
+fn emit(c: vec3<f32>, a: f32) -> vec4<f32> {
+    if g.target_info.z > 0.5 {
+        return vec4(linear_to_srgb(c), a);
+    }
+    return vec4(c, a);
+}
+
+/// Rotate `v` by unit quaternion `q` (xyz = vector part, w = scalar).
+fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+fn quad_corner(vi: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 6>(
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0),
+    );
+    return corners[vi];
+}
+
+// ------------------------------------------------------------------ noise
+
+fn hash21(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+    p3 = p3 + vec3(dot(p3, p3.yzx + vec3(33.33)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn hash31(p: vec3<f32>) -> f32 {
+    var p3 = fract(p * 0.1031);
+    p3 = p3 + vec3(dot(p3, p3.zyx + vec3(31.32)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn noise1(x: f32) -> f32 {
+    let i = floor(x);
+    let f = fract(x);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(hash21(vec2(i, 0.0)), hash21(vec2(i + 1.0, 0.0)), u);
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2(1.0, 0.0));
+    let c = hash21(i + vec2(0.0, 1.0));
+    let d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn noise3(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let n000 = hash31(i);
+    let n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+    let n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+    let n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+    let n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+    let n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+    let n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+    let n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+    let x00 = mix(n000, n100, u.x);
+    let x10 = mix(n010, n110, u.x);
+    let x01 = mix(n001, n101, u.x);
+    let x11 = mix(n011, n111, u.x);
+    return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+
+// ------------------------------------------------------------------ paper, wash, hatching
+
+/// Brightness variation of the sheet at a framebuffer position (about ±6%).
+fn paper_grain(frag: vec2<f32>) -> f32 {
+    let p = frag / g.target_info.w; // logical pixels
+    let tooth = noise2(p * 0.9) - 0.5;
+    let fiber = noise2(vec2(p.x * 0.09 + p.y * 0.03, p.y * 0.6)) - 0.5;
+    let cloud = noise2(p * 0.008) * 0.6 + noise2(p * 0.021) * 0.4 - 0.5;
+    return 1.0 + tooth * 0.05 + fiber * 0.03 + cloud * 0.05;
+}
+
+fn paper(frag: vec2<f32>) -> vec3<f32> {
+    return srgb_to_linear(g.paper.rgb) * paper_grain(frag);
+}
+
+/// A wash of `pigment` (sRGB) over the paper: blotchy, pooling toward the face borders.
+fn wash(frag: vec2<f32>, local: vec3<f32>, size: vec3<f32>, lnormal: vec3<f32>, pigment: vec3<f32>, strength: f32, seed: f32) -> vec3<f32> {
+    let wp = (local + vec3(0.5)) * size; // meters from the box's min corner
+    let blot = noise3(wp * 0.45 + vec3(seed * 91.0)) * 0.6 + noise3(wp * 1.7 + vec3(seed * 37.0)) * 0.4;
+    // Distance (physical px) to the borders of this face: only the two in-face axes count.
+    let dist = min(wp, size - wp);
+    let per_px = max(fwidth(wp), vec3(1e-6));
+    let dpx = dist / per_px + abs(lnormal) * 1e6;
+    let border = min(min(dpx.x, dpx.y), dpx.z);
+    let pool = 1.0 - smoothstep(0.0, 7.0 * g.target_info.w, border);
+    let s = clamp(strength * (0.78 + 0.44 * blot) + pool * 0.12, 0.0, 1.0);
+    return paper(frag) * mix(vec3(1.0), srgb_to_linear(pigment), s);
+}
+
+/// Marker-style shading by face orientation: tops light, sides in two darker tones.
+fn marker_tone(n: vec3<f32>) -> f32 {
+    let l = normalize(vec3(0.35, 0.55, 0.76));
+    return mix(0.74, 1.0, smoothstep(-0.6, 0.8, dot(n, l)));
+}
+
+/// Wash strength by emphasis (0 normal, 1 hovered, 2 selected).
+fn emphasis_strength(e: f32, normal: f32) -> f32 {
+    return select(select(normal, normal + 0.12, e > 0.5), 0.86, e > 1.5);
+}
+
+/// Pencil hatching coverage (0..1) for a darkness in 0..1: diagonal strokes that thicken, then
+/// cross-hatch, as it gets darker.
+fn hatch(frag: vec2<f32>, darkness: f32) -> f32 {
+    let p = frag / g.target_info.w;
+    let spacing = 4.5;
+    let drift = (noise2(p * 0.05) - 0.5) * 1.5;
+    let u = (p.x + p.y) * 0.70710678 + drift;
+    let d1 = abs(fract(u / spacing) - 0.5) * spacing;
+    let w1 = 0.35 + darkness * 1.1;
+    var ink = 1.0 - smoothstep(w1 - 0.5, w1 + 0.5, d1);
+    let v = (p.x - p.y) * 0.70710678 - drift;
+    let d2 = abs(fract(v / spacing) - 0.5) * spacing;
+    let w2 = max(darkness - 0.55, 0.0) * 2.0;
+    let cross_ink = (1.0 - smoothstep(w2 - 0.5, w2 + 0.5, d2)) * step(0.001, w2);
+    ink = max(ink, cross_ink);
+    let pressure = 0.7 + 0.3 * noise2(p * 0.11 + vec2(7.0, 3.0));
+    return ink * pressure * smoothstep(0.02, 0.2, darkness);
+}
+
+// ------------------------------------------------------------------ boxes (instanced)
+
+struct BoxIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) offset: vec3<f32>,
+    @location(3) size: vec3<f32>,
+    @location(4) color: vec3<f32>,
+    @location(5) surface: vec2<f32>,
+    @location(6) rotation: vec4<f32>,
+    // x: per-entity seed; y: emphasis (0 normal, 1 hovered, 2 selected); z: opacity
+    @location(7) extra: vec4<f32>,
+};
+
+struct BoxOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) local: vec3<f32>,
+    @location(3) size: vec3<f32>,
+    @location(4) rel: vec3<f32>,
+    @location(5) surface: vec2<f32>,
+    // Face normal in the box's own frame.
+    @location(6) lnormal: vec3<f32>,
+    @location(7) @interpolate(flat) extra: vec4<f32>,
+};
+
+@vertex
+fn vs_box(in: BoxIn) -> BoxOut {
+    var out: BoxOut;
+    let rel = in.offset + rotate(in.rotation, in.pos * in.size);
+    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.normal = rotate(in.rotation, in.normal);
+    out.lnormal = in.normal;
+    out.color = in.color;
+    out.local = in.pos;
+    out.size = in.size;
+    out.rel = rel;
+    out.surface = in.surface;
+    out.extra = in.extra;
+    return out;
+}
+
+// Inspect mode: a wash of each entity's display color, shaded like a marker drawing.
+@fragment
+fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let strength = emphasis_strength(in.extra.y, 0.5);
+    let c = wash(in.clip.xy, in.local, in.size, in.lnormal, in.color, strength, in.extra.x);
+    return emit(c * marker_tone(n), 1.0);
+}
+
+// Inspect mode: entities that don't exist at the current time, as the faintest wash.
+@fragment
+fn fs_ghost(in: BoxOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let a = select(0.09, 0.3, in.extra.y > 0.5);
+    return emit(srgb_to_linear(in.color) * marker_tone(n), a);
+}
+
+// Wireframe mode: a translucent wash colored by component on the nearest faces. Without
+// color-by, only hovered or selected entities get one.
+@fragment
+fn fs_fill(in: BoxOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let p = (in.local + vec3(0.5)) * in.size;
+    let blot = noise3(p * 0.45 + vec3(in.extra.x * 91.0));
+    let base = select(0.0, 0.42, g.scene.z > 0.5);
+    let a = select(base, 0.55, in.extra.y > 0.5) * (0.8 + 0.4 * blot);
+    if a < 0.01 {
+        discard;
+    }
+    return emit(srgb_to_linear(in.color) * marker_tone(n), a);
+}
+
+// Glass (any mode): a thin tint, a touch of sky in it, and more reflection at grazing angles,
+// so a pane reads as glass without hiding what's behind it.
+@fragment
+fn fs_glass(in: BoxOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let to_eye = normalize(-in.rel);
+    let fresnel = pow(1.0 - abs(dot(n, to_eye)), 3.0);
+    let opacity = clamp(in.extra.z, 0.0, 1.0);
+    let sky = vec3(0.93, 0.96, 1.0);
+    let c = mix(srgb_to_linear(in.color), sky, 0.1 + 0.45 * fresnel);
+    let lit = select(0.0, 0.14, in.extra.y > 0.5);
+    let a = clamp(opacity + (1.0 - opacity) * 0.45 * fresnel + lit, 0.0, 0.85);
+    return emit(c, a);
+}
+
+// Wireframe mode: depth only, so hidden lines can be told from visible ones.
+@fragment
+fn fs_depth(in: BoxOut) -> @location(0) vec4<f32> {
+    return vec4(0.0);
+}
+
+// ------------------------------------------------------------------ render mode (shaded drawing)
+
+/// Fraction of sunlight reaching `rel` (1 = lit), 3×3 PCF.
+fn sun_visibility(rel: vec3<f32>, n: vec3<f32>) -> f32 {
+    // Normal offset reduces acne on surfaces facing away from the light.
+    let p = g.light_view_proj * vec4(rel + n * 0.04, 1.0);
+    let ndc = p.xyz / p.w;
+    let uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let depth = ndc.z - 0.0015;
+    var lit = 0.0;
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(-1, -1));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(0, -1));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(1, -1));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(-1, 0));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(0, 0));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(1, 0));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(-1, 1));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(0, 1));
+    lit += textureSampleCompare(shadow_map, shadow_sampler, uv, depth, vec2(1, 1));
+    let outside = any(uv < vec2(0.0)) || any(uv > vec2(1.0)) || ndc.z > 1.0 || g.sun.w < 0.5;
+    return select(lit / 9.0, 1.0, outside);
+}
+
+// Render mode: material washes shaded by the sun, with shade and cast shadow hatched.
+@fragment
+fn fs_box_lit(in: BoxOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let visibility = sun_visibility(in.rel, n);
+    let light = max(dot(n, g.sun.xyz), 0.0) * visibility;
+    let strength = emphasis_strength(in.extra.y, 0.62);
+    var c = wash(in.clip.xy, in.local, in.size, in.lnormal, in.color, strength, in.extra.x);
+    let sky = 0.5 + 0.5 * n.z;
+    c = c * clamp(0.58 + 0.42 * smoothstep(0.0, 0.85, light) + 0.06 * sky, 0.0, 1.0);
+    let dark = (1.0 - smoothstep(0.05, 0.5, light)) * 0.85;
+    c = mix(c, srgb_to_linear(INK), hatch(in.clip.xy, dark) * 0.45);
+    return emit(c, 1.0);
+}
+
+// Shadow map pass: depth only, from the sun.
+@vertex
+fn vs_shadow(in: BoxIn) -> @builtin(position) vec4<f32> {
+    return g.light_view_proj * vec4(in.offset + rotate(in.rotation, in.pos * in.size), 1.0);
+}
+
+// Overlay (tool handles): flat colors with a hint of shape, always on top.
+@fragment
+fn fs_overlay(in: BoxOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let c = srgb_to_linear(in.color) * (0.7 + 0.3 * abs(dot(n, g.cam_forward.xyz)));
+    return emit(c, 1.0);
+}
+
+// Paper: a full-screen triangle behind everything.
+struct PaperOut {
+    @builtin(position) clip: vec4<f32>,
+};
+
+@vertex
+fn vs_paper(@builtin(vertex_index) vi: u32) -> PaperOut {
+    var pts = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+    var out: PaperOut;
+    out.clip = vec4(pts[vi], 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_paper(in: PaperOut) -> @location(0) vec4<f32> {
+    return emit(paper(in.clip.xy), 1.0);
+}
+
+// Ground (render mode): the paper itself, receiving hatched shadows that fade with distance.
+struct GroundOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+};
+
+@vertex
+fn vs_ground(@builtin(vertex_index) vi: u32) -> GroundOut {
+    var out: GroundOut;
+    let rel = vec3(quad_corner(vi) * g.scene.y, -g.scene.x);
+    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.rel = rel;
+    return out;
+}
+
+@fragment
+fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
+    let visibility = sun_visibility(in.rel, vec3(0.0, 0.0, 1.0));
+    let fade = 1.0 - smoothstep(0.08, 0.5, length(in.rel.xy) / g.scene.y);
+    let dark = (1.0 - visibility) * fade;
+    var c = paper(in.clip.xy) * (1.0 - 0.2 * dark);
+    c = mix(c, srgb_to_linear(INK), hatch(in.clip.xy, dark * 0.75) * 0.42);
+    return emit(c, 1.0);
+}
+
+// ------------------------------------------------------------------ hull overlay
+
+struct HullOut {
+    @builtin(position) clip: vec4<f32>,
+};
+
+@vertex
+fn vs_hull(@location(0) pos: vec3<f32>) -> HullOut {
+    var out: HullOut;
+    out.clip = g.view_proj * vec4(pos, 1.0);
+    return out;
+}
+
+// A translucent wash, slightly blotchy like a marker swept over the drawing.
+@fragment
+fn fs_hull(in: HullOut) -> @location(0) vec4<f32> {
+    let p = in.clip.xy / g.target_info.w;
+    let blot = 0.8 + 0.4 * noise2(p * 0.02);
+    return emit(srgb_to_linear(g.hull.rgb), g.hull.a * blot);
+}
+
+// ------------------------------------------------------------------ sketch (flat overlay)
+
+struct SketchOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_sketch(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> SketchOut {
+    var out: SketchOut;
+    out.clip = g.view_proj * vec4(pos, 1.0);
+    // Never clipped by the far plane (guides can run long); the near plane still clips.
+    out.clip.z = min(out.clip.z, out.clip.w * 0.999);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_sketch(in: SketchOut) -> @location(0) vec4<f32> {
+    return emit(srgb_to_linear(in.color.rgb), in.color.a);
+}
+
+// ------------------------------------------------------------------ ink strokes (instanced)
+//
+// Each stroke is a screen-space quad around the projected segment, extended past both ends by
+// the overshoot. The fragment shader measures each pixel's distance along and across the
+// stroke, so weight, drift, dashes and tapered overshoots are all computed per pixel.
+
+struct LineIn {
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    // width, overshoot, dash period (logical px), seed (< 0: precise drafting line)
+    @location(3) style: vec4<f32>,
+};
+
+struct LineOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    // xy: segment start (framebuffer px); zw: unit direction
+    @location(1) @interpolate(flat) seg: vec4<f32>,
+    // half width, length, dash period (physical px), seed
+    @location(2) @interpolate(flat) params: vec4<f32>,
+    @location(3) @interpolate(flat) over: f32,
+};
+
+fn to_framebuffer(c: vec4<f32>) -> vec2<f32> {
+    let size = g.target_info.xy;
+    return vec2((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y);
+}
+
+@vertex
+fn vs_line(@builtin(vertex_index) vi: u32, in: LineIn) -> LineOut {
+    var out: LineOut;
+    var corners = array<vec2<f32>, 6>(
+        vec2(0.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+        vec2(0.0, -1.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
+    );
+    let corner = corners[vi];
+    // Pull depth-tested strokes slightly toward the eye so they win over the faces they lie on.
+    let pull = select(0.9985, 1.0, in.style.w < 0.0);
+    var ca = g.view_proj * vec4(in.a * pull, 1.0);
+    var cb = g.view_proj * vec4(in.b * pull, 1.0);
+    // Clip to the near plane (clip z >= 0).
+    if ca.z < 0.0 && cb.z < 0.0 {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    if ca.z < 0.0 {
+        ca = mix(ca, cb, ca.z / (ca.z - cb.z));
+    }
+    if cb.z < 0.0 {
+        cb = mix(cb, ca, cb.z / (cb.z - ca.z));
+    }
+    let ratio = g.target_info.w;
+    let fa = to_framebuffer(ca);
+    let fb = to_framebuffer(cb);
+    let delta = fb - fa;
+    let len = length(delta);
+    let dir = select(vec2(1.0, 0.0), delta / max(len, 1e-6), len > 1e-4);
+    let nrm = vec2(-dir.y, dir.x);
+    // Short strokes stay delicate: overshoot is at most a third of the stroke, and the pen is
+    // never much wider than a fifth of its length. (Drafted annotation lines are exact.)
+    let hand = in.style.w >= 0.0;
+    let half_w = select(
+        0.5 * in.style.x * ratio,
+        min(0.5 * in.style.x * ratio, max(0.3 * ratio, 0.1 * len)),
+        hand,
+    );
+    let over = select(in.style.y * ratio, min(in.style.y * ratio, 0.3 * len), hand);
+    // Room for anti-aliasing and drift.
+    let reach = half_w + 1.5 * ratio + 1.0;
+    let at_b = corner.x > 0.5;
+    let end = select(ca, cb, at_b);
+    let p = select(fa, fb, at_b) + dir * select(-over - 1.0, over + 1.0, at_b) + nrm * corner.y * reach;
+    let size = g.target_info.xy;
+    let ndc = vec2(p.x / size.x * 2.0 - 1.0, 1.0 - p.y / size.y * 2.0);
+    out.clip = vec4(ndc * end.w, end.z, end.w);
+    out.color = in.color;
+    out.seg = vec4(fa, dir);
+    out.params = vec4(half_w, len, in.style.z * ratio, in.style.w);
+    out.over = over;
+    return out;
+}
+
+@fragment
+fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
+    let ratio = g.target_info.w;
+    let rel = in.clip.xy - in.seg.xy;
+    let dir = in.seg.zw;
+    let along = dot(rel, dir);
+    let across = dot(rel, vec2(-dir.y, dir.x));
+    let len = in.params.y;
+    let seed = in.params.w;
+    let drafted = seed < 0.0;
+    var half_w = in.params.x;
+    var drift = 0.0;
+    if !drafted {
+        // A hand never holds the pen perfectly still: slow drift and pressure changes.
+        let s = along / ratio;
+        drift = (noise1(s * 0.018 + seed * 57.0) - 0.5) * 1.4 * ratio;
+        half_w = half_w * (0.75 + 0.5 * noise1(s * 0.03 + seed * 23.0));
+    }
+    let d = abs(across - drift);
+    var a = 1.0 - smoothstep(half_w - 0.6, half_w + 0.6, d);
+    // Past the corner, the stroke tapers off as the pen lifts.
+    let tail = max(-along, along - len);
+    if tail > 0.0 {
+        a = a * (1.0 - smoothstep(0.0, max(in.over, 0.5), tail));
+    }
+    let dash = in.params.z;
+    if dash > 0.0 {
+        let phase = fract(along / dash);
+        a = a * smoothstep(0.0, 0.06, phase) * (1.0 - smoothstep(0.56, 0.62, phase));
+    }
+    if !drafted {
+        // Tiny strokes are lighter, so small details don't blot.
+        a = a * mix(0.45, 1.0, smoothstep(1.5 * ratio, 12.0 * ratio, len));
+        // Dry ink: a little tooth from the paper shows through.
+        a = a * (0.82 + 0.18 * hash21(floor(in.clip.xy / ratio)));
+    }
+    a = a * in.color.a;
+    if a < 0.004 {
+        discard;
+    }
+    return emit(srgb_to_linear(in.color.rgb), a);
+}
+
+// ------------------------------------------------------------------ drafting grid (z = 0)
+
+struct GridOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel: vec3<f32>,
+};
+
+@vertex
+fn vs_grid(@builtin(vertex_index) vi: u32) -> GridOut {
+    var out: GridOut;
+    let c = quad_corner(vi) * g.grid_b.w;
+    let rel = vec3(c, -g.grid_a.w);
+    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.rel = rel;
+    return out;
+}
+
+fn line_strength(coord: vec2<f32>) -> f32 {
+    let d = max(fwidth(coord), vec2(1e-6));
+    let grid = abs(fract(coord - 0.5) - 0.5) / d;
+    let line = 1.0 - min(min(grid.x, grid.y), 1.0);
+    // Fade lines out once they are closer than a few pixels apart (prevents moiré).
+    let density = max(d.x, d.y);
+    return line * (1.0 - smoothstep(0.12, 0.35, density));
+}
+
+fn axis_strength(v: f32) -> f32 {
+    let d = max(fwidth(v), 1e-6);
+    return 1.0 - min(abs(v) / (d * 1.5), 1.0);
+}
+
+// Light blue lines like engineering paper; the world axes in red and green pencil.
+@fragment
+fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
+    let p = in.rel.xy + g.grid_a.xy;
+    let minor = g.grid_a.z;
+    let l_minor = line_strength(p / minor) * (1.0 - g.grid_c.x);
+    let l_major = line_strength(p / (minor * 10.0));
+    let w = in.rel.xy - g.grid_b.xy; // position relative to the world origin
+    let x_axis = axis_strength(w.y); // the X axis is the line y = 0
+    let y_axis = axis_strength(w.x);
+
+    let dist = length(in.rel.xy);
+    let fade = 1.0 - smoothstep(g.grid_b.z * 0.08, g.grid_b.z * 0.6, dist);
+
+    // Faint, like printed engineering paper: it guides the eye without competing with the ink.
+    var color = vec3(0.30, 0.52, 0.78);
+    var alpha = max(l_minor * 0.11, l_major * 0.26);
+    if x_axis > 0.0 || y_axis > 0.0 {
+        let axis_color = select(vec3(0.22, 0.56, 0.30), vec3(0.78, 0.25, 0.22), x_axis >= y_axis);
+        let s = max(x_axis, y_axis);
+        color = mix(color, axis_color, s);
+        alpha = max(alpha, s * 0.5);
+    }
+    alpha = alpha * fade;
+    if alpha < 0.003 {
+        discard;
+    }
+    return emit(srgb_to_linear(color), alpha);
+}
+
+// ------------------------------------------------------------------ pivot marker (billboard)
+
+struct MarkerOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_marker(@builtin(vertex_index) vi: u32) -> MarkerOut {
+    var out: MarkerOut;
+    let c = quad_corner(vi);
+    let rel = g.marker.xyz + (g.cam_right.xyz * c.x + g.cam_up.xyz * c.y) * g.marker.w;
+    out.clip = g.view_proj * vec4(rel, 1.0);
+    out.uv = c;
+    return out;
+}
+
+@fragment
+fn fs_marker(in: MarkerOut) -> @location(0) vec4<f32> {
+    let r = length(in.uv);
+    let aa = max(fwidth(r), 1e-4);
+    let dot_a = 1.0 - smoothstep(0.30 - aa, 0.30 + aa, r);
+    let ring_a = 1.0 - smoothstep(0.09 - aa, 0.09 + aa, abs(r - 0.78));
+    let halo_a = (1.0 - smoothstep(0.9 - aa, 0.98, r)) * 0.7;
+    let a = max(max(dot_a, ring_a), halo_a);
+    if a < 0.01 {
+        discard;
+    }
+    // Paper halo, red center dot, ink ring.
+    var c = srgb_to_linear(g.paper.rgb);
+    if dot_a > halo_a {
+        c = srgb_to_linear(vec3(0.82, 0.24, 0.18));
+    }
+    if ring_a > dot_a && ring_a > halo_a {
+        c = srgb_to_linear(INK);
+    }
+    return emit(c, a);
+}

@@ -1,0 +1,108 @@
+{
+  "id": "input-rf-elevate",
+  "description": "R rises and F descends along world Z; holding both cancels out.",
+  "invariants": [
+    "CAM-011"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      2.0
+    ]
+  },
+  "steps": [
+    {
+      "input": {
+        "type": "keyDown",
+        "code": "KeyR",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 0.5
+      }
+    },
+    {
+      "input": {
+        "type": "keyDown",
+        "code": "KeyF",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 0.5
+      }
+    },
+    {
+      "input": {
+        "type": "keyUp",
+        "code": "KeyR"
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 0.25
+      }
+    },
+    {
+      "input": {
+        "type": "keyUp",
+        "code": "KeyF"
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      24.0,
+      -32.0,
+      24.462197768561403
+    ],
+    "pivot": [
+      0.0,
+      0.0,
+      8.462197768561404
+    ],
+    "forward": [
+      -0.5570860145311555,
+      0.7427813527082076,
+      -0.3713906763541037
+    ],
+    "right": [
+      0.8000000000000002,
+      0.5999999999999999,
+      0.0
+    ],
+    "up": [
+      -0.2228344058124622,
+      0.29711254108328305,
+      0.9284766908852593
+    ]
+  }
+}

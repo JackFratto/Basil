@@ -1,0 +1,42 @@
+//! # basil-core
+//!
+//! The pure, deterministic heart of the Basil VDC engine. No GPU, no web, no I/O.
+//!
+//! Design rules (see the repository README for the full rationale):
+//! - **Commands in, observations out.** Every mutation is a serializable [`engine::Command`];
+//!   the engine is a deterministic reducer over those commands.
+//! - **The contract is observables.** Tests and bindings inspect [`camera::CameraObservation`],
+//!   never internal state, so implementations can change freely.
+//! - **f64 world.** All world-space math is `f64` ([`coords::Vec3`]). Renderers receive
+//!   camera-relative `f32` data, so survey-scale coordinates never jitter.
+//! - **Z-up, right-handed, meters** ([`coords`]).
+//! - **Time is a dimension** ([`time`]). The scene is always evaluated *at* a timestamp.
+
+pub mod camera;
+pub mod coords;
+pub mod engine;
+pub mod geom;
+pub mod hull;
+pub mod input;
+pub mod manipulator;
+pub mod scene;
+pub mod schedule;
+pub mod sketch;
+pub mod snap;
+pub mod time;
+
+pub use camera::{
+    CameraCommand, CameraError, CameraLimits, CameraModel, CameraObservation, MoveFrame,
+    TurntableCamera, TurntableState, Viewport,
+};
+pub use coords::{Vec3, WORLD_UP};
+pub use engine::{Command, Engine, EngineError, Event};
+pub use geom::{Aabb, Ray};
+pub use hull::{Hull, convex_hull};
+pub use input::{InputBindings, InputEvent, Modifiers, PointerButton};
+pub use manipulator::{Edit, Handle, Manipulator, Tool};
+pub use scene::{
+    Appearance, Entity, EntityId, EntityPatch, Geometry, Group, GroupId, Pose, Predecessor,
+    PropertyValue, Scene, System, props,
+};
+pub use time::{Lifespan, Timestamp};

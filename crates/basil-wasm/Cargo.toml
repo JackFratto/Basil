@@ -1,0 +1,38 @@
+[package]
+name = "basil-wasm"
+description = "JavaScript bindings for Basil. The npm package is generated from this crate by wasm-bindgen (`cargo xtask package`); no hand-written JS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+basil-core.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+basil-web.workspace = true
+basil-render.workspace = true
+basil-session.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+serde-wasm-bindgen.workspace = true
+console_error_panic_hook.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement", "console"] }
+
+[dev-dependencies]
+ts-rs.workspace = true
+basil-render.workspace = true
+basil-session.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
+basil-conformance.workspace = true
+serde_json.workspace = true
+web-sys = { workspace = true, features = ["Document", "Element", "HtmlElement", "CssStyleDeclaration", "Window"] }
+glam.workspace = true

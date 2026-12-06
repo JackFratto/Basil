@@ -1,0 +1,65 @@
+{
+  "id": "orbit-pitch-clamped",
+  "description": "Pitching far past vertical clamps at the pitch limit and the camera does not flip.",
+  "invariants": [
+    "CAM-006",
+    "CAM-005"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      2.0
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "type": "camera",
+        "command": {
+          "type": "orbit",
+          "yaw": 0.0,
+          "pitch": 10.0
+        }
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      0.22557039289945927,
+      -0.300760523865934,
+      -41.079678052477725
+    ],
+    "pivot": [
+      0.0,
+      0.0,
+      2.0
+    ],
+    "forward": [
+      -0.005235921299024337,
+      0.006981228398699119,
+      0.9999619230641713
+    ],
+    "right": [
+      0.8000000000000002,
+      0.5999999999999999,
+      0.0
+    ],
+    "up": [
+      0.5999771538385027,
+      -0.7999695384513372,
+      0.008726535498373897
+    ]
+  }
+}

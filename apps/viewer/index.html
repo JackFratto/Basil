@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Basil Viewer</title>
+    <link data-trunk rel="css" href="style.css" />
+    <link data-trunk rel="rust" data-bin="basil-viewer" />
+  </head>
+  <body>
+    <div class="layout">
+      <section id="blueprint" class="blueprint-pane" hidden aria-label="Blackprint of the selected group">
+        <header class="pane-head">
+          <h2>Blackprint</h2>
+          <span id="blueprint-title" class="muted"></span>
+          <span class="spacer"></span>
+          <button id="blueprint-close" type="button" class="icon" aria-label="Close the blackprint">×</button>
+        </header>
+        <div id="blueprint-sheet" class="blueprint-sheet"></div>
+      </section>
+      <div id="split-blueprint" class="splitter vertical" hidden title="Drag to resize · double-click to reset"></div>
+      <div class="workspace">
+      <main class="stage">
+        <canvas id="viewport" aria-label="3D viewport"></canvas>
+
+        <div class="panel modebar">
+          <div class="tools" role="group" aria-label="Edit tools (select an element first)">
+            <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="true" disabled title="Move — drag an arrow along its axis, a square across a plane, or the center in the view (G cycles tools · Alt moves freely)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5" /></svg>
+            </button>
+            <button id="tool-rotate" type="button" class="tool" data-tool="rotate" aria-pressed="false" disabled title="Rotate — drag a ring; turns step by 15° (G cycles tools · Alt turns freely)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" /><path d="M19.5 3.5v4.5H15" /></svg>
+            </button>
+            <button id="tool-scale" type="button" class="tool" data-tool="scale" aria-pressed="false" disabled title="Scale — drag the grip on a face to move just that face (G cycles tools · Alt sizes freely)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-9h9v9z" /><path d="M12.5 11.5 20 4M14.5 4H20v5.5" /></svg>
+            </button>
+          </div>
+          <button id="insert" type="button" class="tool insert" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="Insert an element: pick one, then it follows the pointer, snapping to other elements; click to place it (I repeats the last one · Esc cancels · hold Alt to place freely)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9.5 11 5.5l7.5 4v7.5L11 21l-7.5-4z M3.5 9.5 11 13.5l7.5-4 M11 13.5V21" /><path d="M19 1.5v6M16 4.5h6" /></svg>
+            <span>Insert</span>
+          </button>
+          <span class="divider" aria-hidden="true"></span>
+          <button id="frame-all" type="button" class="chip" title="Frame everything (Home)">Frame all</button>
+          <button id="toggle-grid" type="button" class="chip" aria-pressed="true" title="Show the drafting grid">Grid</button>
+          <button id="toggle-coords" type="button" class="chip" title="Move the project to UTM-scale coordinates">Local</button>
+        </div>
+        <div id="display" class="panel display" role="toolbar" aria-label="Display (Z opens the wheel)">
+          <div class="segmented" role="group" aria-label="Draw">
+            <button type="button" class="tool" data-mode="wireframe" aria-pressed="false" aria-label="Wireframe" title="Wireframe (1)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z M4 7.5 12 12l8-4.5 M12 12v9" /><path d="M4 16.5 12 12 M12 3v9" stroke-dasharray="2 2" /></svg>
+            </button>
+            <button type="button" class="tool" data-mode="inspect" aria-pressed="true" aria-label="Inspect" title="Inspect (2): marker drawing, with work not yet installed ghosted">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3 3 7v8l7 4 7-4V7z" /><path d="m13.5 13.5 4 9 1.6-3.4 3.4-1.6z" class="filled" /></svg>
+            </button>
+            <button type="button" class="tool" data-mode="render" aria-pressed="false" aria-label="Render" title="Render (3): shaded, with sun and shadows">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" class="filled" /><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7" /></svg>
+            </button>
+          </div>
+          <span class="divider" aria-hidden="true"></span>
+          <div class="segmented" role="group" aria-label="Color">
+            <button type="button" class="tool" data-coloring="element" aria-pressed="true" aria-label="Element colors" title="Element colors: each element's own color or material">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5" class="filled" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" class="filled" /></svg>
+            </button>
+            <button type="button" class="tool" data-coloring="systems" aria-pressed="false" aria-label="System colors" title="System colors (C): structural, HVAC, plumbing, ...">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h18M3 12h18M3 17.5h18" /><circle cx="8" cy="6.5" r="1.8" class="filled" /><circle cx="15" cy="12" r="1.8" class="filled" /><circle cx="10" cy="17.5" r="1.8" class="filled" /></svg>
+            </button>
+            <button type="button" class="tool" data-coloring="status" aria-pressed="false" aria-label="Install status colors" title="Install status: in place, installed this week, upcoming, removed (follows the timeline)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2" /><path d="M3.5 10h17M8 3v4M16 3v4" /><path d="m8.5 15 2.3 2.2 4.7-4.6" /></svg>
+            </button>
+          </div>
+          <span class="divider" aria-hidden="true"></span>
+          <button id="open-wheel" type="button" class="tool" aria-label="Display wheel" title="Display wheel (Z)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2.6" class="filled" /><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4" /></svg>
+          </button>
+        </div>
+        <div id="wheel" class="wheel" hidden></div>
+        <div id="catalog" class="panel catalog" role="menu" aria-label="Insert an element" hidden></div>
+        <div id="legend" class="panel legend" hidden aria-label="Building systems"></div>
+        <div id="dimensions" class="dimensions" aria-hidden="true"></div>
+        <div id="snap-label" class="snap-label" hidden aria-hidden="true"></div>
+        <div id="gizmo-readout" class="readout" hidden aria-live="polite"></div>
+        <div id="tooltip" class="panel tooltip" hidden role="tooltip"></div>
+
+
+        <div id="error" class="panel error" hidden></div>
+      </main>
+
+      <div id="split-drawer" class="splitter horizontal" title="Drag to resize · double-click to reset"></div>
+      <section id="sequence" class="drawer" aria-label="Install sequence and 4D timeline">
+        <header class="drawer-head">
+          <button id="play" type="button" class="play" aria-label="Play the schedule (Space)" title="Play / pause (Space)">▶</button>
+          <output id="date" class="date" aria-live="off">–</output>
+          <h2>Install sequence</h2>
+          <span id="seq-count" class="muted"></span>
+          <span class="muted hint">Drag the ruler to scrub · drag from <span class="port-hint"></span> onto an element: it installs after · drag an element to reschedule · click a link, then Delete</span>
+          <span id="seq-message" class="seq-message" role="status"></span>
+          <span class="spacer"></span>
+          <button id="seq-zoom-out" type="button" class="icon" aria-label="Zoom out">−</button>
+          <button id="seq-zoom-in" type="button" class="icon" aria-label="Zoom in">+</button>
+          <button id="toggle-sequence" type="button" class="icon" aria-expanded="true" aria-label="Collapse the timeline (L)" title="Collapse / expand (L)">▾</button>
+        </header>
+        <div id="seq-scroll" class="seq-scroll">
+          <div id="seq-canvas" class="seq-canvas"></div>
+        </div>
+        <footer id="seq-legend" class="seq-legend" aria-label="Building systems"></footer>
+      </section>
+      </div>
+
+      <div id="split-sidebar" class="splitter vertical" title="Drag to resize · double-click to reset"></div>
+      <aside id="sidebar" class="sidebar" aria-label="Entities">
+        <header class="sidebar-head">
+          <div class="sidebar-title">
+            <h2>Entities</h2>
+            <span class="spacer"></span>
+            <button id="undo" type="button" class="icon" aria-label="Undo" disabled>↶</button>
+            <button id="redo" type="button" class="icon" aria-label="Redo" disabled>↷</button>
+            <button id="new-group" type="button" class="chip" title="New group (inside the selected group)">+ Group</button>
+          </div>
+        </header>
+        <ol id="entity-list" class="entity-list" aria-label="Entities by group, in installation order"></ol>
+        <div id="split-detail" class="splitter horizontal" title="Drag to resize · double-click to reset"></div>
+        <section id="entity-detail" class="detail" hidden aria-live="polite">
+          <header>
+            <h3 id="detail-name"></h3>
+            <button id="detail-close" type="button" class="icon" aria-label="Close">×</button>
+          </header>
+          <p id="detail-error" class="detail-error" role="alert"></p>
+          <div id="detail-body" class="detail-body"></div>
+          <button id="detail-zoom" type="button">Zoom to</button>
+        </section>
+      </aside>
+    </div>
+  </body>
+</html>

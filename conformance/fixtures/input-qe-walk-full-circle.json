@@ -1,0 +1,121 @@
+{
+  "id": "input-qe-walk-full-circle",
+  "description": "Holding W and Q for one full turn (4 s at 90°/s, in uneven ticks) walks a closed circle back to the start.",
+  "invariants": [
+    "CAM-016",
+    "CAM-019"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      2.0
+    ]
+  },
+  "steps": [
+    {
+      "input": {
+        "type": "keyDown",
+        "code": "KeyW",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "keyDown",
+        "code": "KeyQ",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 1.0
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 0.5
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 1.5
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 1.0
+      }
+    },
+    {
+      "input": {
+        "type": "keyUp",
+        "code": "KeyW"
+      }
+    },
+    {
+      "input": {
+        "type": "keyUp",
+        "code": "KeyQ"
+      }
+    },
+    {
+      "input": {
+        "type": "tick",
+        "dt": 0.5
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "pivot": [
+      1.0658141036401503e-14,
+      -5.6358511986241785e-15,
+      2.0
+    ],
+    "forward": [
+      -0.5570860145311555,
+      0.7427813527082076,
+      -0.3713906763541037
+    ],
+    "right": [
+      0.8000000000000002,
+      0.5999999999999999,
+      0.0
+    ],
+    "up": [
+      -0.2228344058124622,
+      0.29711254108328305,
+      0.9284766908852593
+    ]
+  }
+}

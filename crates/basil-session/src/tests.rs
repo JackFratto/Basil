@@ -1,0 +1,1319 @@
+use super::*;
+use basil_core::manipulator::Axis;
+use basil_core::{EntityPatch, Lifespan, PointerButton};
+use glam::DVec3;
+
+const W: f64 = 800.0;
+const H: f64 = 600.0;
+const DAY: i64 = 86_400;
+
+fn none() -> Modifiers {
+    Modifiers::default()
+}
+
+fn shift() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    }
+}
+
+/// Two boxes, a camera looking at them, and an empty outbox.
+fn session() -> Session {
+    let mut s = Session::new();
+    s.set_viewport(W, H).unwrap();
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(12.0, -16.0, 10.0),
+            target: DVec3::ZERO,
+        },
+    })
+    .unwrap();
+    let a = Entity::boxed(
+        1,
+        "A",
+        DVec3::new(0.0, 0.0, 1.0),
+        DVec3::splat(2.0),
+        [1.0; 3],
+    );
+    let b = Entity {
+        lifespan: Lifespan {
+            start: Some(Timestamp(10 * DAY)),
+            end: None,
+        },
+        ..Entity::boxed(
+            2,
+            "B",
+            DVec3::new(6.0, 0.0, 1.0),
+            DVec3::splat(2.0),
+            [1.0; 3],
+        )
+    };
+    s.dispatch(&Command::UpsertEntities {
+        entities: vec![a, b],
+    })
+    .unwrap();
+    s.take_outbox();
+    s
+}
+
+fn screen(s: &Session, p: DVec3) -> (f64, f64) {
+    s.engine()
+        .observe()
+        .project_to_screen(p, &s.engine().viewport())
+        .expect("point in front of the camera")
+}
+
+fn center(s: &Session, id: u32) -> DVec3 {
+    s.engine()
+        .scene()
+        .get(EntityId(id))
+        .unwrap()
+        .world_bounds()
+        .center()
+}
+
+fn down(s: &mut Session, (x, y): (f64, f64), modifiers: Modifiers) {
+    s.input(&InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+        modifiers,
+    })
+    .unwrap();
+}
+
+fn mv(s: &mut Session, (x, y): (f64, f64), modifiers: Modifiers) {
+    s.input(&InputEvent::PointerMove { x, y, modifiers })
+        .unwrap();
+}
+
+fn up(s: &mut Session) {
+    s.input(&InputEvent::PointerUp {
+        button: PointerButton::Primary,
+    })
+    .unwrap();
+}
+
+fn click(s: &mut Session, at: (f64, f64)) {
+    mv(s, at, none());
+    down(s, at, none());
+    up(s);
+}
+
+/// Drag the X-axis move handle by `meters` (projected to screen), returning the drag's end.
+fn drag_x_handle(s: &mut Session, meters: f64, modifiers: Modifiers) {
+    let g = s.gizmo().expect("gizmo on selection");
+    let grab = screen(s, g.axis_point(Axis::X, g.length * 0.75));
+    let to = screen(s, g.axis_point(Axis::X, g.length * 0.75 + meters));
+    mv(s, grab, none());
+    down(s, grab, none());
+    assert!(s.is_editing(), "pressing an arrow starts a gizmo drag");
+    mv(s, to, modifiers);
+    up(s);
+}
+
+// ------------------------------------------------------------------ selection
+
+#[test]
+fn click_selects_highlights_and_pivots() {
+    let mut s = session();
+    let at = screen(&s, center(&s, 1));
+    click(&mut s, at);
+    assert_eq!(s.selection(), Some(EntityId(1)));
+    assert_eq!(s.view().highlight, Some(EntityId(1)));
+    assert!((s.engine().observe().pivot - center(&s, 1)).length() < 1e-9);
+    let out = s.take_outbox();
+    assert!(out.changes.selection);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::CameraChanged { .. })),
+        "the pivot move is reported"
+    );
+}
+
+#[test]
+fn clicking_empty_space_clears_the_selection() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    click(&mut s, (4.0, 4.0));
+    assert_eq!(s.selection(), None);
+}
+
+#[test]
+fn drags_and_shift_clicks_do_not_select() {
+    let mut s = session();
+    let at = screen(&s, center(&s, 1));
+    mv(&mut s, at, none());
+    down(&mut s, at, none());
+    mv(&mut s, (at.0 + 30.0, at.1), none());
+    up(&mut s);
+    assert_eq!(s.selection(), None, "an orbit drag is not a click");
+
+    mv(&mut s, at, none());
+    down(&mut s, at, shift());
+    up(&mut s);
+    assert_eq!(s.selection(), None, "shift+drag pans");
+}
+
+#[test]
+fn inspect_mode_clicks_select_ghosts() {
+    let mut s = session();
+    // B doesn't exist yet at t=0: a ghost in inspect mode, invisible otherwise.
+    let at = screen(&s, center(&s, 2));
+    s.set_view_mode(ViewMode::Render);
+    click(&mut s, at);
+    assert_eq!(s.selection(), None);
+    s.set_view_mode(ViewMode::Inspect);
+    click(&mut s, at);
+    assert_eq!(s.selection(), Some(EntityId(2)));
+}
+
+#[test]
+fn unknown_and_removed_entities_are_not_selected() {
+    let mut s = session();
+    s.select(Some(EntityId(99)));
+    assert_eq!(s.selection(), None);
+    s.select(Some(EntityId(1)));
+    s.dispatch(&Command::ClearScene).unwrap();
+    assert_eq!(s.selection(), None);
+    assert_eq!(s.view().highlight, None);
+}
+
+// ------------------------------------------------------------------ gizmo & history
+
+#[test]
+fn gizmo_drag_moves_the_selection_not_the_camera() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let before = s.engine().scene().get(EntityId(1)).unwrap().pose();
+    let eye = s.engine().observe().eye;
+    s.take_outbox();
+
+    drag_x_handle(&mut s, 1.5, none());
+
+    let after = s.engine().scene().get(EntityId(1)).unwrap().pose();
+    assert!(
+        (after.origin.x - before.origin.x - 1.5).abs() < 1e-6,
+        "{after:?}"
+    );
+    assert_eq!(after.origin.y, before.origin.y);
+    assert_eq!(after.origin.z, before.origin.z);
+    assert_eq!(s.engine().observe().eye, eye, "the camera did not orbit");
+    assert_eq!(
+        s.selection(),
+        Some(EntityId(1)),
+        "releasing a handle is not a click"
+    );
+    assert!(!s.is_editing());
+
+    let out = s.take_outbox();
+    assert_eq!(out.edits.len(), 1);
+    assert_eq!(out.edits[0].before, before);
+    assert_eq!(out.edits[0].after, after);
+    assert!(out.changes.history);
+}
+
+fn alt() -> Modifiers {
+    Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    }
+}
+
+fn origin(s: &Session, id: u32) -> DVec3 {
+    s.engine().scene().get(EntityId(id)).unwrap().origin
+}
+
+#[test]
+fn gizmo_moves_snap_to_the_grid_unless_alt() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    drag_x_handle(&mut s, 1.234, none());
+    let x = origin(&s, 1).x;
+    assert!((x - 1.2).abs() < 1e-9, "snapped to 0.1 m: {x}");
+    drag_x_handle(&mut s, 1.234, alt());
+    let x = origin(&s, 1).x - 1.2;
+    assert!((x - 1.234).abs() < 1e-6, "Alt moves freely: {x}");
+}
+
+#[test]
+fn gizmo_moves_snap_flush_to_other_elements() {
+    let mut s = session();
+    // B (x 5..7) exists from day 10.
+    s.dispatch(&Command::SetTime {
+        time: Timestamp(20 * DAY),
+    })
+    .unwrap();
+    s.select(Some(EntityId(1)));
+    let g = s.gizmo().unwrap();
+    let grab = screen(&s, g.axis_point(Axis::X, g.length * 0.75));
+    // A (x -1..1) slid 3.97 m: its right face 3 cm short of B's left face.
+    let to = screen(&s, g.axis_point(Axis::X, g.length * 0.75 + 3.97));
+    mv(&mut s, grab, none());
+    down(&mut s, grab, none());
+    mv(&mut s, to, none());
+    let snap = s.snap_indicator().expect("B's corner is in reach");
+    assert_eq!(snap.kind, SnapKind::Corner);
+    assert!((snap.point.x - 5.0).abs() < 1e-12);
+    assert!(s.take_outbox().changes.snap);
+    assert!(
+        (origin(&s, 1).x - 4.0).abs() < 1e-9,
+        "flush against B: {}",
+        origin(&s, 1).x
+    );
+    let marked = |s: &mut Session| {
+        s.frame()
+            .sketch
+            .iter()
+            .any(|v| v.color == rgba(super::SNAP_COLOR, 1.0))
+    };
+    assert!(marked(&mut s), "the snap marker is drawn");
+    up(&mut s);
+    assert_eq!(s.snap_indicator(), None, "the marker goes with the drag");
+    assert!(!marked(&mut s));
+    assert!((origin(&s, 1).x - 4.0).abs() < 1e-9);
+    // Hidden elements aren't snapped to.
+    s.undo().unwrap();
+    s.set_hidden(&[EntityId(2)], true).unwrap();
+    s.select(Some(EntityId(1)));
+    let g = s.gizmo().unwrap();
+    let grab = screen(&s, g.axis_point(Axis::X, g.length * 0.75));
+    mv(&mut s, grab, none());
+    down(&mut s, grab, none());
+    mv(&mut s, to, none());
+    assert_eq!(s.snap_indicator(), None);
+    up(&mut s);
+}
+
+#[test]
+fn gizmo_drags_read_out_what_they_did() {
+    use basil_core::Handle;
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    // Hold a handle, drag it `along`, read the readout, let go.
+    let readout = |s: &mut Session, tool: Tool, h: Handle, along: f64, m: Modifiers| {
+        s.set_tool(tool);
+        let g = s.gizmo().unwrap();
+        let (obs, vp) = (s.engine().observe(), s.engine().viewport());
+        let grab = screen(s, g.drag_point(h, &obs, &vp, 0.0).unwrap());
+        let to = screen(s, g.drag_point(h, &obs, &vp, along).unwrap());
+        mv(s, grab, none());
+        assert_eq!(s.gizmo_readout(), None, "nothing to say before the drag");
+        down(s, grab, none());
+        mv(s, to, m);
+        let r = s.gizmo_readout().expect("a readout while dragging");
+        assert_eq!((r.x, r.y), to, "beside the pointer");
+        up(s);
+        assert_eq!(s.gizmo_readout(), None, "gone with the drag");
+        s.undo().unwrap();
+        (r.text, r.axis)
+    };
+    let x = Handle::Axis(Axis::X);
+    assert_eq!(
+        readout(&mut s, Tool::Move, x, 1.2, alt()),
+        ("X +1.20 m".into(), Some(0))
+    );
+    assert_eq!(
+        readout(&mut s, Tool::Move, x, -0.45, alt()),
+        ("X \u{2212}450 mm".into(), Some(0)),
+        "a true minus sign, millimeters under a meter"
+    );
+    assert_eq!(
+        readout(&mut s, Tool::Move, Handle::Plane(Axis::Z), 0.5, alt()),
+        ("X +500 mm  Y +500 mm".into(), None)
+    );
+    let z = Handle::Axis(Axis::Z);
+    assert_eq!(
+        readout(&mut s, Tool::Rotate, z, 0.5, none()).0,
+        "Z +30°",
+        "rotations snap to 15°"
+    );
+    assert_eq!(
+        readout(&mut s, Tool::Rotate, z, -0.5, alt()).0,
+        "Z \u{2212}28.6°"
+    );
+    let top = Handle::Face {
+        axis: Axis::Z,
+        positive: true,
+    };
+    assert_eq!(
+        readout(&mut s, Tool::Scale, top, 0.5, alt()),
+        ("H +500 mm".into(), Some(2))
+    );
+}
+
+#[test]
+fn plane_handles_move_in_two_axes() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let g = s.gizmo().unwrap();
+    let c = g.pose.origin;
+    let at = c + (DVec3::X + DVec3::Y) * (0.34 * g.length);
+    let grab = screen(&s, at);
+    mv(&mut s, grab, none());
+    assert_eq!(s.cursor(), Cursor::Handle);
+    down(&mut s, grab, none());
+    let to = screen(&s, at + DVec3::new(2.0, -1.0, 0.0));
+    mv(&mut s, to, none());
+    up(&mut s);
+    let o = origin(&s, 1);
+    assert!(
+        (o - (c + DVec3::new(2.0, -1.0, 0.0))).length() < 1e-9,
+        "{o:?}"
+    );
+}
+
+#[test]
+fn arrow_keys_nudge_the_selection_in_one_undo_step() {
+    let mut s = session();
+    let key = |s: &Session, code: &str, shift: bool| {
+        s.key_action(
+            code,
+            Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            false,
+        )
+        .unwrap()
+    };
+    // Nothing selected: nothing moves.
+    s.perform(&key(&s, "ArrowRight", false)).unwrap();
+    assert!(!s.can_undo());
+    s.select(Some(EntityId(1)));
+    let start = origin(&s, 1);
+    // The camera looks from (12, -16, 10): screen-right is +X, into the screen is +Y.
+    assert_eq!(s.nudge_direction(NudgeDirection::Right), DVec3::X);
+    assert_eq!(s.nudge_direction(NudgeDirection::Away), DVec3::Y);
+    for _ in 0..3 {
+        s.perform(&key(&s, "ArrowRight", false)).unwrap();
+    }
+    s.perform(&key(&s, "ArrowUp", true)).unwrap();
+    s.perform(&key(&s, "PageUp", false)).unwrap();
+    let moved = origin(&s, 1) - start;
+    assert!(
+        (moved - DVec3::new(0.3, 1.0, 0.1)).length() < 1e-9,
+        "{moved:?}"
+    );
+    assert_eq!(s.undo_label(), Some("Move A"));
+    s.undo().unwrap();
+    assert_eq!(origin(&s, 1), start, "held keys are one step");
+    assert!(!s.can_undo());
+    s.redo().unwrap();
+    assert!((origin(&s, 1) - start - moved).length() < 1e-9);
+}
+
+#[test]
+fn insert_places_a_new_element_on_what_is_under_the_pointer() {
+    let mut s = session();
+    // Close enough that the new element's snap points are well over 10 px from A's.
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(3.0, -5.0, 7.0),
+            target: DVec3::new(0.3, 0.2, 2.0),
+        },
+    })
+    .unwrap();
+    s.perform(&Action::Insert).unwrap();
+    assert!(s.is_inserting());
+    assert_eq!(s.cursor(), Cursor::Place);
+    // Over A's top face (z = 2), away from its snap points.
+    let over = screen(&s, DVec3::new(0.27, 0.23, 2.0));
+    mv(&mut s, over, none());
+    let preview = s.placement().expect("a preview follows the pointer");
+    assert!(
+        (preview.origin.z - 2.5).abs() < 1e-9,
+        "rests on A: {preview:?}"
+    );
+    assert_eq!(preview.size, DVec3::ONE, "a 1 m block");
+    assert_eq!(s.snap_indicator(), None);
+    // On the 0.1 m grid.
+    assert!(
+        (preview.origin.x - 0.3).abs() < 1e-9 && (preview.origin.y - 0.2).abs() < 1e-9,
+        "{preview:?}"
+    );
+    assert!(!s.frame().sketch.is_empty(), "the preview is drawn");
+    // Hovering doesn't highlight while placing; a drag still orbits and places nothing.
+    assert_eq!(s.hover(), None);
+    down(&mut s, over, none());
+    mv(&mut s, (over.0 + 40.0, over.1), none());
+    up(&mut s);
+    assert_eq!(s.engine().scene().len(), 2);
+    assert!(s.is_inserting());
+    // A click places it.
+    let over = screen(&s, DVec3::new(0.27, 0.23, 2.0));
+    click(&mut s, over);
+    assert_eq!(s.engine().scene().len(), 3);
+    assert!(!s.is_inserting());
+    let e = s.engine().scene().get(EntityId(3)).unwrap().clone();
+    assert_eq!(e.name, "Block 1");
+    assert_eq!(s.selection(), Some(EntityId(3)));
+    assert_eq!(s.tool(), Tool::Move);
+    assert!((e.world_bounds().min.z - 2.0).abs() < 1e-9);
+    assert_eq!(e.lifespan.start, Some(Timestamp(0)), "installs today");
+    assert_eq!(s.undo_label(), Some("Insert Block 1"));
+    s.undo().unwrap();
+    assert_eq!(s.engine().scene().len(), 2);
+    assert_eq!(s.selection(), None);
+    s.redo().unwrap();
+    assert_eq!(s.engine().scene().get(EntityId(3)), Some(&e));
+    // Esc cancels the tool (and only that).
+    s.select(Some(EntityId(3)));
+    s.perform(&Action::Insert).unwrap();
+    s.perform(&Action::ClearSelection).unwrap();
+    assert!(!s.is_inserting());
+    assert_eq!(
+        s.selection(),
+        Some(EntityId(3)),
+        "Esc only cancelled the insert"
+    );
+}
+
+#[test]
+fn inserting_snaps_to_corners_and_joins_the_selected_group() {
+    let mut s = session();
+    let g = s.create_group("Plant", None).unwrap();
+    s.select_group(Some(g));
+    s.perform(&Action::Insert).unwrap();
+    // Near A's top corner (1, 1, 2): the new element's bottom center is the closest of its
+    // points to it on screen, and clicks onto it.
+    let near = screen(&s, DVec3::new(0.98, 0.97, 2.0));
+    mv(&mut s, near, none());
+    let snap = s.snap_indicator().expect("snapped");
+    assert_eq!(snap.kind, SnapKind::Corner);
+    let p = s.placement().unwrap();
+    assert!(
+        (p.origin - DVec3::new(1.0, 1.0, 2.5)).length() < 1e-9,
+        "{p:?}"
+    );
+    // Alt places freely.
+    mv(&mut s, near, alt());
+    assert_eq!(s.snap_indicator(), None);
+    mv(&mut s, near, none());
+    click(&mut s, near);
+    let e = s.engine().scene().get(EntityId(3)).unwrap();
+    assert_eq!(e.group, Some(g));
+    assert!((e.origin - DVec3::new(1.0, 1.0, 2.5)).length() < 1e-9);
+}
+
+#[test]
+fn deleting_removes_links_and_undo_restores_them() {
+    let mut s = session();
+    s.link(EntityId(1), EntityId(2)).unwrap();
+    s.select(Some(EntityId(1)));
+    s.perform(&s.key_action("Delete", none(), false).unwrap())
+        .unwrap();
+    assert_eq!(s.engine().scene().len(), 1);
+    assert_eq!(s.selection(), None);
+    assert!(
+        s.engine()
+            .scene()
+            .get(EntityId(2))
+            .unwrap()
+            .predecessors
+            .is_empty(),
+        "no dangling link"
+    );
+    assert_eq!(s.undo_label(), Some("Delete A"));
+    s.undo().unwrap();
+    let b = s.engine().scene().get(EntityId(2)).unwrap();
+    assert_eq!(b.predecessors.len(), 1, "the link is back");
+    assert!(s.engine().scene().get(EntityId(1)).is_some());
+}
+
+#[test]
+fn resizing_keeps_the_element_resting_where_it_was() {
+    let mut s = session();
+    s.set_size(EntityId(1), DVec3::new(3.0, 2.0, 5.0)).unwrap();
+    let e = s.engine().scene().get(EntityId(1)).unwrap();
+    assert_eq!(e.size(), DVec3::new(3.0, 2.0, 5.0));
+    assert!((e.world_bounds().min.z).abs() < 1e-9, "still on the ground");
+    assert_eq!((e.origin.x, e.origin.y), (0.0, 0.0));
+    assert!(s.set_size(EntityId(1), DVec3::new(0.0, 1.0, 1.0)).is_err());
+    assert_eq!(s.undo_label(), Some("Resize A"));
+}
+
+#[test]
+fn undo_and_redo_whole_drags() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let start = s.engine().scene().get(EntityId(1)).unwrap().pose();
+    drag_x_handle(&mut s, 1.0, none());
+    let moved = s.engine().scene().get(EntityId(1)).unwrap().pose();
+    assert!(s.can_undo() && !s.can_redo());
+
+    assert!(s.undo().unwrap());
+    assert_eq!(s.engine().scene().get(EntityId(1)).unwrap().pose(), start);
+    assert!(!s.can_undo() && s.can_redo());
+    assert!(!s.undo().unwrap(), "nothing left to undo");
+
+    assert!(s.redo().unwrap());
+    assert_eq!(s.engine().scene().get(EntityId(1)).unwrap().pose(), moved);
+
+    // A new edit clears the redo stack.
+    s.undo().unwrap();
+    drag_x_handle(&mut s, -1.0, none());
+    assert!(!s.can_redo());
+}
+
+#[test]
+fn deselecting_mid_drag_keeps_the_edit() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let g = s.gizmo().unwrap();
+    let grab = screen(&s, g.axis_point(Axis::X, g.length * 0.75));
+    let to = screen(&s, g.axis_point(Axis::X, g.length * 0.75 + 1.0));
+    mv(&mut s, grab, none());
+    down(&mut s, grab, none());
+    mv(&mut s, to, none());
+    s.perform(&Action::ClearSelection).unwrap();
+    assert!(!s.is_editing());
+    assert!(s.can_undo(), "the partial drag is undoable");
+}
+
+#[test]
+fn outside_edits_clear_history() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    drag_x_handle(&mut s, 1.0, none());
+    // Re-sending identical entities changes nothing, so history stays.
+    let same = s.engine().scene().entities().to_vec();
+    s.dispatch(&Command::UpsertEntities { entities: same })
+        .unwrap();
+    assert!(s.can_undo());
+    // Moving everything (say, to survey coordinates) outside the history invalidates it.
+    s.take_outbox();
+    s.dispatch(&Command::MoveEntities {
+        ids: vec![EntityId(1), EntityId(2)],
+        delta: DVec3::new(1000.0, 0.0, 0.0),
+    })
+    .unwrap();
+    assert!(!s.can_undo());
+    assert!(s.take_outbox().changes.history);
+    assert_eq!(s.selection(), Some(EntityId(1)), "the entity still exists");
+}
+
+// ------------------------------------------------------------------ editing
+
+fn material(s: &Session, id: u32) -> Option<String> {
+    s.engine()
+        .scene()
+        .get(EntityId(id))
+        .and_then(|e| e.text(basil_core::props::MATERIAL))
+        .map(str::to_string)
+}
+
+#[test]
+fn details_edit_with_undo() {
+    let mut s = session();
+    let set = |v: &str| EntityPatch {
+        properties: [(
+            basil_core::props::MATERIAL.to_string(),
+            Some(basil_core::PropertyValue::text(v)),
+        )]
+        .into(),
+        ..EntityPatch::default()
+    };
+    s.update_entity(EntityId(1), set("Oak")).unwrap();
+    assert_eq!(material(&s, 1).as_deref(), Some("Oak"));
+    assert_eq!(s.undo_label(), Some("Edit material"));
+    s.update_entity(EntityId(1), set("Ash")).unwrap();
+    s.undo().unwrap();
+    assert_eq!(material(&s, 1).as_deref(), Some("Oak"));
+    s.undo().unwrap();
+    assert_eq!(material(&s, 1), None);
+    s.redo().unwrap();
+    assert_eq!(material(&s, 1).as_deref(), Some("Oak"));
+    // Removing a property.
+    s.update_entity(
+        EntityId(1),
+        EntityPatch {
+            properties: [(basil_core::props::MATERIAL.to_string(), None)].into(),
+            ..EntityPatch::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(material(&s, 1), None);
+}
+
+#[test]
+fn links_ripple_and_undo_restores_dates() {
+    let mut s = session();
+    // B (day 10) installs after A; give A a date after B's: B is pushed.
+    s.link(EntityId(1), EntityId(2)).unwrap();
+    s.set_install_date(EntityId(1), Timestamp(20 * DAY))
+        .unwrap();
+    let b = s.engine().scene().get(EntityId(2)).unwrap();
+    assert_eq!(
+        b.lifespan.start,
+        Some(Timestamp(21 * DAY)),
+        "pushed to the next day"
+    );
+    s.undo().unwrap();
+    assert_eq!(
+        s.engine().scene().get(EntityId(2)).unwrap().lifespan.start,
+        Some(Timestamp(10 * DAY)),
+        "undo puts the pushed successor back"
+    );
+    // A loop is rejected and leaves no history.
+    let before = s.undo_label().map(str::to_string);
+    assert!(s.link(EntityId(2), EntityId(1)).is_err());
+    assert_eq!(s.undo_label().map(str::to_string), before);
+    s.unlink(EntityId(1), EntityId(2)).unwrap();
+    assert!(
+        s.engine()
+            .scene()
+            .get(EntityId(2))
+            .unwrap()
+            .predecessors
+            .is_empty()
+    );
+}
+
+#[test]
+fn groups_with_undo() {
+    let mut s = session();
+    let level = s.create_group("Level 1", None).unwrap();
+    let services = s.create_group("Services", Some(level)).unwrap();
+    s.move_to_group(&[EntityId(2)], Some(services)).unwrap();
+    let scene = s.engine().scene();
+    assert_eq!(scene.group_label(services).unwrap(), "Level 1 › Services");
+    assert_eq!(scene.members(level).count(), 1);
+    // A group can't move inside itself.
+    assert!(s.move_group(level, Some(services)).is_err());
+    s.rename_group(services, "MEP").unwrap();
+    s.delete_group(services).unwrap();
+    assert_eq!(
+        s.engine().scene().get(EntityId(2)).unwrap().group,
+        Some(level),
+        "members move up when their group is deleted"
+    );
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(s.engine().scene().group(services).unwrap().name, "Services");
+    assert_eq!(
+        s.engine().scene().get(EntityId(2)).unwrap().group,
+        Some(services)
+    );
+}
+
+#[test]
+fn a_failed_edit_rolls_back() {
+    let mut s = session();
+    let r = s.edit(
+        "Two things",
+        &[
+            Command::UpdateEntity {
+                id: EntityId(1),
+                patch: EntityPatch {
+                    name: Some("Renamed".into()),
+                    ..EntityPatch::default()
+                },
+            },
+            Command::Link {
+                from: EntityId(1),
+                to: EntityId(99),
+                lag: None,
+            },
+        ],
+    );
+    assert!(r.is_err());
+    assert_eq!(s.engine().scene().get(EntityId(1)).unwrap().name, "A");
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn cursor_follows_the_gizmo() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let g = s.gizmo().unwrap();
+    let grab = screen(&s, g.axis_point(Axis::X, g.length * 0.75));
+    assert_eq!(s.cursor(), Cursor::Default);
+    mv(&mut s, grab, none());
+    assert_eq!(s.cursor(), Cursor::Handle);
+    down(&mut s, grab, none());
+    assert_eq!(s.cursor(), Cursor::Dragging);
+    up(&mut s);
+    s.pointer_left();
+    assert_eq!(s.cursor(), Cursor::Default);
+}
+
+// ------------------------------------------------------------------ hover
+
+#[test]
+fn hover_tracks_the_pointer_in_every_mode() {
+    let mut s = session();
+    let at = screen(&s, center(&s, 1));
+    mv(&mut s, at, none());
+    assert_eq!(s.hover(), Some(EntityId(1)));
+    assert_eq!(s.hover_point(), Some(at));
+    assert!(s.take_outbox().changes.hover);
+
+    // Moving within the entity still reports (the tooltip follows the pointer).
+    mv(&mut s, (at.0 + 1.0, at.1), none());
+    assert!(s.take_outbox().changes.hover);
+
+    down(&mut s, at, none());
+    assert_eq!(s.hover(), None, "pressing clears hover");
+    mv(&mut s, (at.0 + 20.0, at.1), none());
+    assert_eq!(s.hover(), None, "no hover while dragging");
+    up(&mut s);
+
+    mv(&mut s, at, none());
+    s.pointer_left();
+    assert_eq!(s.hover(), None);
+
+    for mode in [ViewMode::Wireframe, ViewMode::Render] {
+        s.set_view_mode(mode);
+        mv(&mut s, at, none());
+        assert_eq!(s.hover(), Some(EntityId(1)), "{mode:?}");
+    }
+}
+
+#[test]
+fn only_inspect_mode_hovers_ghosts() {
+    let mut s = session();
+    // B doesn't exist yet at t = 0: a ghost in inspect mode, not drawn otherwise.
+    let at = screen(&s, center(&s, 2));
+    mv(&mut s, at, none());
+    assert_eq!(s.hover(), Some(EntityId(2)));
+    s.set_view_mode(ViewMode::Render);
+    assert_eq!(s.hover(), None, "leaving inspect mode drops a ghost hover");
+    mv(&mut s, (at.0 + 1.0, at.1), none());
+    assert_eq!(s.hover(), None);
+}
+
+// ------------------------------------------------------------------ playback
+
+#[test]
+fn playback_advances_and_stops_at_the_end() {
+    let mut s = session();
+    s.set_schedule_range(Some((Timestamp(0), Timestamp(100 * DAY))));
+    s.perform(&Action::TogglePlayback).unwrap();
+    assert!(s.is_playing() && s.wants_ticks());
+    s.take_outbox();
+
+    s.tick(1.0).unwrap();
+    assert_eq!(s.engine().time(), Timestamp(20 * DAY), "20 days per second");
+    assert!(
+        s.take_outbox()
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::TimeChanged { .. }))
+    );
+
+    for _ in 0..10 {
+        s.tick(1.0).unwrap();
+    }
+    assert_eq!(
+        s.engine().time(),
+        Timestamp(100 * DAY),
+        "clamped to the end"
+    );
+    assert!(!s.is_playing());
+    assert!(s.take_outbox().changes.playback);
+
+    // Playing again from the end rewinds.
+    s.perform(&Action::TogglePlayback).unwrap();
+    assert_eq!(s.engine().time(), Timestamp(0));
+}
+
+#[test]
+fn playback_is_frame_rate_independent() {
+    let mut a = session();
+    let mut b = session();
+    for s in [&mut a, &mut b] {
+        s.set_schedule_range(Some((Timestamp(0), Timestamp(1000 * DAY))));
+        s.set_playback_rate(3.0);
+        s.set_playing(true).unwrap();
+    }
+    a.tick(1.0).unwrap();
+    for _ in 0..60 {
+        b.tick(1.0 / 60.0).unwrap();
+    }
+    assert_eq!(a.engine().time(), Timestamp(3));
+    assert_eq!(b.engine().time(), a.engine().time());
+}
+
+#[test]
+fn schedule_range_defaults_to_the_scene() {
+    let s = session();
+    // A has no start; B starts at day 10: a single boundary is not a range.
+    assert_eq!(s.schedule_range(), None);
+    let mut s = Session::new();
+    let e = |id, start, end| Entity {
+        lifespan: Lifespan {
+            start: Some(Timestamp(start)),
+            end,
+        },
+        ..Entity::boxed(id, "e", DVec3::ZERO, DVec3::ONE, [1.0; 3])
+    };
+    s.dispatch(&Command::UpsertEntities {
+        entities: vec![e(1, 5, None), e(2, 50, Some(Timestamp(80)))],
+    })
+    .unwrap();
+    assert_eq!(s.schedule_range(), Some((Timestamp(5), Timestamp(80))));
+}
+
+// ------------------------------------------------------------------ actions & view
+
+#[test]
+fn actions() {
+    let mut s = session();
+    s.perform(&Action::NextTool).unwrap();
+    assert_eq!(s.tool(), Tool::Move, "no tool cycling without a selection");
+    s.select(Some(EntityId(1)));
+    s.perform(&Action::NextTool).unwrap();
+    assert_eq!(s.tool(), Tool::Rotate);
+
+    s.perform(&Action::ToggleSystemColors).unwrap();
+    assert!(s.color_by().is_some());
+    assert_eq!(s.coloring(), Some(Coloring::Systems));
+    assert_eq!(
+        s.view_mode(),
+        ViewMode::Inspect,
+        "coloring doesn't change the mode"
+    );
+    s.perform(&Action::ToggleSystemColors).unwrap();
+    assert!(s.color_by().is_none());
+    assert_eq!(s.coloring(), Some(Coloring::Element));
+
+    s.perform(&Action::ToggleGrid).unwrap();
+    assert!(!s.show_grid());
+
+    s.perform(&Action::SetViewMode {
+        mode: ViewMode::Render,
+    })
+    .unwrap();
+    s.perform(&Action::NextViewMode).unwrap();
+    assert_eq!(s.view_mode(), ViewMode::Render.next());
+
+    s.perform(&Action::FrameSelection).unwrap();
+    let obs = s.engine().observe();
+    assert!((obs.pivot - center(&s, 1)).length() < 1e-9);
+    let out = s.take_outbox();
+    assert!(out.changes.tool && out.changes.view && out.changes.selection);
+}
+
+#[test]
+fn keys_map_to_actions() {
+    let s = session();
+    assert_eq!(
+        s.key_action("Space", none(), false),
+        Some(Action::TogglePlayback)
+    );
+    assert_eq!(
+        s.key_action("KeyW", none(), false),
+        None,
+        "navigation keys are not actions"
+    );
+}
+
+#[test]
+fn changes_that_change_nothing_are_not_reported() {
+    let mut s = session();
+    s.set_view_mode(ViewMode::Inspect);
+    s.set_tool(Tool::Move);
+    s.select(None);
+    s.set_show_grid(true);
+    s.set_playing(false).unwrap();
+    assert!(s.take_outbox().is_empty());
+    assert!(!s.needs_redraw() || s.engine().needs_redraw());
+}
+
+#[test]
+fn frames_include_the_gizmo() {
+    let mut s = session();
+    assert!(s.frame().sketch.is_empty());
+    s.select(Some(EntityId(1)));
+    assert!(!s.frame().sketch.is_empty());
+}
+
+#[test]
+fn the_sample_project_plays_through() {
+    let mut s = Session::new();
+    s.dispatch(&Command::UpsertEntities {
+        entities: basil_sample::reference_scene(DVec3::ZERO),
+    })
+    .unwrap();
+    let start = Timestamp(basil_sample::PROJECT_START);
+    let end = Timestamp(basil_sample::PROJECT_END);
+    s.set_schedule_range(Some((start, end)));
+    s.dispatch(&Command::SetTime { time: start }).unwrap();
+    s.set_playing(true).unwrap();
+    let mut frames = 0;
+    while s.is_playing() {
+        s.tick(1.0 / 60.0).unwrap();
+        frames += 1;
+    }
+    // 200 days at 20 days/s = 10 s.
+    assert!((599..=601).contains(&frames), "{frames} frames");
+    assert_eq!(s.engine().time(), end);
+    let summary = describe::Summary::of(s.engine());
+    assert_eq!(
+        summary.text(),
+        "71 of 73 in place · $707k of $707k installed"
+    );
+}
+
+// ------------------------------------------------------------------ visibility
+
+#[test]
+fn hiding_deselects_and_keeps_history() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    drag_x_handle(&mut s, 1.0, none());
+    assert!(s.can_undo());
+    s.perform(&Action::HideSelection).unwrap();
+    assert!(s.engine().is_hidden(EntityId(1)));
+    assert_eq!(s.selection(), None, "a hidden element can't stay selected");
+    assert!(s.can_undo(), "hiding is a view change, not an edit");
+    assert!(s.take_outbox().changes.visibility);
+    // Clicking where it was no longer finds it.
+    let at = screen(&s, center(&s, 1));
+    click(&mut s, at);
+    assert_ne!(s.selection(), Some(EntityId(1)));
+    s.perform(&Action::ShowAll).unwrap();
+    assert!(s.engine().hidden().is_empty());
+}
+
+#[test]
+fn groups_hide_and_show_together() {
+    let mut s = session();
+    let g = s.create_group("Pair", None).unwrap();
+    s.move_to_group(&[EntityId(1), EntityId(2)], Some(g))
+        .unwrap();
+    assert_eq!(s.group_visibility(g), Visibility::Shown);
+    s.toggle_hidden(EntityId(2)).unwrap();
+    assert_eq!(s.group_visibility(g), Visibility::Mixed);
+    s.toggle_group_hidden(g).unwrap();
+    assert_eq!(
+        s.group_visibility(g),
+        Visibility::Shown,
+        "a mixed group shows all first"
+    );
+    s.toggle_group_hidden(g).unwrap();
+    assert_eq!(s.group_visibility(g), Visibility::Hidden);
+    let rows = describe::outline(s.engine());
+    assert!(rows.iter().all(|r| match r {
+        describe::OutlineRow::Entity { row, .. } => row.hidden,
+        describe::OutlineRow::Group { visibility, .. } => *visibility == Visibility::Hidden,
+    }));
+    assert_eq!(
+        s.key_action(
+            "KeyH",
+            Modifiers {
+                shift: true,
+                ..none()
+            },
+            false
+        ),
+        Some(Action::ShowAll)
+    );
+}
+
+// ------------------------------------------------------------------ catalog, systems, scale
+
+fn close_up(s: &mut Session) {
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(3.0, -5.0, 7.0),
+            target: DVec3::new(0.3, 0.2, 2.0),
+        },
+    })
+    .unwrap();
+}
+
+#[test]
+fn catalog_assets_arrive_described_and_resting_on_the_surface() {
+    let mut s = session();
+    close_up(&mut s);
+    s.perform(&Action::InsertAsset {
+        asset: "doorway".into(),
+    })
+    .unwrap();
+    assert_eq!(s.inserting_asset().map(|a| a.id), Some("doorway"));
+    let over = screen(&s, DVec3::new(0.27, 0.23, 2.0));
+    click(&mut s, over);
+    let door = s.engine().scene().get(EntityId(3)).unwrap().clone();
+    assert_eq!(door.name, "Doorway 1");
+    assert_eq!(door.size(), DVec3::new(1.0, 0.15, 2.2));
+    assert_eq!(door.text(props::SYSTEM), Some("Architectural"));
+    assert!(door.text(props::MATERIAL).unwrap().contains("door"));
+    assert_eq!(
+        door.properties.get(props::COST),
+        Some(&PropertyValue::money(1450.0, "USD"))
+    );
+    assert!(door.appearance.is_some());
+    assert!((door.world_bounds().min.z - 2.0).abs() < 1e-9, "on A's top");
+
+    // A strut leans, and still rests on the surface by its lowest corner.
+    s.perform(&Action::InsertAsset {
+        asset: "strut".into(),
+    })
+    .unwrap();
+    let over = screen(&s, DVec3::new(-0.3, -0.35, 2.0));
+    click(&mut s, over);
+    let strut = s.engine().scene().get(EntityId(4)).unwrap().clone();
+    assert_eq!(strut.name, "Steel strut 1");
+    assert!(
+        strut.rotation.angle_between(glam::DQuat::IDENTITY) > 0.7,
+        "leans 45°"
+    );
+    assert!((strut.world_bounds().min.z - 2.0).abs() < 1e-9);
+    // The Insert key repeats the last asset; unknown assets are refused.
+    s.perform(&Action::Insert).unwrap();
+    assert_eq!(s.inserting_asset().map(|a| a.id), Some("strut"));
+    assert!(
+        s.perform(&Action::InsertAsset {
+            asset: "warp-core".into()
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn systems_can_be_added_recolored_and_assigned() {
+    let mut s = session();
+    assert_eq!(s.systems().len(), 8, "the conventional systems");
+    s.toggle_system_colors();
+    let name = s.add_system("Fire protection", [0.9, 0.1, 0.1]).unwrap();
+    assert_eq!(name, "Fire protection");
+    assert_eq!(s.systems().len(), 9);
+    assert_eq!(
+        s.color_by().unwrap().colors.get("Fire protection"),
+        Some(&[0.9, 0.1, 0.1]),
+        "coloring by system picks it up"
+    );
+    // Same name, other case: recolors, keeps the spelling.
+    assert_eq!(
+        s.add_system("fire PROTECTION", [0.2, 0.2, 0.9]).unwrap(),
+        "Fire protection"
+    );
+    assert_eq!(s.systems().len(), 9);
+    assert_eq!(s.systems()[8].color, [0.2, 0.2, 0.9]);
+    assert!(s.add_system("  ", [0.5; 3]).is_err());
+    assert!(s.add_system("Data", [2.0, 0.0, 0.0]).is_err());
+
+    // Add-and-assign is one step.
+    let color = s.suggest_system_color();
+    assert!(color.iter().all(|c| (0.0..=1.0).contains(c)));
+    s.add_system_for(EntityId(1), "Sprinklers", color).unwrap();
+    assert_eq!(
+        s.engine()
+            .scene()
+            .get(EntityId(1))
+            .unwrap()
+            .text(props::SYSTEM),
+        Some("Sprinklers")
+    );
+    assert_eq!(s.undo_label(), Some("Add system Sprinklers"));
+    s.undo().unwrap();
+    assert!(s.engine().scene().system("Sprinklers").is_none());
+    assert_eq!(
+        s.engine()
+            .scene()
+            .get(EntityId(1))
+            .unwrap()
+            .text(props::SYSTEM),
+        None
+    );
+    s.set_system_color("hvac", [0.0, 0.0, 0.0]).unwrap();
+    assert_eq!(s.engine().scene().system("HVAC").unwrap().color, [0.0; 3]);
+    s.set_system(EntityId(2), Some("HVAC")).unwrap();
+    s.set_system(EntityId(2), None).unwrap();
+    assert_eq!(
+        s.engine()
+            .scene()
+            .get(EntityId(2))
+            .unwrap()
+            .text(props::SYSTEM),
+        None
+    );
+}
+
+#[test]
+fn scaling_changes_one_dimension_only() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    s.set_tool(Tool::Scale);
+    let g = s.gizmo().unwrap();
+    let start = s.engine().scene().get(EntityId(1)).unwrap().pose();
+    // The center is not a handle: dragging it orbits instead.
+    let c = screen(&s, g.pose.origin);
+    mv(&mut s, c, none());
+    assert_eq!(s.cursor(), Cursor::Default);
+    down(&mut s, c, none());
+    assert!(!s.is_editing());
+    mv(&mut s, (c.0 + 60.0, c.1 + 30.0), none());
+    up(&mut s);
+    assert_eq!(s.engine().scene().get(EntityId(1)).unwrap().pose(), start);
+    // An arm stretches its own dimension and nothing else.
+    s.select(None);
+    s.select(Some(EntityId(1)));
+    let g = s.gizmo().unwrap();
+    let top = basil_core::Handle::Face {
+        axis: Axis::Z,
+        positive: true,
+    };
+    let (obs, vp) = (s.engine().observe(), s.engine().viewport());
+    let grab = screen(&s, g.drag_point(top, &obs, &vp, 0.0).unwrap());
+    let to = screen(&s, g.drag_point(top, &obs, &vp, 0.3 * g.length).unwrap());
+    mv(&mut s, grab, none());
+    down(&mut s, grab, none());
+    mv(&mut s, to, none());
+    up(&mut s);
+    let after = s.engine().scene().get(EntityId(1)).unwrap().clone();
+    assert!(after.size().z > start.size.z);
+    assert_eq!(
+        (after.size().x, after.size().y),
+        (start.size.x, start.size.y)
+    );
+    assert!(
+        after.world_bounds().min.z.abs() < 1e-9,
+        "stretching the top keeps the bottom on the ground"
+    );
+}
+
+#[test]
+fn colorings_apply_in_every_mode() {
+    let mut s = session();
+    s.set_view_mode(ViewMode::Render);
+    s.take_outbox();
+    s.perform(&Action::SetColoring {
+        coloring: Coloring::Status,
+    })
+    .unwrap();
+    assert_eq!(s.coloring(), Some(Coloring::Status));
+    assert_eq!(s.view_mode(), ViewMode::Render);
+    assert!(s.take_outbox().changes.view);
+    // B starts on day 10: two days in it's the work front, a month in it's simply in place.
+    let palette = ColorBy::status();
+    let color = |s: &mut Session, id: u32| {
+        let f = s.frame();
+        let i = s
+            .engine()
+            .scene()
+            .entities()
+            .iter()
+            .position(|e| e.id == EntityId(id))
+            .unwrap();
+        f.boxes[i].color
+    };
+    s.dispatch(&Command::SetTime {
+        time: Timestamp(12 * DAY),
+    })
+    .unwrap();
+    assert_eq!(color(&mut s, 2), palette.colors[ColorBy::NEW]);
+    s.dispatch(&Command::SetTime {
+        time: Timestamp(40 * DAY),
+    })
+    .unwrap();
+    assert_eq!(color(&mut s, 2), palette.colors[ColorBy::INSTALLED]);
+    s.perform(&Action::SetColoring {
+        coloring: Coloring::Systems,
+    })
+    .unwrap();
+    assert_eq!(s.color_by().unwrap().key, props::SYSTEM);
+    s.set_color_by(Some(ColorBy {
+        key: "material".into(),
+        ..ColorBy::status()
+    }));
+    assert_eq!(s.coloring(), None, "a custom palette is none of the three");
+}
+
+#[test]
+fn command_d_duplicates_beside_the_original() {
+    let mut s = session();
+    s.link(EntityId(2), EntityId(1)).ok();
+    s.select(Some(EntityId(1)));
+    let cmd = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    let action = s.key_action("KeyD", cmd, false);
+    assert_eq!(action, Some(Action::DuplicateSelection));
+    assert_eq!(
+        s.key_action(
+            "KeyD",
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+            false
+        ),
+        Some(Action::DuplicateSelection),
+        "Ctrl+D elsewhere"
+    );
+    assert_eq!(
+        s.key_action("KeyD", cmd, true),
+        None,
+        "holding it doesn't repeat"
+    );
+    s.perform(&action.unwrap()).unwrap();
+    let a = s.engine().scene().get(EntityId(1)).unwrap().clone();
+    let copy = s.engine().scene().get(EntityId(3)).unwrap().clone();
+    assert_eq!(copy.name, "A 2");
+    assert_eq!(s.selection(), Some(EntityId(3)), "the copy is selected");
+    assert_eq!(
+        (copy.size(), copy.properties.clone()),
+        (a.size(), a.properties.clone())
+    );
+    assert_eq!(copy.predecessors, a.predecessors, "same install logic");
+    // Flush beside it: screen-right is +X from this camera, A is 2 m wide.
+    assert!((copy.origin - (a.origin + DVec3::X * 2.0)).length() < 1e-9);
+    // Again: a row ("A 3"), from the copy.
+    s.perform(&Action::DuplicateSelection).unwrap();
+    assert_eq!(s.engine().scene().get(EntityId(4)).unwrap().name, "A 3");
+    assert_eq!(s.undo_label(), Some("Duplicate A 2"));
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(s.engine().scene().len(), 2);
+}
+
+#[test]
+fn every_sample_element_has_a_type_and_types_are_editable() {
+    let project = basil_sample::reference_project(DVec3::ZERO);
+    for e in &project.entities {
+        assert_ne!(Kind::of(e), Kind::Generic, "{} has no type", e.name);
+    }
+    let kind_of = |name: &str| {
+        Kind::of(
+            project
+                .entities
+                .iter()
+                .find(|e| e.name == name)
+                .expect(name),
+        )
+    };
+    assert_eq!(kind_of("Column A1"), Kind::Column);
+    assert_eq!(kind_of("Supply air main"), Kind::Duct);
+    assert_eq!(kind_of("Tower crane jib"), Kind::Crane);
+
+    let mut s = session();
+    let kind = |s: &Session| Kind::of(s.engine().scene().get(EntityId(1)).unwrap());
+    assert_eq!(kind(&s), Kind::Generic);
+    s.set_kind(EntityId(1), Kind::Beam).unwrap();
+    assert_eq!(kind(&s), Kind::Beam);
+    let rows = describe::entity_list(s.engine());
+    assert_eq!(
+        rows.iter().find(|r| r.id == EntityId(1)).unwrap().kind,
+        Kind::Beam
+    );
+    s.set_kind(EntityId(1), Kind::Generic).unwrap();
+    assert!(
+        !s.engine()
+            .scene()
+            .get(EntityId(1))
+            .unwrap()
+            .properties
+            .contains_key(props::TYPE),
+        "Generic clears the property"
+    );
+    s.undo().unwrap();
+    assert_eq!(kind(&s), Kind::Beam, "each change is one undo step");
+    s.undo().unwrap();
+    assert_eq!(kind(&s), Kind::Generic);
+}

@@ -1,0 +1,79 @@
+{
+  "id": "orbit-off-center-pivot",
+  "description": "Orbiting about a pivot that is not at screen center (as after a double-click pick).",
+  "invariants": [
+    "CAM-002",
+    "CAM-004",
+    "CAM-012"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      30.0,
+      -30.0,
+      20.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "steps": [
+    {
+      "command": {
+        "type": "camera",
+        "command": {
+          "type": "setPivot",
+          "point": [
+            5.0,
+            5.0,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "command": {
+        "type": "camera",
+        "command": {
+          "type": "orbit",
+          "yaw": 0.7,
+          "pitch": -0.2
+        }
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      41.86714540556833,
+      -5.2529929663907,
+      28.030157417963707
+    ],
+    "pivot": [
+      5.0,
+      5.0,
+      0.0
+    ],
+    "forward": [
+      -0.7988687959553692,
+      0.06838825720431546,
+      -0.5976049641070389
+    ],
+    "right": [
+      0.08529440196032735,
+      0.9963557923724989,
+      0.0
+    ],
+    "up": [
+      -0.5954271675386075,
+      0.050972358022032774,
+      0.8017906876951271
+    ]
+  }
+}

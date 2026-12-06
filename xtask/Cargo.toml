@@ -1,0 +1,10 @@
+[package]
+name = "xtask"
+description = "Project automation for Basil, in Rust: `cargo xtask help`."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+thirtyfour.workspace = true
+tokio.workspace = true

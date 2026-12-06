@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    name: Native · contract, render invariants, lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Software Vulkan (Mesa lavapipe) for headless render tests
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: >
+          cargo clippy --target wasm32-unknown-unknown --all-targets
+          -p basil-render -p basil-session -p basil-sample -p basil-web -p basil-wasm
+          -p basil-viewer -- -D warnings
+      - name: Tests (conformance suite, fixtures, render invariants, drift checks)
+        run: cargo xtask test --native
+        env:
+          BASIL_REQUIRE_GPU: "1"
+      - name: Generated files are committed and current
+        run: git diff --exit-code -- docs/invariants.md crates/basil-wasm/src/types.d.ts conformance/fixtures
+
+  browser:
+    name: Browser · WASM in Chrome, WebDriver end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130,trunk
+      # GitHub's Ubuntu image ships Chrome with a matching chromedriver in $CHROMEWEBDRIVER.
+      - run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo xtask test --browser
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: target/e2e
+
+  desktop:
+    name: Desktop · gpui app (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # gpui is a macOS-only dependency of basil-desktop, so only this job compiles it.
+      - run: cargo clippy -p basil-desktop --all-targets -- -D warnings
+      - run: cargo test -p basil-desktop -p basil-session

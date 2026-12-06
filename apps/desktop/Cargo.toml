@@ -1,0 +1,24 @@
+[package]
+name = "basil-desktop"
+description = "Basil desktop (spike): the shared basil-session in a native gpui window, with the wgpu viewport embedded."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+basil-core.workspace = true
+basil-session.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+basil-render.workspace = true
+basil-sample.workspace = true
+glam.workspace = true
+pollster.workspace = true
+# Pinned: gpui's API changes between releases. `runtime_shaders` compiles gpui's Metal shaders
+# when the app starts instead of at build time, so building doesn't need Xcode's optional Metal
+# toolchain download.
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+# Must match gpui's `image` (RenderImage frames are `image::Frame`s).
+image = { version = "0.25", default-features = false }

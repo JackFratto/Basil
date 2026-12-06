@@ -1,0 +1,12 @@
+[package]
+name = "basil-sample"
+description = "Basil sample data: a small 4D construction project (structure, services, finishes, schedule, costs, materials) shared by the demo apps and tests."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+basil-core.workspace = true
+glam.workspace = true

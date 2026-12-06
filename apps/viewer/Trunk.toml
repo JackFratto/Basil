@@ -1,0 +1,11 @@
+# `cargo xtask dev` (trunk serve) and `cargo xtask build` (trunk build --release).
+[build]
+target = "index.html"
+dist = "dist"
+
+[serve]
+port = 5173
+
+[watch]
+# Rebuild on engine changes too, not just the app.
+watch = [".", "../../crates"]

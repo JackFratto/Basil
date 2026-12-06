@@ -1,0 +1,20 @@
+[package]
+name = "basil-conformance"
+description = "The Basil migration contract: invariant registry, generic conformance suites, and language-neutral fixture replay."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["suite"]
+# The property-based suites (`camera_conformance!`, `engine_conformance!`). Without this feature
+# the crate is only the registry and fixtures, and it builds for wasm32 (browser fixture replay).
+suite = ["dep:proptest"]
+
+[dependencies]
+basil-core.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+proptest = { workspace = true, optional = true }

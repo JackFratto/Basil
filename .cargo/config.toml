@@ -1,0 +1,7 @@
+[alias]
+# Project automation lives in Rust: `cargo xtask help`.
+xtask = "run --quiet --package xtask --"
+
+[target.wasm32-unknown-unknown]
+# `cargo test --target wasm32-unknown-unknown` runs wasm-bindgen tests in a headless browser.
+runner = "wasm-bindgen-test-runner"

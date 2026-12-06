@@ -1,0 +1,26 @@
+[package]
+name = "basil-render"
+description = "Basil renderer: backend-agnostic Renderer trait plus a wgpu backend (WebGL2 in the browser, native for headless tests)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+basil-core.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+thiserror.workspace = true
+log.workspace = true
+serde.workspace = true
+ts-rs.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgl", "wgsl"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, features = ["wgsl", "metal", "vulkan", "dx12", "gles"] }
+
+[dev-dependencies]
+pollster.workspace = true
+png.workspace = true

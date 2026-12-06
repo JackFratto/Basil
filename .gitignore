@@ -1,0 +1,6 @@
+/target
+apps/viewer/dist/
+crates/basil-render/tests/output/
+.DS_Store
+*.log
+.env*

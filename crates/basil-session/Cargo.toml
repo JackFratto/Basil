@@ -1,0 +1,20 @@
+[package]
+name = "basil-session"
+description = "Basil interactive session: selection, transform gizmo, undo/redo, 4D playback, view state and app actions over the engine. Platform-neutral; shared by the browser and desktop hosts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+basil-core.workspace = true
+basil-render.workspace = true
+glam.workspace = true
+serde.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+basil-sample.workspace = true
+serde_json.workspace = true
+pollster.workspace = true
+png.workspace = true
