@@ -6,6 +6,11 @@
 //! provides a chromedriver matching the local Chrome.
 
 #![cfg(not(target_arch = "wasm32"))]
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test helpers: a panic is a failed test"
+)]
 
 use basil_core::CameraObservation;
 use glam::DVec3;

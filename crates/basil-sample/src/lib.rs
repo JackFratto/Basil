@@ -174,7 +174,11 @@ impl Builder {
 
     /// Install logic: `id` installs after each of `predecessors` (the next day at the earliest).
     fn after(&mut self, id: EntityId, predecessors: &[EntityId]) {
-        let e = self.out.iter_mut().find(|e| e.id == id).unwrap();
+        let e = self
+            .out
+            .iter_mut()
+            .find(|e| e.id == id)
+            .expect("after() names an element added earlier");
         e.predecessors
             .extend(predecessors.iter().map(|p| Predecessor {
                 id: *p,
@@ -616,7 +620,9 @@ pub fn reference_project(offset: DVec3) -> Project {
         day(175),
         None,
     );
-    b.after(lobby, &[first_office_partition.unwrap()]);
+    let first_office_partition =
+        first_office_partition.expect("every office floor adds partitions");
+    b.after(lobby, &[first_office_partition]);
     Project {
         groups: b.groups,
         entities: b.out,

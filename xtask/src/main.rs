@@ -1,5 +1,11 @@
 //! `cargo xtask <command>`: Basil project automation, in Rust (no Node, no shell scripts).
 
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a CLI reports to its terminal"
+)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -54,7 +60,7 @@ fn main() -> ExitCode {
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .unwrap()
+        .expect("xtask lives one level below the workspace root")
         .to_path_buf()
 }
 
@@ -233,7 +239,7 @@ fn package() -> Result {
     c.current_dir(root()).args([
         "target/wasm32-unknown-unknown/release/basil_wasm.wasm",
         "--out-dir",
-        out.to_str().unwrap(),
+        out.to_str().ok_or("target dir path is not UTF-8")?,
         "--out-name",
         "basil",
         "--target",

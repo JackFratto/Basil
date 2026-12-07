@@ -984,11 +984,12 @@ impl Session {
 
     /// Change an entity's details (name, dates, properties). Undoable.
     pub fn update_entity(&mut self, id: EntityId, patch: EntityPatch) -> Result<(), EngineError> {
-        let label = match (&patch.name, &patch.lifespan, patch.properties.len()) {
-            (Some(_), None, 0) => "Rename".to_string(),
-            (None, Some(_), 0) => "Reschedule".to_string(),
-            (None, None, 1) => {
-                let key = patch.properties.keys().next().unwrap();
+        // The first two property keys tell none, exactly one, or more.
+        let mut keys = patch.properties.keys();
+        let label = match (&patch.name, &patch.lifespan, keys.next(), keys.next()) {
+            (Some(_), None, None, _) => "Rename".to_string(),
+            (None, Some(_), None, _) => "Reschedule".to_string(),
+            (None, None, Some(key), None) => {
                 format!("Edit {}", describe::label(key).to_lowercase())
             }
             _ => "Edit details".to_string(),

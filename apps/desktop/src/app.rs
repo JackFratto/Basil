@@ -12,6 +12,12 @@
 //! zero-copy alternative (sharing an IOSurface-backed texture with gpui's Metal renderer) needs
 //! a gpui patch or fork, since gpui's `surface` primitive only accepts video-format buffers.
 
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the desktop spike logs and reports benchmarks to the terminal it runs in"
+)]
+
 use crate::keys;
 use basil_core::{CameraCommand, Command, InputEvent, Modifiers, PointerButton, Timestamp, Tool};
 use basil_render::{PixelLayout, Renderer, ViewMode, WgpuRenderer};

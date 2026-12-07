@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::{env, fs, path::Path};
 
 fn main() {
-    let dir =
-        Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../conformance/fixtures");
+    let dir = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"))
+        .join("../../conformance/fixtures");
     println!("cargo:rerun-if-changed={}", dir.display());
     let mut files: Vec<_> = fs::read_dir(&dir)
         .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
@@ -16,8 +16,11 @@ fn main() {
     let mut out = String::from("&[\n");
     for f in &files {
         println!("cargo:rerun-if-changed={}", f.display());
-        let name = f.file_name().unwrap().to_string_lossy();
-        let abs = fs::canonicalize(f).unwrap();
+        let name = f
+            .file_name()
+            .expect("a directory entry has a name")
+            .to_string_lossy();
+        let abs = fs::canonicalize(f).expect("a listed fixture exists");
         let _ = writeln!(
             out,
             "    ({name:?}, include_str!({:?})),",
@@ -26,8 +29,8 @@ fn main() {
     }
     out.push(']');
     fs::write(
-        Path::new(&env::var("OUT_DIR").unwrap()).join("fixtures.rs"),
+        Path::new(&env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("fixtures.rs"),
         out,
     )
-    .unwrap();
+    .expect("OUT_DIR is writable");
 }

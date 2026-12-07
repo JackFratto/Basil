@@ -281,7 +281,9 @@ pub fn outline(engine: &Engine) -> Vec<OutlineRow> {
     while let Some(item) = work.pop() {
         match item {
             Item::Group(id, depth) => {
-                let g = scene.group(id).unwrap();
+                let g = scene
+                    .group(id)
+                    .expect("child_groups lists only groups in the scene");
                 let m = members(id);
                 let currency = m
                     .iter()

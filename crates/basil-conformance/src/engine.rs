@@ -1,5 +1,10 @@
 //! Engine, 4D, and input conformance checks.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "conformance checks run inside tests: a panic is a failed check, like assert!"
+)]
+
 use crate::camera::{any_button, setup_engine};
 use crate::strategies::{check, setup, vec3};
 use crate::{close, close_f, fail, tol};

@@ -85,6 +85,26 @@ redundant_closure_for_method_calls = "allow"
 single_match_else = "allow"
 struct_excessive_bools = "allow"
 unused_self = "allow"
+# Restriction lints Basil adds. Tests may unwrap, panic and print (clippy.toml).
+# No crashes on bad input and no placeholders: return an error, use a default, or `expect` with
+# a message that says why the value is always there (and `?` inside a fn returning Result).
+panic = "warn"
+string_slice = "warn" # byte-index slicing panics inside a UTF-8 character: use `.get(..)`
+todo = "warn"
+unimplemented = "warn"
+unwrap_in_result = "warn"
+unwrap_used = "warn"
+# No debugging leftovers. Libraries report through `log` or return values; a binary that talks
+# to a terminal opts in with a crate-level `#![expect(clippy::print_stderr, reason = "...")]`.
+dbg_macro = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+# Every exception is an `#[expect]` with a reason, so it is visible in review and fails once
+# it no longer applies (a stale `#[allow]` lingers forever).
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# One module layout: `foo/mod.rs`, never `foo.rs` beside `foo/`.
+self_named_module_files = "warn"
 
 [profile.release]
 opt-level = "s"
