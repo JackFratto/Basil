@@ -255,8 +255,13 @@ fn angle_delta(a: f64, b: f64) -> f64 {
 }
 
 // ------------------------------------------------------------------ tests
+//
+// The tests run on a multi-thread runtime. A test that panics drops its `Page` without
+// `close()`, and thirtyfour then ends the session synchronously, blocking the thread it runs on.
+// On a single-thread runtime nothing else can drive the WebDriver connection, so the teardown
+// waits out a 120 s timeout. With spare worker threads it takes about a second.
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn boots_and_renders_a_non_blank_frame() {
     let page = open().await;
@@ -288,7 +293,7 @@ async fn boots_and_renders_a_non_blank_frame() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn left_drag_orbits_at_constant_height() {
     // CAM-001 through the real input path.
@@ -310,7 +315,7 @@ async fn left_drag_orbits_at_constant_height() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn right_drag_pans_without_rotating() {
     let page = open().await;
@@ -331,7 +336,7 @@ async fn right_drag_pans_without_rotating() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn wheel_zooms_toward_the_point_under_the_cursor() {
     let page = open().await;
@@ -374,7 +379,7 @@ async fn wheel_zooms_toward_the_point_under_the_cursor() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn double_click_sets_the_pivot_without_moving_the_camera() {
     let page = open().await;
@@ -417,7 +422,7 @@ async fn double_click_sets_the_pivot_without_moving_the_camera() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn wasd_walks_at_constant_height() {
     let page = open().await;
@@ -500,7 +505,7 @@ impl Page {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn q_and_e_turn_in_place() {
     // CAM-019 through the real keyboard path.
@@ -527,7 +532,7 @@ async fn q_and_e_turn_in_place() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn r_and_f_move_vertically_and_home_frames_all() {
     let page = open().await;
@@ -555,7 +560,7 @@ async fn r_and_f_move_vertically_and_home_frames_all() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn timeline_scrubbing_changes_what_exists() {
     // 4D: the sequence drawer is the timeline. Its ruler scrubs: Home/End jump to the ends of
@@ -611,7 +616,7 @@ async fn timeline_scrubbing_changes_what_exists() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn idle_viewer_draws_no_frames() {
     let page = open().await;
@@ -622,7 +627,7 @@ async fn idle_viewer_draws_no_frames() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn survey_scale_coordinates_render_identically() {
     // REN-003 and CAM-017 end to end: move the project to UTM coordinates.
@@ -708,7 +713,7 @@ impl Page {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn entity_panel_lists_selects_and_highlights() {
     let page = open().await;
@@ -834,7 +839,7 @@ async fn entity_panel_lists_selects_and_highlights() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn space_plays_and_pauses_the_schedule() {
     let page = open().await;
@@ -928,7 +933,7 @@ impl Page {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn display_switcher_and_hotkeys_select_modes() {
     let page = open().await;
@@ -964,7 +969,7 @@ async fn display_switcher_and_hotkeys_select_modes() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn wireframe_colors_faces_by_system() {
     let page = open().await;
@@ -1016,7 +1021,7 @@ async fn wireframe_colors_faces_by_system() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn inspect_hover_shows_cost_and_placement_order() {
     let page = open().await;
@@ -1107,7 +1112,7 @@ async fn inspect_hover_shows_cost_and_placement_order() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn hover_dimensions_in_every_mode() {
     let page = open().await;
@@ -1140,7 +1145,7 @@ async fn hover_dimensions_in_every_mode() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn render_mode_is_a_shaded_drawing_on_paper() {
     let page = open().await;
@@ -1354,7 +1359,7 @@ impl Page {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn click_selects_in_the_viewport_and_escape_clears() {
     let page = open().await;
@@ -1375,7 +1380,7 @@ async fn click_selects_in_the_viewport_and_escape_clears() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn move_tool_drags_along_an_axis_with_undo_and_snapping() {
     let page = open().await;
@@ -1455,7 +1460,7 @@ async fn move_tool_drags_along_an_axis_with_undo_and_snapping() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn rotate_and_scale_tools() {
     let page = open().await;
@@ -1660,7 +1665,7 @@ impl Page {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn groups_nest_and_elements_move_between_them() {
     let page = open().await;
@@ -1743,7 +1748,7 @@ async fn groups_nest_and_elements_move_between_them() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn details_are_editable_and_undoable() {
     let page = open().await;
@@ -1802,7 +1807,7 @@ async fn details_are_editable_and_undoable() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn sequence_editor_links_reschedules_and_unlinks() {
     let page = open().await;
@@ -1955,7 +1960,7 @@ impl Page {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn clicking_a_group_shows_its_box_and_blackprint() {
     let page = open().await;
@@ -2046,7 +2051,7 @@ async fn clicking_a_group_shows_its_box_and_blackprint() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn panels_resize_and_remember_their_size() {
     let page = open().await;
@@ -2099,7 +2104,7 @@ async fn panels_resize_and_remember_their_size() {
 /// Resizing the viewport never paints it blank. Setting a canvas's size clears it, and a resize
 /// is noticed after layout, just before the browser paints; so the viewer must draw right away
 /// rather than on the next animation frame, or every frame of a drag shows an empty canvas.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn resizing_never_paints_the_viewport_blank() {
     let page = open().await;
@@ -2150,7 +2155,7 @@ async fn resizing_never_paints_the_viewport_blank() {
 
 // ------------------------------------------------------------------ show / hide, timeline collapse
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn elements_and_groups_hide_and_show() {
     let page = open().await;
@@ -2240,7 +2245,7 @@ async fn elements_and_groups_hide_and_show() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn timeline_collapses_when_dragged_too_small() {
     let page = open().await;
@@ -2265,7 +2270,7 @@ async fn timeline_collapses_when_dragged_too_small() {
 
 // ------------------------------------------------------------------ snapping, nudging, insert
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn moves_snap_onto_other_elements_and_arrow_keys_nudge() {
     let page = open().await;
@@ -2351,7 +2356,7 @@ async fn moves_snap_onto_other_elements_and_arrow_keys_nudge() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn insert_places_an_element_and_delete_removes_it() {
     let page = open().await;
@@ -2456,7 +2461,7 @@ async fn insert_places_an_element_and_delete_removes_it() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn catalog_assets_and_new_systems() {
     let page = open().await;
@@ -2617,7 +2622,7 @@ async fn catalog_assets_and_new_systems() {
     page.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn z_opens_the_display_wheel() {
     let page = open().await;
