@@ -22,6 +22,8 @@ cargo xtask <command>
   lint       fmt check + clippy on native and wasm32, every warning denied. CI, the pre-commit
              hook and agents all run this
   precommit  What the git pre-commit hook runs: `lint`, if the commit touches Rust or Cargo files
+  agent-hook post-edit | stop: what coding agents' hooks run (Claude Code: .claude/settings.json).
+             post-edit formats; stop fails (exit 2) while `lint` fails on uncommitted changes
   dev      Serve the demo viewer with live reload (trunk serve) on http://localhost:5173
   desktop    Run the native desktop app (gpui, macOS). BASIL_BENCH=<frames> orbits and
              reports frame costs, then exits
@@ -44,6 +46,7 @@ fn main() -> ExitCode {
         Some("hooks") => hooks(),
         Some("lint") => lint(),
         Some("precommit") => precommit(),
+        Some("agent-hook") => return agent_hook(&rest),
         Some("dev") => dev(&rest),
         Some("desktop") => desktop(&rest),
         Some("build") => build(),
@@ -421,12 +424,7 @@ fn clippy(args: &[&str]) -> Result {
 /// only part of your changes, the unstaged part is checked too.
 fn precommit() -> Result {
     let staged = git(&["diff", "--cached", "--name-only"]).unwrap_or_default();
-    let rust = staged.lines().map(Path::new).any(|f| {
-        f.extension().is_some_and(|x| x == "rs" || x == "toml")
-            || f.ends_with("Cargo.lock")
-            || f.starts_with(".cargo")
-    });
-    if !rust {
+    if !touches_rust(staged.lines()) {
         eprintln!("pre-commit: no Rust or Cargo files staged, nothing to lint");
         return Ok(());
     }
@@ -436,6 +434,79 @@ fn precommit() -> Result {
              fixes, and commit again."
         )
     })
+}
+
+/// Whether any of `paths` is a file the Rust build reads.
+fn touches_rust<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
+    paths.into_iter().map(Path::new).any(|f| {
+        f.extension().is_some_and(|x| x == "rs" || x == "toml")
+            || f.ends_with("Cargo.lock")
+            || f.starts_with(".cargo")
+    })
+}
+
+// ---------------------------------------------------------------------------------- agent hooks
+
+/// Hooks for coding agents (Claude Code's are in .claude/settings.json). The agent sends the
+/// event as JSON on stdin.
+/// - `post-edit`: after an edit to a `.rs` file, format, so formatting never needs a round trip.
+/// - `stop`: before the agent ends its turn, `lint` must pass if Rust or Cargo files have
+///   uncommitted changes. Exit code 2 sends the findings back to the agent to fix.
+fn agent_hook(args: &[&str]) -> ExitCode {
+    let event = hook_event();
+    match args.first().copied() {
+        Some("post-edit") => {
+            let path = event["tool_input"]["file_path"]
+                .as_str()
+                .unwrap_or_default();
+            if Path::new(path).extension().is_some_and(|x| x == "rs") {
+                // Quietly: a half-finished edit may not parse yet, and `lint` catches the rest.
+                let _ = cargo().args(["fmt", "--all"]).output();
+            }
+            ExitCode::SUCCESS
+        }
+        Some("stop") => stop_hook(&event),
+        _ => {
+            eprintln!("usage: cargo xtask agent-hook <post-edit|stop>");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The hook event from stdin, or `null` when there is none (run by hand).
+fn hook_event() -> serde_json::Value {
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return serde_json::Value::Null;
+    }
+    std::io::read_to_string(std::io::stdin())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn stop_hook(event: &serde_json::Value) -> ExitCode {
+    // True when the agent is already continuing because this hook stopped it once.
+    let second_try = event["stop_hook_active"].as_bool().unwrap_or(false);
+
+    let status = git(&["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default();
+    if !touches_rust(status.lines().filter_map(|l| l.get(3..))) {
+        return ExitCode::SUCCESS;
+    }
+    let Err(e) = lint() else {
+        return ExitCode::SUCCESS;
+    };
+    if second_try {
+        // Don't loop on something the agent can't fix: stop and leave it to the person.
+        eprintln!("\nxtask: {e}\n\nlint still fails; stopping so you can decide.");
+        return ExitCode::FAILURE;
+    }
+    eprintln!(
+        "\nxtask: {e}\n\n`cargo xtask lint` fails on the uncommitted Rust/Cargo changes in this \
+         checkout. If they are yours from this task, fix them before you finish. If they \
+         aren't, say so and stop."
+    );
+    ExitCode::from(2)
 }
 
 fn bless() -> Result {

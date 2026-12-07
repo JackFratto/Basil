@@ -323,6 +323,10 @@ Rust or Cargo files, and a change isn't done until it passes.
   run reports them all.
 - **The hook** is `.githooks/pre-commit`, installed by `cargo xtask setup` (or `cargo xtask hooks`
   alone).
+- **Coding agents** get the same gate before they hand work back. For Claude Code,
+  `.claude/settings.json` formats after every edit and runs `lint` when Claude finishes with
+  uncommitted Rust changes, sending any findings back to fix (`cargo xtask agent-hook`). Turn
+  hooks off for yourself with `"disableAllHooks": true` in `.claude/settings.local.json`.
 
 ## Layout
 
@@ -339,8 +343,10 @@ crates/basil-web             WebViewer: a Session on a canvas + DOM input + resi
 crates/basil-wasm            generated JS bindings (BasilEngine, Viewer) + types.d.ts + in-browser tests
 apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline + WebDriver tests
 apps/desktop                 native demo (gpui, macOS; spike): the same Session with the viewport embedded
-xtask                        cargo xtask: setup, hooks, lint, precommit, dev, desktop, build, package, test, ci, bless
+xtask                        cargo xtask: setup, hooks, lint, precommit, agent-hook, dev, desktop, build, package,
+                             test, ci, bless
 .githooks/pre-commit         runs `cargo xtask precommit` (installed by `cargo xtask setup`)
+.claude/settings.json        Claude Code hooks: format on edit, lint before finishing (`cargo xtask agent-hook`)
 conformance/fixtures         language-neutral replay fixtures
 docs/invariants.md           generated contract
 ```

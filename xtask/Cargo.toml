@@ -9,5 +9,6 @@ publish = false
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 thirtyfour.workspace = true
 tokio.workspace = true
