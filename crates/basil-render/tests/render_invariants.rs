@@ -559,7 +559,9 @@ fn ren_013_pixel_layouts_agree() {
         let b = draw_mode(&mut bgra, &e, mode, true);
         assert_eq!(a.len(), b.len());
         let swapped: Vec<u8> = b
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[2], p[1], p[0], p[3]])
             .collect();
         let worst = a
