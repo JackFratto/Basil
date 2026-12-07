@@ -75,7 +75,7 @@ impl Hull {
                 out.push(((a, b), [f, g]));
             }
         }
-        out.sort();
+        out.sort_unstable();
         out
     }
 }

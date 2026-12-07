@@ -69,7 +69,7 @@ fn serve(mut stream: TcpStream, root: &Path) {
     );
     let _ = stream
         .write_all(header.as_bytes())
-        .and_then(|_| stream.write_all(&body));
+        .and_then(|()| stream.write_all(&body));
 }
 
 /// Serve `dist/` on a free port for the lifetime of the test process.

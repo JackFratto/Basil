@@ -1,6 +1,7 @@
 //! Embed every `conformance/fixtures/*.json` so fixtures can be replayed where there is no
 //! filesystem (WASM in a browser).
 
+use std::fmt::Write as _;
 use std::{env, fs, path::Path};
 
 fn main() {
@@ -17,10 +18,11 @@ fn main() {
         println!("cargo:rerun-if-changed={}", f.display());
         let name = f.file_name().unwrap().to_string_lossy();
         let abs = fs::canonicalize(f).unwrap();
-        out.push_str(&format!(
-            "    ({name:?}, include_str!({:?})),\n",
+        let _ = writeln!(
+            out,
+            "    ({name:?}, include_str!({:?})),",
             abs.display().to_string()
-        ));
+        );
     }
     out.push(']');
     fs::write(

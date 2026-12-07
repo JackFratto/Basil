@@ -278,7 +278,7 @@ impl<M: CameraModel> Engine<M> {
             time: Timestamp::default(),
             input: InputMapper::default(),
             dirty: true,
-            hidden: Default::default(),
+            hidden: std::collections::BTreeSet::new(),
         }
     }
 
@@ -637,7 +637,7 @@ impl<M: CameraModel> Engine<M> {
                 }
                 Ok(self.set_hidden(next))
             }
-            Command::ShowAll => Ok(self.set_hidden(Default::default())),
+            Command::ShowAll => Ok(self.set_hidden(std::collections::BTreeSet::new())),
             Command::SetGroup { ids, group } => {
                 if let Some(id) = ids.iter().find(|id| self.scene.get(**id).is_none()) {
                     return Err(EngineError::UnknownEntity { id: *id });

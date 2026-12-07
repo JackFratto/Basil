@@ -262,9 +262,7 @@ fn package() -> Result {
 const viewer = await Viewer.create(document.querySelector(\"canvas\"));\nviewer.frameAll();\n\
 viewer.on((event) => console.log(event.type));\n```\n";
     std::fs::write(out.join("README.md"), readme).map_err(|e| e.to_string())?;
-    let wasm = std::fs::metadata(out.join("basil_bg.wasm"))
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let wasm = std::fs::metadata(out.join("basil_bg.wasm")).map_or(0, |m| m.len());
     eprintln!(
         "npm package: {} ({:.1} MB wasm)",
         out.display(),

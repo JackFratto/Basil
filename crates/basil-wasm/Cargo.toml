@@ -4,8 +4,12 @@ description = "JavaScript bindings for Basil. The npm package is generated from 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish = false
+
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

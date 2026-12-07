@@ -43,6 +43,49 @@ wasm-bindgen-test = "=0.3.80"
 thirtyfour = "0.38"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
+# One lint policy for every crate (each opts in with `[lints] workspace = true`). Levels are `warn`
+# so local builds and tests keep running while you work; `cargo xtask lint` (CI, the pre-commit
+# hook) passes `-D warnings`, so nothing merges with a warning. To silence a lint for a real
+# reason, use `#[expect(clippy::<lint>, reason = "...")]` on the smallest item that needs it.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints this codebase turns off, and why:
+# `assert!(v.is_empty())` reads better than its suggested `assert_eq!(v, [] as [T; 0])`.
+assert_is_empty = "allow"
+# Numeric casts are everywhere and deliberate: the core is f64, the GPU f32, indices usize.
+cast_lossless = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# The engine is deterministic: exact float comparisons are intended, and tests pin exact values.
+float_cmp = "allow"
+# `(x + 1.0) * 0.5` is an NDC remap, not a midpoint.
+manual_midpoint = "allow"
+# Math reads best with short names (x, y, z, t, a, b).
+many_single_char_names = "allow"
+similar_names = "allow"
+# Colors are written 0xRRGGBB.
+unreadable_literal = "allow"
+# API documentation sections are a docs task, not a lint gate.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+# Function length is a design call; big files are tracked separately.
+too_many_lines = "allow"
+# Style choices that don't fit here: `match` with an else arm reads fine, helper items may sit
+# next to their use, `|c| c.id()` is as clear as a path (which often needs a long or private type
+# name), methods may ignore `self` to keep an API uniform, UI state is flags.
+items_after_statements = "allow"
+redundant_closure_for_method_calls = "allow"
+single_match_else = "allow"
+struct_excessive_bools = "allow"
+unused_self = "allow"
+
 [profile.release]
 opt-level = "s"
 lto = true

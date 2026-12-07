@@ -113,8 +113,8 @@ const fn asset(
     }
 }
 
-use Category::*;
-use Measure::*;
+use Category::{Architecture, General, Services, Structure, Temporary};
+use Measure::{Area, Each, Length, Volume};
 
 /// Everything the Insert tool offers, by category.
 pub const CATALOG: &[Asset] = &[

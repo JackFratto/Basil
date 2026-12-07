@@ -8,7 +8,10 @@
 use crate::blueprint::Blueprint;
 use crate::panel::{Panel, tool_button};
 use crate::sequence::Sequence;
-use crate::ui::*;
+use crate::ui::{
+    Resize, create, document, el, hex, on_click, parse_hex, report, set_pressed, set_text,
+    splitter, with,
+};
 use basil_core::manipulator::{Axis, Handle};
 use basil_core::{
     CameraCommand, CameraObservation, Command, Event, Modifiers, MoveFrame, Timestamp,
@@ -445,7 +448,7 @@ pub async fn run() -> Result<(), String> {
         let s = sequence.clone();
         let window = web_sys::window().unwrap();
         listeners.push(Listener::new(window.as_ref(), "resize", None, move |_| {
-            s.collapse_if_cramped()
+            s.collapse_if_cramped();
         }));
         sequence.collapse_if_cramped();
     }

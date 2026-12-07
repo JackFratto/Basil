@@ -1,7 +1,7 @@
 //! The Insert button's catalog: ready-made construction elements, by category. Choosing one
 //! starts the Insert tool with it; the I key repeats the last one.
 
-use crate::ui::*;
+use crate::ui::{append, create, el, hex, on_click, report, target_closest, with};
 use basil_web::session::catalog::{CATALOG, Category};
 use basil_web::{Action, Listener, WebViewer};
 use web_sys::{Element, HtmlElement};

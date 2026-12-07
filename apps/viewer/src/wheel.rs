@@ -5,7 +5,9 @@
 //! toward a choice and click, or hold Z, point and let go. Z again, Esc or a click in the middle
 //! closes it. The switcher offers the same choices as buttons, in any mode.
 
-use crate::ui::*;
+use crate::ui::{
+    append, create, data_u32, document, el, on_click, report, set_pressed, target_closest, with,
+};
 use basil_web::session::Coloring;
 use basil_web::{Action, Listener, ViewMode, WebViewer};
 use std::cell::Cell;
