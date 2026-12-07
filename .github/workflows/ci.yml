@@ -18,6 +18,8 @@ env:
   # size (GitHub evicts past 10 GB per repo, and an evicted cache means a cold run). Test
   # failures still report file and line. Local builds keep debug info.
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # Any warning fails the build (rustc, clippy, and cargo's own lints), in every job.
+  CARGO_BUILD_WARNINGS: deny
 
 jobs:
   native:
@@ -37,12 +39,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Toolchain pin is the same here and in rust-toolchain.toml
         run: grep -qx "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: >
-          cargo clippy --target wasm32-unknown-unknown --all-targets
-          -p basil-render -p basil-session -p basil-sample -p basil-web -p basil-wasm
-          -p basil-viewer -- -D warnings
+      - name: Lint (fmt, clippy on native and wasm32; the same command as the pre-commit hook)
+        run: cargo xtask lint
       - name: Tests (conformance suite, fixtures, render invariants, drift checks)
         run: cargo xtask test --native
         env:
@@ -86,5 +84,5 @@ jobs:
         with:
           cache-on-failure: true
       # gpui is a macOS-only dependency of basil-desktop, so only this job compiles it.
-      - run: cargo clippy -p basil-desktop --all-targets -- -D warnings
+      - run: cargo clippy -p basil-desktop --all-targets
       - run: cargo test -p basil-desktop -p basil-session

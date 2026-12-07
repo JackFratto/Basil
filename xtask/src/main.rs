@@ -16,8 +16,13 @@ const HELP: &str = "\
 cargo xtask <command>
 
   setup      Install/check the toolchain: wasm-bindgen-cli (matching Cargo.lock), trunk,
-             and a chromedriver matching the local Chrome (cached in target/webdriver)
-  dev        Serve the demo viewer with live reload (trunk serve) on http://localhost:5173
+             and a chromedriver matching the local Chrome (cached in target/webdriver);
+             install the git hooks
+  hooks      Install the git hooks only (git config core.hooksPath .githooks)
+  lint       fmt check + clippy on native and wasm32, every warning denied. CI, the pre-commit
+             hook and agents all run this
+  precommit  What the git pre-commit hook runs: `lint`, if the commit touches Rust or Cargo files
+  dev      Serve the demo viewer with live reload (trunk serve) on http://localhost:5173
   desktop    Run the native desktop app (gpui, macOS). BASIL_BENCH=<frames> orbits and
              reports frame costs, then exits
   build      Release build of the demo viewer (apps/viewer/dist) and the npm package
@@ -27,7 +32,7 @@ cargo xtask <command>
                2. wasm-bindgen tests in headless Chrome (fixture replay through the JS API, canvas viewer)
                3. WebDriver end-to-end tests driving the demo app with real mouse/keyboard input
              Flags: --native (tier 1 only), --browser (tiers 2 and 3 only)
-  ci         fmt check + clippy (native and wasm32) + every test tier
+  ci         lint + every test tier
   bless      Re-record fixture expectations and regenerate docs/invariants.md and types.d.ts
 ";
 
@@ -36,6 +41,9 @@ fn main() -> ExitCode {
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let result = match args.first().map(String::as_str) {
         Some("setup") => setup(),
+        Some("hooks") => hooks(),
+        Some("lint") => lint(),
+        Some("precommit") => precommit(),
         Some("dev") => dev(&rest),
         Some("desktop") => desktop(&rest),
         Some("build") => build(),
@@ -115,6 +123,7 @@ fn wasm_bindgen_version() -> Result<String> {
 // ---------------------------------------------------------------------------------- setup
 
 fn setup() -> Result {
+    hooks()?;
     let want = wasm_bindgen_version()?;
     let have = output("wasm-bindgen", &["--version"]).unwrap_or_default();
     if !have.ends_with(&want) {
@@ -139,6 +148,44 @@ fn setup() -> Result {
         output("trunk", &["--version"]).unwrap_or_default(),
         driver.display()
     );
+    Ok(())
+}
+
+/// Where the repo's git hooks live.
+const HOOKS_DIR: &str = ".githooks";
+
+/// `git <args>` in the repo root: trimmed stdout, or `None` if it failed.
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .current_dir(root())
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Point git at the hooks in `.githooks/`, unless this clone already uses its own hooks path.
+fn hooks() -> Result {
+    if git(&["rev-parse", "--git-dir"]).is_none() {
+        eprintln!("git hooks: not a git checkout, skipped");
+        return Ok(());
+    }
+    match git(&["config", "--get", "core.hooksPath"]) {
+        Some(path) if path == HOOKS_DIR => eprintln!("git hooks: installed ({HOOKS_DIR}/)"),
+        Some(path) => eprintln!(
+            "git hooks: core.hooksPath is already {path:?}, so it was left alone. \
+             To run Basil's checks, call {HOOKS_DIR}/pre-commit from your own hook."
+        ),
+        None => {
+            let mut c = Command::new("git");
+            c.current_dir(root())
+                .args(["config", "core.hooksPath", HOOKS_DIR]);
+            run(c)?;
+            eprintln!("git hooks: installed; each commit runs `cargo xtask precommit`");
+        }
+    }
     Ok(())
 }
 
@@ -322,43 +369,73 @@ fn test(flags: &[&str]) -> Result {
 }
 
 fn ci() -> Result {
+    lint()?;
+    test(&[])
+}
+
+// ---------------------------------------------------------------------------------- lint
+
+/// The packages that build for wasm32.
+const WASM_PACKAGES: [&str; 6] = [
+    "basil-render",
+    "basil-session",
+    "basil-sample",
+    "basil-web",
+    "basil-wasm",
+    "basil-viewer",
+];
+
+/// Printed under clippy's findings, for whoever (or whatever agent) reads the log next.
+const LINT_HELP: &str = "\
+How to fix: change the code the warnings point at; `cargo clippy --fix --allow-dirty` applies the
+machine-applicable fixes. The lint policy, and why each lint is on or off, is [workspace.lints]
+in Cargo.toml. If a lint is wrong for one spot, put #[expect(clippy::<lint>, reason = \"why\")]
+on the smallest item that needs it. Changing the policy is a decision for its own PR, not a way
+to get a change through.";
+
+/// fmt check, then clippy on native and wasm32 with every warning denied.
+fn lint() -> Result {
     let mut c = cargo();
     c.args(["fmt", "--all", "--check"]);
-    run(c)?;
+    run(c).map_err(|e| format!("{e}\nHow to fix: run `cargo fmt --all`."))?;
+    clippy(&["--workspace"])?;
+    let mut wasm = vec!["--target", "wasm32-unknown-unknown"];
+    for p in WASM_PACKAGES {
+        wasm.extend(["-p", p]);
+    }
+    clippy(&wasm)
+}
+
+/// `cargo clippy --all-targets <args>`. Any warning fails it (rustc's, clippy's, and cargo's own
+/// such as unused dependencies), but only once every crate is checked, so one run lists them all.
+fn clippy(args: &[&str]) -> Result {
     let mut c = cargo();
-    c.args([
-        "clippy",
-        "--workspace",
-        "--all-targets",
-        "--",
-        "-D",
-        "warnings",
-    ]);
-    run(c)?;
-    let mut c = cargo();
-    c.args([
-        "clippy",
-        "--target",
-        "wasm32-unknown-unknown",
-        "--all-targets",
-        "-p",
-        "basil-render",
-        "-p",
-        "basil-session",
-        "-p",
-        "basil-sample",
-        "-p",
-        "basil-web",
-        "-p",
-        "basil-wasm",
-        "-p",
-        "basil-viewer",
-        "--",
-        "-D",
-        "warnings",
-    ]);
-    run(c)?;
-    test(&[])
+    c.args(["clippy", "--all-targets"])
+        .args(args)
+        .env("CARGO_BUILD_WARNINGS", "deny");
+    run(c).map_err(|e| format!("{e}\n{LINT_HELP}"))
+}
+
+/// The git pre-commit hook (`.githooks/pre-commit`). Lints when the commit touches a file the
+/// Rust build reads, so docs-only commits pass at once. It lints the working tree: if you staged
+/// only part of your changes, the unstaged part is checked too.
+fn precommit() -> Result {
+    let staged = git(&["diff", "--cached", "--name-only"]).unwrap_or_default();
+    let rust = staged.lines().map(Path::new).any(|f| {
+        f.extension().is_some_and(|x| x == "rs" || x == "toml")
+            || f.ends_with("Cargo.lock")
+            || f.starts_with(".cargo")
+    });
+    if !rust {
+        eprintln!("pre-commit: no Rust or Cargo files staged, nothing to lint");
+        return Ok(());
+    }
+    lint().map_err(|e| {
+        format!(
+            "{e}\n\npre-commit: the commit was not made. Fix the problems above, stage the \
+             fixes, and commit again."
+        )
+    })
 }
 
 fn bless() -> Result {
