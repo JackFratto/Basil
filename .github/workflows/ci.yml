@@ -18,8 +18,6 @@ env:
   # size (GitHub evicts past 10 GB per repo, and an evicted cache means a cold run). Test
   # failures still report file and line. Local builds keep debug info.
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # Any warning fails the build (rustc, clippy, and cargo's own lints), in every job.
-  CARGO_BUILD_WARNINGS: deny
 
 jobs:
   native:
@@ -83,6 +81,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      # gpui is a macOS-only dependency of basil-desktop, so only this job compiles it.
-      - run: cargo clippy -p basil-desktop --all-targets
+      # gpui is a macOS-only dependency of basil-desktop, so only this job compiles it, and
+      # `cargo xtask lint` elsewhere can't cover it. Same rule as there: any warning fails.
+      - name: Lint basil-desktop (every warning denied, like `cargo xtask lint`)
+        run: cargo clippy -p basil-desktop --all-targets
+        env:
+          CARGO_BUILD_WARNINGS: deny
       - run: cargo test -p basil-desktop -p basil-session
