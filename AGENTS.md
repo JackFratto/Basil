@@ -60,6 +60,10 @@ Dependencies point down this table, never up, and nothing depends on an app.
 
 ## How work flows
 
+Work starts as a task in the [backlog](docs/backlog/README.md): take one labeled `agent-ready`.
+New work is found with the `user-research` skill and written as tasks with `shape-tasks`. Both
+live in `.claude/skills/` as plain Markdown that any agent can follow.
+
 1. **Research:** read the code and docs the change touches.
 2. **Plan** anything bigger than a small fix in `docs/plans/active/`, from the
    [template](docs/plans/TEMPLATE.md): the goal as checks you can observe, then steps, each with
@@ -73,6 +77,10 @@ Dependencies point down this table, never up, and nothing depends on an app.
 ## Docs
 
 - [docs/vision.md](docs/vision.md): who Basil is for and where it is going
+- [docs/roadmap.md](docs/roadmap.md): what 1.0 promises architects, and the epics that get
+  there
+- [docs/backlog/](docs/backlog/README.md): the tasks, with labels, sizes and dependencies
+- [docs/research/](docs/research/README.md): the evidence behind them, each finding graded
 - [docs/glossary.md](docs/glossary.md): lifespan, predecessor, lag, status, system and more
 - [docs/decisions/](docs/decisions/README.md): architecture decision records
 - [docs/plans/](docs/plans/README.md): plans in progress and finished
