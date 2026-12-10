@@ -37,6 +37,10 @@ These are questions to answer before choosing what to build next, not findings:
 - How much is waiting on approvals and permits, which software can prepare for but not shorten?
 - How much comes from surprises on site that better survey data would have shown earlier?
 
+The first desk research
+([Architects: from design draft to the start of construction](research/2026-12-architects-draft-to-construction.md))
+found no published measure of any of these. Interviews with architects come next.
+
 ## Inspiration
 
 [SolidCraft](https://github.com/tangency-labs/solidcraft) is an open-source parametric CAD app

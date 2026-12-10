@@ -1,0 +1,66 @@
+name: Task
+description: One outcome, one pull request, a check that proves it. The same contract as docs/backlog/ (shape-tasks skill).
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: One or two sentences. Link the evidence (docs/research/, an interview, a bug) and its grade (Observed, Reported, Inferred, Assumed).
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: One sentence describing what someone can observe when it's done. Behavior, not implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Three to seven pass/fail checks, including at least one "must not". Name the invariant IDs that must still hold. More than seven means the task should be split.
+      value: |
+        - [ ]
+        - [ ]
+        - [ ] Must not:
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What not to do, even if it's tempting.
+    validations:
+      required: true
+  - type: textarea
+    id: pointers
+    attributes:
+      label: Pointers
+      description: Paths, types and docs to start from. No pasted code.
+    validations:
+      required: true
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: The commands that must pass, and the evidence the pull request shows (test output, a screenshot).
+      value: "`cargo xtask lint` and `cargo xtask test --native` pass. Evidence: "
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: S is one pull request, mostly one crate. M is one pull request across a few crates. L isn't a task yet, so label it needs-plan.
+      options:
+        - S
+        - M
+        - L
+    validations:
+      required: true
+  - type: input
+    id: depends-on
+    attributes:
+      label: Depends on
+      description: Issue numbers or backlog IDs, or "none".
