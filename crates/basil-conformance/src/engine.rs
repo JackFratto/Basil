@@ -6,12 +6,12 @@
 )]
 
 use crate::camera::{any_button, setup_engine};
-use crate::strategies::{check, setup, vec3};
+use crate::strategies::{Setup, check, setup, vec3};
 use crate::{close, close_f, fail, tol};
 use basil_core::input::Modifiers;
 use basil_core::{
-    CameraCommand, CameraModel, Command, Engine, EngineError, Entity, EntityId, Event, InputEvent,
-    Lifespan, MoveFrame, Pose, Scene, Timestamp,
+    CameraCommand, CameraModel, Command, Engine, EngineError, Entity, EntityId, EntityPose, Event,
+    InputEvent, Lifespan, MoveFrame, Pose, Scene, Timestamp,
 };
 use glam::{DQuat, DVec3};
 use proptest::prelude::*;
@@ -213,6 +213,265 @@ pub fn inp_001<M: CameraModel + Clone>(m: &M) {
     );
 }
 
+pub fn inp_002<M: CameraModel + Clone>(m: &M) {
+    check(
+        (
+            setup(0.0, m.limits()),
+            (0.5..6.0f64, 0.5..6.0f64, 0.5..6.0f64),
+            (-0.4..0.4f64, -0.4..0.4f64),
+            (-240.0..240.0f64, -240.0..240.0f64),
+            any::<bool>(),
+        ),
+        |(s, (sx, sy, sz), (u, v), (dx, dy), with_rotate_button)| -> R {
+            // A drag that goes nowhere is no drag (INP-001).
+            prop_assume!(dx.abs().max(dy.abs()) >= 1.0);
+            let mut e = Engine::with_model(m.clone());
+            setup_engine(&mut e, &s)?;
+            // A box where the camera looks, pressed somewhere on it.
+            let center = s.offset + s.target;
+            ok(e.dispatch(&Command::UpsertEntities {
+                entities: vec![Entity::boxed(
+                    1,
+                    "box",
+                    center,
+                    DVec3::new(sx, sy, sz),
+                    [0.6; 3],
+                )],
+            }))?;
+            let o = e.observe();
+            let vp = e.viewport();
+            let aim = center + (o.right * u * sx + o.up * v * sz) * 0.9;
+            let Some(at) = o.project_to_screen(aim, &vp) else {
+                return Ok(());
+            };
+            let Some(grabbed) = e.pick(at.0, at.1) else {
+                return Ok(());
+            };
+            prop_assume!(e.pick_entity(at.0, at.1, false).is_some());
+            let pivot = o.pivot;
+            // Alt + the rotate button orbits (plain, it turns in place: INP-003), and so does Alt +
+            // the primary button.
+            let bindings = basil_core::input::InputBindings::default();
+            let button = if with_rotate_button {
+                bindings.orbit_button
+            } else {
+                bindings
+                    .orbit_with_alt
+                    .ok_or_else(|| fail("no Alt orbit button"))?
+            };
+            let down = InputEvent::PointerDown {
+                x: at.0,
+                y: at.1,
+                button,
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+            };
+            // A click that doesn't drag leaves the pivot alone.
+            ok(e.handle_input(&down))?;
+            ok(e.handle_input(&InputEvent::PointerUp { button }))?;
+            prop_assert_eq!(e.observe().pivot, pivot);
+            // A drag turns about the point taken hold of, which stays where it was pressed.
+            ok(e.handle_input(&down))?;
+            ok(e.handle_input(&InputEvent::PointerMove {
+                x: at.0 + dx,
+                y: at.1 + dy,
+                modifiers: Modifiers::default(),
+            }))?;
+            ok(e.handle_input(&InputEvent::PointerUp { button }))?;
+            let after = e.observe();
+            let scale = 1.0 + grabbed.length();
+            prop_assert!(
+                (after.pivot - grabbed).length() <= 1e-9 * scale,
+                "pivot {:?}, grabbed {:?}",
+                after.pivot,
+                grabbed
+            );
+            let (x, y) = after
+                .project_to_screen(grabbed, &vp)
+                .ok_or_else(|| fail("the grabbed point went behind the camera"))?;
+            prop_assert!(
+                (x - at.0).abs() < 1e-4 && (y - at.1).abs() < 1e-4,
+                "grabbed point moved on screen from {:?} to ({x}, {y})",
+                at
+            );
+            Ok(())
+        },
+    );
+}
+
+pub fn inp_003<M: CameraModel + Clone>(m: &M) {
+    check(
+        (
+            setup(0.0, m.limits()),
+            (0.05..0.95f64, 0.05..0.95f64),
+            (-260.0..260.0f64, -260.0..260.0f64),
+        ),
+        |(s, (fx, fy), (dx, dy))| -> R {
+            // Looking around is a perspective thing: in a parallel view the rotate button
+            // orbits (PRJ-002).
+            prop_assume!(!s.parallel);
+            let mut e = Engine::with_model(m.clone());
+            setup_engine(&mut e, &s)?;
+            let vp = e.viewport();
+            let at = (fx * vp.width, fy * vp.height);
+            let before = e.observe();
+            let grab = before.screen_ray(at.0, at.1, &vp).dir;
+            // The rotate button (the secondary one by default).
+            let button = basil_core::input::InputBindings::default().orbit_button;
+            ok(e.handle_input(&InputEvent::PointerDown {
+                x: at.0,
+                y: at.1,
+                button,
+                modifiers: Modifiers::default(),
+            }))?;
+            let to = (at.0 + dx, at.1 + dy);
+            ok(e.handle_input(&InputEvent::PointerMove {
+                x: to.0,
+                y: to.1,
+                modifiers: Modifiers::default(),
+            }))?;
+            let after = e.observe();
+            prop_assert_eq!(after.eye, before.eye, "the camera moved");
+            prop_assert!(after.right.z.abs() < 1e-12, "roll: {:?}", after.right);
+            // Wherever a level-horizon view within the pitch limits can put the grabbed
+            // direction under the pointer, it is there. (Some it can't: a pixel off to the side
+            // never looks straight down.) The pixel's camera-space ray is (a, b, 1); its
+            // height at pitch p is (sin p + b·cos p)/n, at most √(1 + b²)/n.
+            let limit = m.limits().pitch_limit;
+            let tan_half = (after.fov_y * 0.5).tan();
+            let a = (2.0 * to.0 / vp.width - 1.0) * tan_half * vp.aspect();
+            let b = (1.0 - 2.0 * to.1 / vp.height) * tan_half;
+            let n = (1.0 + a * a + b * b).sqrt();
+            let reachable = (n * grab.z).abs() < (1.0 + b * b).sqrt() - 1e-9;
+            if reachable && after.forward.z.clamp(-1.0, 1.0).asin().abs() < limit - 1e-6 {
+                let (x, y) = after
+                    .project_to_screen(after.eye + grab * 10.0, &vp)
+                    .ok_or_else(|| fail("the grabbed direction went behind the camera"))?;
+                prop_assert!(
+                    (x - to.0).abs() < 1e-5 && (y - to.1).abs() < 1e-5,
+                    "grabbed direction at ({x}, {y}), pointer at {:?}",
+                    to
+                );
+            }
+            // Back to the press, the grabbed direction is back under it (drags are absolute
+            // from the press: no drift). The view it gives is the same one, except where two
+            // orientations put that direction under the press (extreme wide views, steep
+            // pitches), where the nearest to the last is kept.
+            ok(e.handle_input(&InputEvent::PointerMove {
+                x: at.0,
+                y: at.1,
+                modifiers: Modifiers::default(),
+            }))?;
+            ok(e.handle_input(&InputEvent::PointerUp { button }))?;
+            let back = e.observe();
+            prop_assert_eq!(back.eye, before.eye);
+            let within = |o: &basil_core::CameraObservation| {
+                o.forward.z.clamp(-1.0, 1.0).asin().abs() < limit - 1e-6
+            };
+            if reachable && within(&before) && within(&after) && within(&back) {
+                let (x, y) = back
+                    .project_to_screen(back.eye + grab * 10.0, &vp)
+                    .ok_or_else(|| fail("the grabbed direction went behind the camera"))?;
+                prop_assert!(
+                    (x - at.0).abs() < 1e-5 && (y - at.1).abs() < 1e-5,
+                    "back at the press, the grabbed direction is at ({x}, {y}), not {:?}",
+                    at
+                );
+            }
+            Ok(())
+        },
+    );
+}
+
+/// PRJ-002: a parallel (axonometric) view draws equal lengths along any one direction as the
+/// same screen vector wherever they are (so parallel lines stay parallel); switching to it and
+/// back keeps the pivot's place and scale on screen; and the rotate drag orbits there.
+pub fn prj_002<M: CameraModel + Clone>(m: &M) {
+    check(
+        (
+            setup(0.0, m.limits()),
+            (vec3(1.0), 0.5..30.0f64),
+            (vec3(40.0), vec3(40.0)),
+        ),
+        |(s, (dir, len), (a, b))| -> R {
+            prop_assume!(dir.length() > 0.1);
+            let perspective = Setup {
+                parallel: false,
+                ..s.clone()
+            };
+            let mut e = Engine::with_model(m.clone());
+            setup_engine(&mut e, &perspective)?;
+            let vp = e.viewport();
+            let o = e.observe();
+            let scale = |o: &basil_core::CameraObservation| o.pixel_size(o.pivot, &vp);
+            let (pivot_px, pivot_scale) = (o.project_to_screen(o.pivot, &vp), scale(&o));
+            // To parallel: the pivot keeps its place and scale.
+            ok(e.dispatch(&Command::Camera {
+                command: CameraCommand::SetProjection { parallel: true },
+            }))?;
+            let p = e.observe();
+            prop_assert!(p.is_parallel());
+            let near = |a: Option<(f64, f64)>, b: Option<(f64, f64)>| match (a, b) {
+                (Some(a), Some(b)) => (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                _ => false,
+            };
+            prop_assert!(
+                near(pivot_px, p.project_to_screen(p.pivot, &vp)),
+                "the pivot moved on screen"
+            );
+            prop_assert!(
+                (scale(&p) - pivot_scale).abs() <= pivot_scale * 1e-9,
+                "the pivot's scale changed"
+            );
+            // Equal lengths along one direction draw as the same screen vector anywhere.
+            let d = dir.normalize() * len;
+            let screen = |q: DVec3| p.project_to_screen(p.pivot + q, &vp);
+            let span = |q: DVec3| -> Option<(f64, f64)> {
+                let (s0, s1) = (screen(q)?, screen(q + d)?);
+                Some((s1.0 - s0.0, s1.1 - s0.1))
+            };
+            let (sa, sb) = (
+                span(a).ok_or_else(|| fail("not projected"))?,
+                span(b).ok_or_else(|| fail("not projected"))?,
+            );
+            let tol = 1e-6 * (1.0 + sa.0.abs() + sa.1.abs());
+            prop_assert!(
+                (sa.0 - sb.0).abs() < tol && (sa.1 - sb.1).abs() < tol,
+                "the same length draws as {sa:?} here and {sb:?} there"
+            );
+            // The rotate button orbits.
+            let rotate = basil_core::input::InputBindings::default().orbit_button;
+            ok(e.handle_input(&InputEvent::PointerDown {
+                x: vp.width * 0.5,
+                y: vp.height * 0.5,
+                button: rotate,
+                modifiers: Modifiers::default(),
+            }))?;
+            prop_assert_eq!(e.drag_mode(), Some(basil_core::input::DragMode::Orbit));
+            ok(e.handle_input(&InputEvent::PointerUp { button: rotate }))?;
+            // And back: the pivot keeps its place and scale again.
+            let (px, sc) = (p.project_to_screen(p.pivot, &vp), scale(&p));
+            ok(e.dispatch(&Command::Camera {
+                command: CameraCommand::SetProjection { parallel: false },
+            }))?;
+            let back = e.observe();
+            prop_assert!(!back.is_parallel());
+            prop_assert!(
+                near(px, back.project_to_screen(back.pivot, &vp)),
+                "switching back moved the pivot on screen"
+            );
+            prop_assert!(
+                (scale(&back) - sc).abs() <= sc * 1e-6,
+                "switching back changed the pivot's scale: {} vs {sc}",
+                scale(&back)
+            );
+            Ok(())
+        },
+    );
+}
+
 // ---------------------------------------------------------------- editing (ENT)
 
 pub fn rotation() -> impl Strategy<Value = DQuat> + Clone {
@@ -307,7 +566,7 @@ pub fn ent_001<M: CameraModel + Clone>(m: &M) {
             let expected = if ids.is_empty() {
                 vec![]
             } else {
-                vec![Event::EntitiesChanged { ids: ids.clone() }]
+                vec![Event::EntitiesMoved { ids: ids.clone() }]
             };
             prop_assert_eq!(events, expected);
             rejected(
@@ -456,7 +715,7 @@ pub fn ent_004<M: CameraModel + Clone>(m: &M) {
             let id = ents[pick.index(ents.len())].id;
             let before = e.scene().clone();
             let events = ok(e.dispatch(&Command::SetPose { id, pose }))?;
-            prop_assert_eq!(events, vec![Event::EntitiesChanged { ids: vec![id] }]);
+            prop_assert_eq!(events, vec![Event::EntitiesMoved { ids: vec![id] }]);
             let got = get(e.scene(), id).pose();
             prop_assert_eq!((got.origin, got.size), (pose.origin, pose.size));
             prop_assert!(
@@ -566,4 +825,115 @@ pub fn ent_006<M: CameraModel + Clone>(_m: &M) {
         }
         Ok(())
     });
+}
+
+/// ENG-002: an edit that only moves, turns or resizes entities reports `EntitiesMoved` with
+/// exactly the entities whose pose changed (in scene order), never `EntitiesChanged`; any other
+/// entity edit reports `EntitiesChanged`. `SetPoses` sets every pose exactly, or (one pose
+/// invalid, one entity unknown) changes nothing.
+pub fn eng_002<M: CameraModel + Clone>(m: &M) {
+    let pose = (vec3(500.0), (0.1..30.0, 0.1..30.0, 0.1..30.0), rotation()).prop_map(
+        |(origin, (x, y, z), rotation)| Pose {
+            origin,
+            rotation,
+            size: DVec3::new(x, y, z),
+        },
+    );
+    let mask = proptest::collection::vec(any::<bool>(), 1..12);
+    check(
+        (posed_entities(), proptest::collection::vec(pose, 12), mask),
+        |(ents, poses, mask)| {
+            let mut e = editing_engine(m, &ents)?;
+            let ids = selected(&ents, &mask);
+            // Some poses new, some (where the mask is off in the second half) repeated as they
+            // are: those aren't moves.
+            let wanted: Vec<EntityPose> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| EntityPose {
+                    id: *id,
+                    pose: if i % 3 == 2 {
+                        get(e.scene(), *id).pose()
+                    } else {
+                        poses[i % poses.len()]
+                    },
+                })
+                .collect();
+            let before = e.scene().clone();
+            let events = ok(e.dispatch(&Command::SetPoses {
+                poses: wanted.clone(),
+            }))?;
+            for w in &wanted {
+                let got = get(e.scene(), w.id).pose();
+                prop_assert_eq!((got.origin, got.size), (w.pose.origin, w.pose.size));
+                prop_assert!(same_rotation(got.rotation, w.pose.rotation));
+            }
+            untouched(&before, e.scene(), &ids)?;
+            let changed: Vec<EntityId> = before
+                .entities()
+                .iter()
+                .filter(|b| get(e.scene(), b.id) != *b)
+                .map(|b| b.id)
+                .collect();
+            let expected = if changed.is_empty() {
+                vec![]
+            } else {
+                vec![Event::EntitiesMoved { ids: changed }]
+            };
+            prop_assert_eq!(&events, &expected);
+            // Atomic: one bad pose or one unknown entity, and nothing changes.
+            if let Some(first) = wanted.first() {
+                let mut bad = wanted.clone();
+                bad.push(EntityPose {
+                    pose: Pose {
+                        size: DVec3::new(-1.0, 1.0, 1.0),
+                        ..first.pose
+                    },
+                    ..*first
+                });
+                rejected(&mut e, &Command::SetPoses { poses: bad })?;
+                let mut unknown = wanted.clone();
+                unknown.push(EntityPose {
+                    id: EntityId(99_999),
+                    ..*first
+                });
+                rejected(&mut e, &Command::SetPoses { poses: unknown })?;
+            }
+            // Moving, turning and resizing report moves; renaming reports a change.
+            if let Some(id) = ids.first().copied() {
+                let moves = [
+                    Command::MoveEntities {
+                        ids: vec![id],
+                        delta: DVec3::X,
+                    },
+                    Command::RotateEntities {
+                        ids: vec![id],
+                        axis: DVec3::Z,
+                        angle: 0.5,
+                        pivot: DVec3::ZERO,
+                    },
+                    Command::ScaleEntities {
+                        ids: vec![id],
+                        factors: DVec3::splat(1.5),
+                    },
+                ];
+                for c in moves {
+                    let events = ok(e.dispatch(&c))?;
+                    prop_assert_eq!(events, vec![Event::EntitiesMoved { ids: vec![id] }]);
+                }
+                let renamed = ok(e.dispatch(&Command::UpdateEntity {
+                    id,
+                    patch: basil_core::EntityPatch {
+                        name: Some("renamed".into()),
+                        ..basil_core::EntityPatch::default()
+                    },
+                }))?;
+                prop_assert!(
+                    matches!(renamed.as_slice(), [Event::EntitiesChanged { .. }]),
+                    "a rename reports a change, not a move: {renamed:?}"
+                );
+            }
+            Ok(())
+        },
+    );
 }

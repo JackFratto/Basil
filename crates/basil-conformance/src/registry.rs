@@ -184,6 +184,13 @@ pub const INVARIANTS: &[Invariant] = &[
         "Renderers rely on standard view/projection conventions (RH view, wgpu depth range)."
     ),
     inv!(
+        "PRJ-002",
+        Engine,
+        "prj_002_parallel_views_keep_lengths_and_the_pivot",
+        "A parallel (axonometric) view draws equal lengths along any one direction as the same screen vector wherever they are, so parallel lines stay parallel; switching to it and back keeps the pivot's place and scale on screen; and there the rotate button orbits.",
+        "Axonometric drawings are how architects show a building in its context: they're read by measuring and comparing, so nothing may shrink with distance, and changing projection must not lose your place."
+    ),
+    inv!(
         "TIME-001",
         Engine,
         "time_001_visibility_follows_lifespan",
@@ -205,11 +212,32 @@ pub const INVARIANTS: &[Invariant] = &[
         "Render-on-demand: an idle viewer costs no GPU time or battery."
     ),
     inv!(
+        "ENG-002",
+        Engine,
+        "eng_002_moves_report_entities_moved",
+        "An edit that only moves, turns or resizes entities (SetPose, SetPoses, MoveEntities, RotateEntities, ScaleEntities) reports EntitiesMoved with exactly the entities whose pose changed, never EntitiesChanged; every other entity edit reports EntitiesChanged. SetPoses sets every pose exactly, or changes nothing if one is invalid or one entity unknown.",
+        "Moving a selection is the most frequent edit there is: hosts that show no geometry (lists, schedules) must be able to skip it, and one pointer move must be one atomic step."
+    ),
+    inv!(
         "INP-001",
         Engine,
         "inp_001_zero_input_is_noop",
         "A zero-delta drag or zero wheel produces no state change.",
         "Sensor noise and synthetic events must not nudge the camera."
+    ),
+    inv!(
+        "INP-002",
+        Engine,
+        "inp_002_orbit_turns_about_the_point_pressed",
+        "An orbit drag (Alt + the left or right button by default) turns about the surface point under the press, which stays exactly where it was pressed on screen; a click without a drag leaves the pivot alone.",
+        "Grab the model and turn it: what you took hold of is what it turns about, never a stale pivot elsewhere (or out of sight) that sweeps the model out of view."
+    ),
+    inv!(
+        "INP-003",
+        Engine,
+        "inp_003_look_drag_turns_in_place",
+        "In a perspective view, a look drag (the rotate button: the right one by default) turns the camera in place: the eye never moves, the horizon stays level, the direction grabbed stays under the pointer wherever a level view within the pitch limits can put it there, including when the pointer comes back to where it was pressed (no drift).",
+        "Looking around should feel like dragging a photo of the scene: the camera stays where you put it, and what you took hold of follows your hand without drifting."
     ),
     inv!(
         "SCH-001",
@@ -282,6 +310,27 @@ pub const INVARIANTS: &[Invariant] = &[
         "Systems are shared vocabulary across a project: \"hvac\" and \"HVAC\" must not split it, and adding one must not quietly rename the system of existing work."
     ),
     inv!(
+        "TER-001",
+        Engine,
+        "ter_001_terrain_surface_is_exact_and_continuous",
+        "The terrain's surface is exact at every node, continuous across every cell edge and diagonal, and between each cell's corners.",
+        "The site is read and built on before the building: its heights must be the surveyed ones, with no gaps or steps between them."
+    ),
+    inv!(
+        "TER-002",
+        Engine,
+        "ter_002_picks_land_on_the_terrain_surface",
+        "Picking a pixel over the terrain lands on its surface (never under or above it), at or before the surface point the pixel was aimed at.",
+        "Pivots, zoom and placing elements on the site all start from what you click: it must be the ground you see."
+    ),
+    inv!(
+        "TER-003",
+        Engine,
+        "ter_003_terrain_is_validated_scene_data",
+        "The terrain is scene data: an invalid one is refused and changes nothing; setting it reports once; it round-trips through serialization exactly; clearing the scene clears it.",
+        "The site belongs to the model: saved, replayed and validated like everything else in it."
+    ),
+    inv!(
         "VIS-001",
         Engine,
         "vis_001_hidden_entities_are_view_state",
@@ -341,7 +390,7 @@ pub const INVARIANTS: &[Invariant] = &[
         "REN-006",
         Render,
         "ren_006_highlight_changes_only_that_entity",
-        "Highlighting an entity recolors that entity (a magenta marker wash and ink) and leaves every other pixel unchanged.",
+        "Highlighting (selecting) entities draws each one's convex-hull outline (its silhouette) as a solid black line on top, and changes nothing else: fills keep their colors, and pixels away from the outlines are untouched.",
         "Selection must be unambiguous: what the panel selects is exactly what lights up."
     ),
     inv!(
@@ -429,10 +478,17 @@ pub const INVARIANTS: &[Invariant] = &[
         "Hidden-line drawings are how construction is read: what is in front, what is behind, and what is concealed."
     ),
     inv!(
+        "REN-019",
+        Render,
+        "ren_019_terrain_draws_contours_at_their_elevations",
+        "The terrain is drawn topographically: a contour line at every multiple of the contour interval (heavier on index contours) with paper between them, at the same elevations at survey-scale coordinates.",
+        "Contextualism: the land is read before the building on it, as a site plan reads, and its contours must be the surveyed heights wherever the site is."
+    ),
+    inv!(
         "DIM-001",
         Session,
         "dim_001_dimensions_measure_the_entity",
-        "Hovering an element dimensions it: each dimension measures one of the element's own axes exactly (width, depth or height), along an edge of the element, labeled with that length.",
+        "Holding ⌥ (Alt) over an element dimensions it: each dimension measures one of the element's own axes exactly (width, depth or height), along an edge of the element, labeled with that length.",
         "Dimensions are read as facts about the model; they must equal its geometry at any orientation and at survey coordinates."
     ),
     inv!(
@@ -445,9 +501,23 @@ pub const INVARIANTS: &[Invariant] = &[
     inv!(
         "DIM-003",
         Session,
-        "dim_003_dimensions_follow_hover_and_edits",
-        "Dimensions appear for the hovered element in every view mode and disappear when the pointer leaves; while the gizmo edits the selection, its dimensions update live.",
-        "Sizing an element by eye needs the numbers while dragging."
+        "dim_003_dimensions_show_while_alt_is_held_over_an_element",
+        "Dimensions appear only while ⌥ (Alt) is held over an element, in every view mode (never for one merely hovered or merely selected), and go when ⌥ is let go or the pointer leaves it; during a gizmo drag with ⌥ held, they follow the element live.",
+        "Numbers on everything the pointer passes over are noise, and so are numbers pinned to whatever is selected: ⌥ asks for them, on the element you point at, and sizing it by eye needs them while dragging."
+    ),
+    inv!(
+        "SEL-001",
+        Session,
+        "sel_001_a_box_selects_what_it_catches",
+        "A box dragged left to right (a window) selects exactly the shown elements wholly inside it on screen; dragged right to left (a crossing) it also selects every shown element it touches. Hidden elements, and elements that don't exist at the current time, are never caught (ghosts are, in Inspect mode).",
+        "Selecting by area is how a crowded model is worked: what the box shows it catches must be what is selected, nothing more and nothing less, as in the CAD tools architects know."
+    ),
+    inv!(
+        "SEL-002",
+        Session,
+        "sel_002_shift_adds_and_a_click_replaces",
+        "Shift adds: a Shift + box adds what it catches and keeps the rest, and a Shift + click toggles one element in or out; a plain click selects just that element, and a click on nothing clears the selection.",
+        "Building a selection piece by piece must never lose what was already picked, and starting over must take one click."
     ),
 ];
 

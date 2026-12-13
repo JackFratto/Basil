@@ -16,6 +16,9 @@ type Result<T = ()> = std::result::Result<T, String>;
 const HELP: &str = "\
 cargo xtask <command>
 
+  (Commands that build first remove target/'s build output if a different compiler made it:
+   cargo can't reuse it, and would otherwise build everything again beside it.)
+
   setup      Install/check the toolchain: wasm-bindgen-cli (matching Cargo.lock), trunk,
              and a chromedriver matching the local Chrome (cached in target/webdriver);
              install the git hooks
@@ -45,7 +48,26 @@ cargo xtask <command>
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    let result = match args.first().map(String::as_str) {
+    let command = args.first().map(String::as_str);
+    let builds = matches!(
+        command,
+        Some(
+            "setup"
+                | "lint"
+                | "precommit"
+                | "dev"
+                | "desktop"
+                | "build"
+                | "package"
+                | "test"
+                | "ci"
+                | "bless"
+        )
+    ) || (command == Some("agent-hook") && rest.first() == Some(&"stop"));
+    if builds {
+        drop_stale_builds();
+    }
+    let result = match command {
         Some("setup") => setup(),
         Some("hooks") => hooks(),
         Some("lint") => lint(),
@@ -78,6 +100,50 @@ fn root() -> PathBuf {
         .parent()
         .expect("xtask lives one level below the workspace root")
         .to_path_buf()
+}
+
+/// Build output from another compiler is never reused: cargo builds everything again beside
+/// it, so a new toolchain (the pinned one changing, or switching between toolchains) would
+/// double target/ by gigabytes. When the compiler that built target/ (recorded in
+/// target/.rustc-version) isn't this one, its build output goes first. Downloads and test
+/// output (target/webdriver, target/e2e, ...) stay.
+fn drop_stale_builds() {
+    let Ok(out) = Command::new("rustc")
+        .arg("-vV")
+        .current_dir(root())
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let version = String::from_utf8_lossy(&out.stdout).into_owned();
+    let target = root().join("target");
+    let stamp = target.join(".rustc-version");
+    match std::fs::read_to_string(&stamp) {
+        Ok(old) if old == version => return,
+        Ok(old) => {
+            let release = |v: &str| {
+                v.lines()
+                    .find_map(|l| l.strip_prefix("release: "))
+                    .unwrap_or("?")
+                    .to_string()
+            };
+            eprintln!(
+                "xtask: the compiler changed ({} -> {}); removing the old one's build output",
+                release(&old),
+                release(&version)
+            );
+            for dir in ["debug", "release", "wasm32-unknown-unknown"] {
+                let _ = std::fs::remove_dir_all(target.join(dir));
+            }
+        }
+        // Not recorded yet: nothing to compare with, so start recording.
+        Err(_) => {}
+    }
+    let _ = std::fs::create_dir_all(&target);
+    let _ = std::fs::write(&stamp, version);
 }
 
 fn cargo() -> Command {
@@ -346,7 +412,9 @@ fn test(flags: &[&str]) -> Result {
     }
     if browser {
         let driver = chromedriver()?;
-        // Tier 2: wasm-bindgen tests inside headless Chrome.
+        // Tier 2: wasm-bindgen tests inside headless Chrome, with its profile in target/ (see
+        // `wasm_test_capabilities`), removed afterwards whatever happened.
+        let (capabilities, profile) = wasm_test_capabilities()?;
         let mut c = cargo();
         c.args([
             "test",
@@ -355,8 +423,11 @@ fn test(flags: &[&str]) -> Result {
             "--target",
             "wasm32-unknown-unknown",
         ])
-        .env("CHROMEDRIVER", &driver);
-        run(c)?;
+        .env("CHROMEDRIVER", &driver)
+        .env("WASM_BINDGEN_TEST_WEBDRIVER_JSON", &capabilities);
+        let tier2 = run(c);
+        let _ = std::fs::remove_dir_all(&profile);
+        tier2?;
         // Tier 3: WebDriver drives the real demo app.
         trunk(&["build"])?;
         let mut c = cargo();
@@ -374,6 +445,32 @@ fn test(flags: &[&str]) -> Result {
         run(c)?;
     }
     Ok(())
+}
+
+/// The browser capabilities for the wasm-bindgen tests: `crates/basil-wasm/webdriver.json` plus
+/// a Chrome profile in target/e2e/chrome/wasm-tests (cleared first). Left to itself, Chrome
+/// keeps its profile in the system temp folder and every run leaked one there (about 50 MB).
+/// Returns the capabilities file and the profile folder.
+fn wasm_test_capabilities() -> Result<(PathBuf, PathBuf)> {
+    let dir = root().join("target/e2e/chrome");
+    let profile = dir.join("wasm-tests");
+    let _ = std::fs::remove_dir_all(&profile);
+    std::fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    let base = root().join("crates/basil-wasm/webdriver.json");
+    let text = std::fs::read_to_string(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let mut caps: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", base.display()))?;
+    let arg = serde_json::Value::from(format!("--user-data-dir={}", profile.display()));
+    match caps
+        .pointer_mut("/goog:chromeOptions/args")
+        .and_then(|a| a.as_array_mut())
+    {
+        Some(args) => args.push(arg),
+        None => return Err(format!("{}: no goog:chromeOptions.args", base.display())),
+    }
+    let file = dir.join("wasm-tests-webdriver.json");
+    std::fs::write(&file, caps.to_string()).map_err(|e| e.to_string())?;
+    Ok((file, profile))
 }
 
 fn ci() -> Result {

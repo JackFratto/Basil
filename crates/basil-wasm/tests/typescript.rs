@@ -4,12 +4,14 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use basil_core::camera::{CameraError, CameraLimits, CameraObservation};
+use basil_core::camera::{CameraError, CameraLimits, CameraObservation, Projection};
 use basil_core::input::{DragMode, KeyBindings};
 use basil_core::manipulator::Edit;
 use basil_core::*;
 use basil_render::{ColorBy, ViewMode};
-use basil_session::{Action, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection};
+use basil_session::{
+    Action, AxonometricPreset, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection, SelectMode,
+};
 use ts_rs::{Config, TS};
 
 fn render() -> String {
@@ -18,6 +20,7 @@ fn render() -> String {
         Aabb::decl(&cfg),
         Action::decl(&cfg),
         Appearance::decl(&cfg),
+        AxonometricPreset::decl(&cfg),
         CameraCommand::decl(&cfg),
         CameraError::decl(&cfg),
         CameraLimits::decl(&cfg),
@@ -31,11 +34,13 @@ fn render() -> String {
         Entity::decl(&cfg),
         EntityId::decl(&cfg),
         EntityPatch::decl(&cfg),
+        EntityPose::decl(&cfg),
         Event::decl(&cfg),
         Geometry::decl(&cfg),
         Group::decl(&cfg),
         GroupId::decl(&cfg),
         InputBindings::decl(&cfg),
+        Insets::decl(&cfg),
         InputEvent::decl(&cfg),
         KeyBinding::decl(&cfg),
         KeyBindings::decl(&cfg),
@@ -49,8 +54,11 @@ fn render() -> String {
         NudgeDirection::decl(&cfg),
         PointerButton::decl(&cfg),
         Predecessor::decl(&cfg),
+        Projection::decl(&cfg),
         Ray::decl(&cfg),
+        SelectMode::decl(&cfg),
         System::decl(&cfg),
+        Terrain::decl(&cfg),
         Timestamp::decl(&cfg),
         Tool::decl(&cfg),
         ViewMode::decl(&cfg),

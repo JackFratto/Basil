@@ -3,6 +3,8 @@
 use basil_core::Timestamp;
 use basil_web::Listener;
 use basil_web::session::describe;
+use std::cell::Cell;
+use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, Element, HtmlElement, Window};
 
@@ -117,7 +119,7 @@ pub fn parse_date(s: &str) -> Option<Timestamp> {
 
 // ------------------------------------------------------------------ resizable panels
 
-fn storage() -> Option<web_sys::Storage> {
+pub fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
 }
 
@@ -130,6 +132,20 @@ pub enum Resize {
     Height { grow: f64 },
 }
 
+/// The CSS variable a panel's size lives in (`--size-sidebar`), which the layout reads: floating
+/// windows place their neighbors, their grips and what floats in the view from it.
+fn size_var(panel: &HtmlElement) -> String {
+    format!("--size-{}", panel.id())
+}
+
+fn root_style() -> Option<web_sys::CssStyleDeclaration> {
+    document()
+        .document_element()?
+        .dyn_into::<HtmlElement>()
+        .ok()
+        .map(|e| e.style())
+}
+
 fn apply_size(panel: &HtmlElement, resize: Resize, px: f64) {
     let style = panel.style();
     let prop = match resize {
@@ -139,18 +155,30 @@ fn apply_size(panel: &HtmlElement, resize: Resize, px: f64) {
     let _ = style.set_property(prop, &format!("{px:.0}px"));
     let _ = style.set_property("flex", "none");
     let _ = style.set_property("max-height", "none");
+    if let Some(root) = root_style() {
+        let _ = root.set_property(&size_var(panel), &format!("{px:.0}px"));
+    }
+}
+
+/// What a splitter does when its panel is dragged below its minimum size: shows the panel
+/// collapsed while the drag is held there (`preview(true)`; dragging back calls `preview(false)`)
+/// and collapses it if the drag ends there (`commit`).
+pub struct Collapse {
+    pub preview: Rc<dyn Fn(bool)>,
+    pub commit: Rc<dyn Fn()>,
 }
 
 /// Make `handle` a drag bar that resizes `panel` (remembered per viewer; double-click resets).
 /// Sizes stay between `min` px and `max` of the parent's size. With `collapse`, dragging below
-/// `min` calls it instead (and the panel keeps its size from before the drag, to reopen at).
+/// `min` collapses the panel instead, once the pointer is let go there; it keeps its size from
+/// before the drag, to reopen at.
 pub fn splitter(
     handle: &str,
     panel: &str,
     resize: Resize,
     min: f64,
     max: f64,
-    collapse: Option<std::rc::Rc<dyn Fn()>>,
+    collapse: Option<Collapse>,
 ) -> Vec<Listener> {
     let handle: HtmlElement = el(handle);
     let panel: HtmlElement = el(panel);
@@ -161,7 +189,28 @@ pub fn splitter(
     {
         apply_size(&panel, resize, px);
     }
-    let start = std::rc::Rc::new(std::cell::Cell::new(None::<(f64, f64)>));
+    // Where the drag started (pointer, panel size), and whether it is held collapsed.
+    let start = Rc::new(Cell::new(None::<(f64, f64)>));
+    let shut = Rc::new(Cell::new(false));
+    let collapse = collapse.map(Rc::new);
+    let size_of = move |panel: &HtmlElement| {
+        let r = panel.get_bounding_client_rect();
+        match resize {
+            Resize::Width { .. } => r.width(),
+            Resize::Height { .. } => r.height(),
+        }
+    };
+    let remember = {
+        let key = key.clone();
+        move |px: f64| {
+            if let Some(s) = storage() {
+                let _ = s.set_item(&key, &format!("{px:.0}"));
+            }
+        }
+    };
+    // The drag is followed on the window, not just the grip: events bubble there whether or not
+    // the grip holds pointer capture (a browser may drop it, e.g. when the slot hides mid-drag).
+    let window = window();
     let mut out = Vec::new();
     {
         let (start, panel, h) = (start.clone(), panel.clone(), handle.clone());
@@ -176,19 +225,19 @@ pub fn splitter(
                 e.prevent_default();
                 let _ = h.set_pointer_capture(e.pointer_id());
                 let _ = h.class_list().add_1("dragging");
-                let r = panel.get_bounding_client_rect();
-                let (pos, size) = match resize {
-                    Resize::Width { .. } => (e.client_x() as f64, r.width()),
-                    Resize::Height { .. } => (e.client_y() as f64, r.height()),
+                let pos = match resize {
+                    Resize::Width { .. } => e.client_x() as f64,
+                    Resize::Height { .. } => e.client_y() as f64,
                 };
-                start.set(Some((pos, size)));
+                start.set(Some((pos, size_of(&panel))));
             },
         ));
     }
     {
-        let (start, panel, h) = (start.clone(), panel.clone(), handle.clone());
+        let (start, shut, panel, collapse) =
+            (start.clone(), shut.clone(), panel.clone(), collapse.clone());
         out.push(Listener::typed(
-            handle.as_ref(),
+            window.as_ref(),
             "pointermove",
             None,
             move |e: web_sys::PointerEvent| {
@@ -209,37 +258,52 @@ pub fn splitter(
                     ),
                 };
                 let wanted = size0 + grow * delta;
-                if wanted < min
-                    && let Some(collapse) = &collapse
-                {
-                    start.set(None);
-                    let _ = h.class_list().remove_1("dragging");
-                    let _ = h.release_pointer_capture(e.pointer_id());
-                    apply_size(&panel, resize, size0.max(min));
-                    collapse();
-                    return;
+                if let Some(collapse) = &collapse {
+                    let below = wanted < min;
+                    if below != shut.get() {
+                        shut.set(below);
+                        (collapse.preview)(below);
+                    }
+                    if below {
+                        return;
+                    }
                 }
                 let px = wanted.clamp(min, (room * max).max(min));
                 apply_size(&panel, resize, px);
             },
         ));
     }
-    {
-        let (start, panel, h, key) = (start.clone(), panel.clone(), handle.clone(), key.clone());
+    for kind in ["pointerup", "pointercancel"] {
+        let (start, shut, panel, h, collapse, remember) = (
+            start.clone(),
+            shut.clone(),
+            panel.clone(),
+            handle.clone(),
+            collapse.clone(),
+            remember.clone(),
+        );
         out.push(Listener::typed(
-            handle.as_ref(),
-            "pointerup",
+            window.as_ref(),
+            kind,
             None,
             move |_: web_sys::PointerEvent| {
-                if start.take().is_some() {
-                    let _ = h.class_list().remove_1("dragging");
-                    let r = panel.get_bounding_client_rect();
-                    let px = match resize {
-                        Resize::Width { .. } => r.width(),
-                        Resize::Height { .. } => r.height(),
-                    };
-                    if let Some(s) = storage() {
-                        let _ = s.set_item(&key, &format!("{px:.0}"));
+                let Some((_, size0)) = start.take() else {
+                    return;
+                };
+                let _ = h.class_list().remove_1("dragging");
+                if !shut.replace(false) {
+                    remember(size_of(&panel));
+                    return;
+                }
+                // Let go collapsed: it reopens at the size it had before the drag.
+                let size = size0.max(min);
+                apply_size(&panel, resize, size);
+                remember(size);
+                if let Some(collapse) = &collapse {
+                    if kind == "pointerup" {
+                        (collapse.commit)();
+                    } else {
+                        (collapse.preview)(false);
                     }
                 }
             },
@@ -255,6 +319,9 @@ pub fn splitter(
                 let style = panel.style();
                 for prop in ["width", "height", "flex", "max-height"] {
                     let _ = style.remove_property(prop);
+                }
+                if let Some(root) = root_style() {
+                    let _ = root.remove_property(&size_var(&panel));
                 }
                 if let Some(s) = storage() {
                     let _ = s.remove_item(&key);

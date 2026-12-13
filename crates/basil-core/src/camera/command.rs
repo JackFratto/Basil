@@ -41,6 +41,9 @@ pub enum CameraCommand {
     },
     /// Set the vertical field of view (radians).
     SetFov { fov: f64 },
+    /// Switch between a perspective and a parallel (axonometric) view. A parallel view shows
+    /// the pivot at the same scale the perspective view does, so the switch doesn't jump there.
+    SetProjection { parallel: bool },
 }
 
 /// Coordinate frame for [`CameraCommand::Translate`]. Components are always ordered
@@ -73,6 +76,7 @@ impl CameraCommand {
             }
             CameraCommand::LookAt { eye, target } => is_finite_vec(eye) && is_finite_vec(target),
             CameraCommand::SetFov { fov } => fov.is_finite(),
+            CameraCommand::SetProjection { .. } => true,
         }
     }
 }

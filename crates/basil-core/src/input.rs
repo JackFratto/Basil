@@ -8,6 +8,7 @@
 use crate::camera::{CameraCommand, CameraObservation, MoveFrame, Viewport};
 use crate::coords::Vec3;
 use crate::engine::Command;
+use crate::geom::Aabb;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -113,7 +114,14 @@ impl Default for KeyBindings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct InputBindings {
+    /// The button that rotates the view: in place ([`DragMode::Look`]) or, with Alt, orbiting
+    /// the point pressed ([`DragMode::Orbit`]); see `rotate_in_place`. The secondary (right)
+    /// button by default: the primary one selects (a click, or a box dragged out).
     pub orbit_button: PointerButton,
+    /// With Alt held, this button orbits too (the primary one by default, for one-button mice
+    /// and trackpads).
+    #[serde(default = "primary")]
+    pub orbit_with_alt: Option<PointerButton>,
     pub pan_buttons: Vec<PointerButton>,
     /// Shift + orbit button pans instead of orbiting.
     pub pan_with_shift: bool,
@@ -123,6 +131,15 @@ pub struct InputBindings {
     pub wheel_speed: f64,
     /// Wheel zooms toward the point under the cursor (which becomes the pivot).
     pub zoom_to_cursor: bool,
+    /// An orbit drag turns about the point under the press ([`orbit_pivot`]), not wherever the
+    /// pivot was last left.
+    #[serde(default = "yes")]
+    pub orbit_around_cursor: bool,
+    /// Dragging with the rotate button turns the camera in place (it stays where it is and
+    /// looks around, what you grabbed staying under the pointer); with Alt it orbits instead.
+    /// `false` swaps the two.
+    #[serde(default = "yes")]
+    pub rotate_in_place: bool,
     /// Keyboard speed in pivot-distances per second, so speed scales with zoom level.
     pub move_speed: f64,
     /// Minimum keyboard speed in meters per second.
@@ -137,12 +154,15 @@ pub struct InputBindings {
 impl Default for InputBindings {
     fn default() -> Self {
         InputBindings {
-            orbit_button: PointerButton::Primary,
-            pan_buttons: vec![PointerButton::Middle, PointerButton::Secondary],
+            orbit_button: PointerButton::Secondary,
+            orbit_with_alt: Some(PointerButton::Primary),
+            pan_buttons: vec![PointerButton::Middle],
             pan_with_shift: true,
             orbit_speed: 0.006,
             wheel_speed: 0.0015,
             zoom_to_cursor: true,
+            orbit_around_cursor: true,
+            rotate_in_place: true,
             move_speed: 0.6,
             min_move_speed: 1.0,
             fast_multiplier: 4.0,
@@ -152,19 +172,134 @@ impl Default for InputBindings {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "serde's default for an Option field"
+)]
+fn primary() -> Option<PointerButton> {
+    Some(PointerButton::Primary)
+}
+
 /// What the mapper needs from its host.
 pub trait InputContext {
     fn observation(&self) -> CameraObservation;
     fn viewport(&self) -> Viewport;
     /// World point under the given screen pixel (scene geometry, then the ground plane), if any.
     fn pick(&self, x: f64, y: f64) -> Option<Vec3>;
+    /// World point of the scene geometry (elements or terrain) under the pixel, without the
+    /// ground plane. `None` by default: then only [`InputContext::pick`] is used.
+    fn pick_geometry(&self, _x: f64, _y: f64) -> Option<Vec3> {
+        None
+    }
+    /// Bounds of everything shown now, if anything is: how far a pivot pick may reach.
+    fn scene_bounds(&self) -> Option<Aabb> {
+        None
+    }
+}
+
+/// How far from the middle of what's shown a ground point can be and still be a pivot, in
+/// multiples of its radius.
+pub const PIVOT_REACH: f64 = 3.0;
+
+/// The surface point under a screen pixel to turn or zoom about: scene geometry (elements, or
+/// the terrain), or the ground plane near the model (nearer than its far side, or within
+/// [`PIVOT_REACH`] radii of its middle). Ground plane out toward the horizon is no pivot: it
+/// would swing the view about a point kilometers away, and the near clip plane (which follows
+/// the pivot distance) would cut off what's in front of you.
+pub fn surface_pivot(ctx: &impl InputContext, x: f64, y: f64) -> Option<Vec3> {
+    // Anything drawn (an element, or the terrain) is always a fine pivot.
+    if let Some(point) = ctx.pick_geometry(x, y) {
+        return Some(point);
+    }
+    let point = ctx.pick(x, y)?;
+    let obs = ctx.observation();
+    let near = match ctx.scene_bounds() {
+        Some(b) => {
+            let far_side = b
+                .corners()
+                .iter()
+                .map(|c| (*c - obs.eye).length())
+                .fold(0.0, f64::max);
+            (point - obs.eye).length() <= far_side
+                || (point - b.center()).length() <= b.radius() * PIVOT_REACH
+        }
+        None => (point - obs.eye).length() <= obs.pivot_distance() * 4.0,
+    };
+    near.then_some(point)
+}
+
+/// The pivot for an orbit drag pressed at (`x`, `y`), or `None` to keep the current one:
+///
+/// 1. the surface point under the press ([`surface_pivot`]), so the model turns about what you
+///    took hold of, which stays put under where you pressed (CAM-004);
+/// 2. pressing empty space keeps the pivot, if it is on screen;
+/// 3. else the point under the press at the depth of what's shown (never a pivot you can't
+///    see, which would sweep the model out of view).
+///
+/// Changing the pivot never moves the camera (CAM-012), so the view doesn't jump.
+pub fn orbit_pivot(ctx: &impl InputContext, x: f64, y: f64) -> Option<Vec3> {
+    if let Some(point) = surface_pivot(ctx, x, y) {
+        return Some(point);
+    }
+    let (obs, vp) = (ctx.observation(), ctx.viewport());
+    let on_screen = obs
+        .project_to_screen(obs.pivot, &vp)
+        .is_some_and(|(sx, sy)| (0.0..=vp.width).contains(&sx) && (0.0..=vp.height).contains(&sy));
+    if on_screen {
+        return None;
+    }
+    let depth = ctx.scene_bounds().map_or(obs.pivot_distance(), |b| {
+        (b.center() - obs.eye).dot(obs.forward)
+    });
+    Some(obs.screen_point(x, y, depth.max(obs.near * 2.0), &vp))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DragMode {
+    /// Turn the camera in place: it stays put and looks around.
+    Look,
+    /// Swing the camera around the pivot.
     Orbit,
     Pan,
+}
+
+/// The turn (yaw and pitch deltas for [`CameraCommand::Turn`]) that brings the world direction
+/// `grab` (unit) under the screen point (`x`, `y`): looking around by dragging the view, so
+/// what was grabbed stays under the pointer. Exact for a level-horizon (turntable) camera; the
+/// camera model clamps the pitch, past which the grabbed point lags the pointer.
+pub fn look_toward(
+    obs: &CameraObservation,
+    vp: &Viewport,
+    grab: Vec3,
+    x: f64,
+    y: f64,
+) -> (f64, f64) {
+    use std::f64::consts::{PI, TAU};
+    // The screen point as a camera-space direction (right, up, forward) = (a, b, 1).
+    let tan_half = (obs.fov_y * 0.5).tan();
+    let a = (2.0 * x / vp.width - 1.0) * tan_half * vp.aspect();
+    let b = (1.0 - 2.0 * y / vp.height) * tan_half;
+    let n = (1.0 + a * a + b * b).sqrt();
+    let f = obs.forward;
+    let (yaw0, pitch0) = (f.y.atan2(f.x), f.z.clamp(-1.0, 1.0).asin());
+    // Pitch from the direction's height: sin(p) + b·cos(p) = n·grab.z, i.e.
+    // sin(p + atan b) = s. Of its two solutions, the one that is a pitch (|p| ≤ 90°; looking
+    // steeply up or down it's the second), nearest the current one.
+    let s = (n * grab.z / (1.0 + b * b).sqrt()).clamp(-1.0, 1.0).asin();
+    let beta = b.atan();
+    let pitch = [s - beta, PI - s - beta, -PI - s - beta]
+        .into_iter()
+        .filter(|p| p.abs() <= PI / 2.0)
+        .min_by(|p, q| (p - pitch0).abs().total_cmp(&(q - pitch0).abs()))
+        .unwrap_or(s - beta);
+    // Yaw from its compass bearing: the camera's heading plus the screen point's offset from it.
+    let yaw = grab.y.atan2(grab.x) + a.atan2(pitch.cos() - b * pitch.sin());
+    ((yaw - yaw0 + PI).rem_euclid(TAU) - PI, pitch - pitch0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,6 +308,11 @@ struct Drag {
     button: PointerButton,
     x: f64,
     y: f64,
+    /// Orbit: where it was pressed, until the first motion picks the pivot there (so a click
+    /// that doesn't drag leaves the pivot alone).
+    pivot_at: Option<(f64, f64)>,
+    /// Look: the world direction under the press, which the view keeps under the pointer.
+    grab: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -228,14 +368,37 @@ impl InputMapper {
                 if self.drag.is_some() {
                     return vec![];
                 }
-                let mode = if button == b.orbit_button && !(modifiers.shift && b.pan_with_shift) {
+                let mode = if modifiers.alt
+                    && b.orbit_with_alt == Some(button)
+                    && button != b.orbit_button
+                {
                     Some(DragMode::Orbit)
+                } else if button == b.orbit_button && !(modifiers.shift && b.pan_with_shift) {
+                    // Alt flips between turning in place and orbiting. In a parallel
+                    // (axonometric) view turning in place would only slide the drawing, so the
+                    // rotate button always orbits there.
+                    let parallel = ctx.observation().is_parallel();
+                    Some(if parallel || b.rotate_in_place == modifiers.alt {
+                        DragMode::Orbit
+                    } else {
+                        DragMode::Look
+                    })
                 } else if b.pan_buttons.contains(&button) || button == b.orbit_button {
                     Some(DragMode::Pan)
                 } else {
                     None
                 };
-                self.drag = mode.map(|mode| Drag { mode, button, x, y });
+                let pivot_at =
+                    (mode == Some(DragMode::Orbit) && b.orbit_around_cursor).then_some((x, y));
+                let grab = ctx.observation().screen_ray(x, y, &ctx.viewport()).dir;
+                self.drag = mode.map(|mode| Drag {
+                    mode,
+                    button,
+                    x,
+                    y,
+                    pivot_at,
+                    grab,
+                });
                 vec![]
             }
             InputEvent::PointerMove { x, y, .. } => {
@@ -248,7 +411,22 @@ impl InputMapper {
                 if dx == 0.0 && dy == 0.0 || !dx.is_finite() || !dy.is_finite() {
                     return vec![];
                 }
+                let mut out = Vec::with_capacity(2);
+                if let Some((px, py)) = drag.pivot_at.take()
+                    && let Some(point) = orbit_pivot(ctx, px, py)
+                {
+                    out.push(Command::Camera {
+                        command: CameraCommand::SetPivot { point },
+                    });
+                }
                 let command = match drag.mode {
+                    // Absolute from the press (no drift): the grabbed direction stays under
+                    // the pointer, like dragging a panorama around.
+                    DragMode::Look => {
+                        let (yaw, pitch) =
+                            look_toward(&ctx.observation(), &ctx.viewport(), drag.grab, x, y);
+                        CameraCommand::Turn { yaw, pitch }
+                    }
                     // Content follows the cursor: dragging right turns the model right (the
                     // camera moves left), dragging down tilts the model's top toward the viewer.
                     DragMode::Orbit => CameraCommand::Orbit {
@@ -257,7 +435,8 @@ impl InputMapper {
                     },
                     DragMode::Pan => CameraCommand::Pan { dx, dy },
                 };
-                vec![Command::Camera { command }]
+                out.push(Command::Camera { command });
+                out
             }
             InputEvent::PointerUp { button } => {
                 if self.drag.is_some_and(|d| d.button == button) {
@@ -273,10 +452,9 @@ impl InputMapper {
                 let mut out = Vec::with_capacity(2);
                 if b.zoom_to_cursor {
                     let obs = ctx.observation();
-                    let point = ctx.pick(x, y).unwrap_or_else(|| {
-                        ctx.observation()
-                            .screen_ray(x, y, &ctx.viewport())
-                            .at(obs.pivot_distance())
+                    let point = surface_pivot(ctx, x, y).unwrap_or_else(|| {
+                        let depth = (obs.pivot - obs.eye).dot(obs.forward);
+                        obs.screen_point(x, y, depth, &ctx.viewport())
                     });
                     out.push(Command::Camera {
                         command: CameraCommand::SetPivot { point },
@@ -287,8 +465,7 @@ impl InputMapper {
                 });
                 out
             }
-            InputEvent::DoubleClick { x, y } => ctx
-                .pick(x, y)
+            InputEvent::DoubleClick { x, y } => surface_pivot(ctx, x, y)
                 .map(|point| Command::Camera {
                     command: CameraCommand::SetPivot { point },
                 })

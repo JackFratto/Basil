@@ -335,10 +335,9 @@ impl<'a> Inked<'a> {
     }
 }
 
-/// World size of one logical pixel at `p`'s depth (perspective camera).
+/// World size of one logical pixel at `p` ([`CameraObservation::pixel_size`]).
 pub fn pixel_size(obs: &CameraObservation, vp: &Viewport, p: Vec3) -> f64 {
-    let depth = (p - obs.eye).dot(obs.forward).max(obs.near);
-    depth * 2.0 * (obs.fov_y * 0.5).tan() / vp.height
+    obs.pixel_size(p, vp)
 }
 
 #[cfg(test)]

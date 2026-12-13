@@ -16,6 +16,17 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 ## Active
 
 - [Terrain and survey data](active/terrain-and-survey.md): put the building's site into the 4D
-  scene (draft)
+  scene, starting with a topographic sample site (first slice approved; implemented, awaiting
+  review)
+- [Axonometric views](active/axonometric-views.md): parallel projections for drawing the
+  building in its context (approved; implemented, awaiting review)
 - [Agent command surface](active/agent-command-surface.md): let any model drive Basil through
   its commands (draft)
+- [Dynamic panels](active/dynamic-panels.md): windows as slots that can show any panel, swapped
+  from the header's icon, with sticky collapse and expand buttons (approved; implemented,
+  awaiting review)
+- [Box select, hull highlights and ⌥ dimensions](active/box-select-and-dimensions.md): drag to
+  select, the camera on the right button, solid dimensions in DotGothic16 while ⌥ is held
+  (approved; implemented, awaiting review)
+- [Fast group moves](active/fast-group-moves.md): dragging many elements costs only the move
+  itself, proven with a benchmark (approved; implemented, awaiting review)

@@ -12,6 +12,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DQuat, DVec3, Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use ts_rs::TS;
 
 /// How entities are drawn. Every mode is a drawing on paper: ink outlines (heavier on the
@@ -162,8 +163,9 @@ pub struct BoxInstance {
     /// Orientation, unit quaternion `[x, y, z, w]`.
     pub rotation: [f32; 4],
     /// `[seed, emphasis, opacity, 0]`: a stable per-entity random seed in 0..1 (for hand-drawn
-    /// variation that doesn't swim as the camera moves); 0 = normal, 1 = hovered, 2 =
-    /// selected; and 1 for opaque, less for glass.
+    /// variation that doesn't swim as the camera moves); an emphasis the shaders can wash
+    /// in (0: selection and hover are drawn in ink instead, see `HIGHLIGHT_COLOR`); and 1 for
+    /// opaque, less for glass.
     pub extra: [f32; 4],
 }
 
@@ -257,6 +259,90 @@ pub struct ShadowParams {
 }
 
 /// Everything a backend needs to draw a frame. No f64, no world coordinates.
+/// Height between the terrain's contour lines (meters).
+pub const CONTOUR_INTERVAL: f64 = 0.5;
+/// Height between index contours, drawn heavier (meters; a multiple of [`CONTOUR_INTERVAL`]).
+pub const INDEX_CONTOUR_INTERVAL: f64 = 2.5;
+
+/// A vertex of the terrain mesh: position relative to [`TerrainMesh::origin`], and normal.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct TerrainVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+/// The terrain as triangles for the GPU, built once each time it changes and shared between
+/// frames. Positions are relative to [`TerrainMesh::origin`] in f32 (ADR 0003), so they stay
+/// exact at survey coordinates; the frame places the mesh relative to the eye.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainMesh {
+    /// The world position of the vertices' zero: the grid's south-west corner, at its lowest
+    /// height.
+    pub origin: DVec3,
+    /// Extent east and north from the origin (meters).
+    pub size: [f32; 2],
+    pub vertices: Vec<TerrainVertex>,
+    /// Two triangles per cell, split from south-west to north-east like
+    /// [`basil_core::Terrain::height_at`], counter-clockwise seen from above.
+    pub indices: Vec<u32>,
+}
+
+impl TerrainMesh {
+    pub fn build(t: &basil_core::Terrain) -> TerrainMesh {
+        let base = t.bounds().min.z;
+        let (cols, rows) = (t.columns, t.rows);
+        // Smooth normals from the neighbors' heights (one-sided at the edges).
+        let slope = |c: u32, r: u32| {
+            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(cols - 1));
+            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(rows - 1));
+            let dx = (t.height(c1, r) - t.height(c0, r)) / (f64::from(c1 - c0) * t.cell);
+            let dy = (t.height(c, r1) - t.height(c, r0)) / (f64::from(r1 - r0) * t.cell);
+            DVec3::new(-dx, -dy, 1.0).normalize()
+        };
+        let vertices = (0..rows)
+            .flat_map(|r| (0..cols).map(move |c| (c, r)))
+            .map(|(c, r)| TerrainVertex {
+                pos: [
+                    (f64::from(c) * t.cell) as f32,
+                    (f64::from(r) * t.cell) as f32,
+                    (t.height(c, r) - base) as f32,
+                ],
+                normal: f32x3(slope(c, r)),
+            })
+            .collect();
+        let indices = (0..rows - 1)
+            .flat_map(|r| (0..cols - 1).map(move |c| (c, r)))
+            .flat_map(|(c, r)| {
+                let i00 = r * cols + c;
+                let (i10, i01) = (i00 + 1, i00 + cols);
+                let i11 = i01 + 1;
+                [i00, i10, i11, i00, i11, i01]
+            })
+            .collect();
+        let [x0, y0, x1, y1] = t.extent();
+        TerrainMesh {
+            origin: DVec3::new(t.origin[0], t.origin[1], base),
+            size: [(x1 - x0) as f32, (y1 - y0) as f32],
+            vertices,
+            indices,
+        }
+    }
+}
+
+/// The terrain in one frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainDraw {
+    pub mesh: Arc<TerrainMesh>,
+    /// The mesh origin relative to the eye.
+    pub offset: [f32; 3],
+    /// `[interval, index interval, phase, 0]` (meters): the phase is the mesh origin's height
+    /// modulo the index interval, so contours land on absolute elevations.
+    pub contours: [f32; 4],
+    /// The mesh's extent east and north (meters), to fade its edges into the paper.
+    pub size: [f32; 2],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameData {
     pub mode: ViewMode,
@@ -298,6 +384,8 @@ pub struct FrameData {
     /// [`ViewMode::Wireframe`] only: fill faces translucently in the box color.
     pub wire_fill: bool,
     pub grid: Option<GridParams>,
+    /// The site's ground, drawn topographically (see [`TerrainMesh`]).
+    pub terrain: Option<TerrainDraw>,
     pub marker: Option<MarkerParams>,
     /// [`ViewMode::Render`] only.
     pub shadow: Option<ShadowParams>,
@@ -313,12 +401,15 @@ pub struct FrameData {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameOptions {
     pub mode: ViewMode,
+    /// The drafting grid on the ground plane, with its X and Y axis lines. Off by default: the
+    /// view is a drawing on paper, and the site's terrain is its ground (see
+    /// `docs/plans/active/terrain-and-survey.md`).
     pub show_grid: bool,
     pub background: [f32; 3],
     /// Pivot marker radius in logical pixels.
     pub marker_px: f64,
-    /// Entity drawn in the selection color.
-    pub highlight: Option<EntityId>,
+    /// Entities marked as selected: each one's convex-hull outline is drawn on top.
+    pub highlight: Vec<EntityId>,
     /// Entity tinted as under the pointer (hover).
     pub hover: Option<EntityId>,
     /// Wireframe face coloring. `None` draws plain wireframe.
@@ -331,6 +422,9 @@ pub struct FrameOptions {
     pub hull: Option<HullOverlay>,
     /// Flat overlay layers, drawn in order on top of everything (see [`basil_core::sketch`]).
     pub sketch: Vec<Vec<FlatTri>>,
+    /// The terrain's mesh, built once per change ([`TerrainMesh::build`]) and shared between
+    /// frames; `None` draws no terrain.
+    pub terrain: Option<Arc<TerrainMesh>>,
 }
 
 /// sRGB paper color: the background of every view mode.
@@ -339,8 +433,10 @@ pub const PAPER_COLOR: [f32; 3] = [0.969, 0.969, 0.957];
 pub const INK_COLOR: [f32; 3] = [0.16, 0.16, 0.19];
 /// sRGB ink for dimensions and other annotations.
 pub const ANNOTATION_COLOR: [f32; 3] = [0.10, 0.29, 0.62];
-/// sRGB selection color (a magenta marker, distinct from every building-system color).
-pub const HIGHLIGHT_COLOR: [f32; 3] = [0.86, 0.14, 0.60];
+/// sRGB ink of the selection: a crisp black outline (the element's own fill is untouched).
+pub const HIGHLIGHT_COLOR: [f32; 3] = [0.05, 0.05, 0.06];
+/// Width of a selected element's hull outline (logical pixels).
+pub const HIGHLIGHT_PX: f32 = 2.0;
 /// sRGB graphite for plain wireframe.
 pub const WIRE_COLOR: [f32; 3] = [0.27, 0.27, 0.30];
 /// Surface used in lit rendering when an entity has no appearance.
@@ -352,16 +448,17 @@ impl Default for FrameOptions {
     fn default() -> Self {
         FrameOptions {
             mode: ViewMode::Inspect,
-            show_grid: true,
+            show_grid: false,
             background: PAPER_COLOR,
             marker_px: 9.0,
-            highlight: None,
+            highlight: Vec::new(),
             hover: None,
             color_by: None,
             overlay: Vec::new(),
             annotations: Vec::new(),
             hull: None,
             sketch: Vec::new(),
+            terrain: None,
         }
     }
 }
@@ -372,17 +469,6 @@ fn f32x3(v: DVec3) -> [f32; 3] {
 
 fn f32q(q: DQuat) -> [f32; 4] {
     q.as_quat().to_array()
-}
-
-/// sRGB tint for the entity under the pointer (a yellow highlighter).
-pub const HOVER_COLOR: [f32; 3] = [1.0, 0.84, 0.18];
-
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
 }
 
 /// A stable pseudo-random number in 0..1 from integers (hand-drawn variation per entity/edge).
@@ -427,6 +513,43 @@ struct Pen {
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The outline of `e`'s convex hull on screen: its silhouette edges (one face toward the viewer,
+/// one away), world-space. In a perspective view a face is toward the viewer when the eye is in
+/// front of it (none is, with the eye inside); in a parallel view, when it faces the view
+/// direction.
+pub fn hull_outline(e: &Entity, obs: &CameraObservation) -> Vec<(DVec3, DVec3)> {
+    let Geometry::Box { size } = e.geometry;
+    let h = size * 0.5;
+    let inv = e.rotation.inverse();
+    let (local_eye, local_forward) = (inv * (obs.eye - e.origin), inv * obs.forward);
+    let parallel = obs.is_parallel();
+    let front = |axis: usize, sign: f64| {
+        if parallel {
+            sign * local_forward[axis] < 0.0
+        } else {
+            sign * local_eye[axis] > h[axis]
+        }
+    };
+    let world = |p: DVec3| e.origin + e.rotation * p;
+    let mut out = Vec::new();
+    for axis in 0..3 {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            if front(u, su) == front(v, sv) {
+                continue;
+            }
+            let mut p = DVec3::ZERO;
+            p[u] = su * h[u];
+            p[v] = sv * h[v];
+            let (mut a, mut b) = (p, p);
+            a[axis] = -h[axis];
+            b[axis] = h[axis];
+            out.push((world(a), world(b)));
+        }
+    }
+    out
 }
 
 /// The 12 edges of `e` as ink strokes, camera-relative.
@@ -533,15 +656,9 @@ impl FrameData {
         view_rot.w_axis = glam::DVec4::W;
         let view_proj: DMat4 = obs.proj * view_rot;
 
-        let emphasis = |e: &Entity| {
-            if options.highlight == Some(e.id) {
-                2.0
-            } else if options.hover == Some(e.id) {
-                1.0
-            } else {
-                0.0
-            }
-        };
+        // Selection and hover are drawn in ink (see `pen_for`), never in the fill: what you
+        // select keeps its colors, so you can still read them.
+        let emphasis = |_: &Entity| 0.0;
         let opacity = |e: &Entity| e.appearance.map_or(1.0, |a| a.opacity.clamp(0.0, 1.0));
         // Coloring (by system, by status, ...) applies in every mode; without one, each mode
         // has its own: plain graphite, each element's color, or its material.
@@ -560,13 +677,7 @@ impl FrameData {
                     .map_or(DEFAULT_SURFACE, |a| [a.roughness, a.metallic]),
                 _ => DEFAULT_SURFACE,
             };
-            let mut color = base_color(e);
-            if options.hover == Some(e.id) {
-                color = mix(color, HOVER_COLOR, 0.6);
-            }
-            if options.highlight == Some(e.id) {
-                color = HIGHLIGHT_COLOR;
-            }
+            let color = base_color(e);
             BoxInstance {
                 offset: f32x3(e.origin - eye),
                 size: f32x3(size),
@@ -576,9 +687,10 @@ impl FrameData {
                 extra: [hash01(e.id.0, 0x5eed), emphasis(e), opacity(e), 0.0],
             }
         };
-        // Outline pens per mode; the selection is drawn in its own (magenta) ink.
+        // Outline pens per mode; the hovered element gets a touch more ink than the rest. (The
+        // selection keeps its pen: its hull outline is drawn on top, below.)
         let pen_for = |e: &Entity| {
-            let selected = options.highlight == Some(e.id);
+            let hovered = options.hover == Some(e.id);
             let mut pen = match mode {
                 ViewMode::Inspect => Pen {
                     color: INK_COLOR,
@@ -618,11 +730,10 @@ impl FrameData {
                     },
                 },
             };
-            if selected {
-                pen.color = darken(HIGHLIGHT_COLOR, 0.78);
+            if hovered {
+                pen.color = INK_COLOR;
                 pen.alpha = 1.0;
-                pen.silhouette *= 1.3;
-                pen.crease *= 1.3;
+                pen.silhouette *= 1.25;
             }
             pen
         };
@@ -662,14 +773,9 @@ impl FrameData {
                 }
             } else if mode == ViewMode::Inspect {
                 ghosts.push(instance(e));
-                let selected = options.highlight == Some(e.id);
                 let pen = Pen {
-                    color: if selected {
-                        darken(HIGHLIGHT_COLOR, 0.78)
-                    } else {
-                        [0.42, 0.42, 0.46]
-                    },
-                    alpha: if selected { 0.95 } else { 0.6 },
+                    color: [0.42, 0.42, 0.46],
+                    alpha: 0.6,
                     silhouette: 1.1,
                     crease: 0.9,
                     overshoot: 4.0,
@@ -703,11 +809,10 @@ impl FrameData {
 
         let marker = engine.pivot_marker_visible().then(|| {
             let rel = obs.pivot - eye;
-            let depth = rel.dot(obs.forward);
-            (depth > 0.0).then(|| MarkerParams {
+            let in_front = obs.is_parallel() || rel.dot(obs.forward) > 0.0;
+            in_front.then(|| MarkerParams {
                 offset: f32x3(rel),
-                size: (depth * 2.0 * (obs.fov_y * 0.5).tan() * options.marker_px / viewport.height)
-                    as f32,
+                size: (obs.pixel_size(obs.pivot, &viewport) * options.marker_px) as f32,
             })
         });
 
@@ -732,16 +837,32 @@ impl FrameData {
                 extra: [0.0, 0.0, 1.0, 0.0],
             })
             .collect();
-        let annotations = options
-            .annotations
-            .iter()
-            .map(|l| LineInstance {
-                a: f32x3(l.a - eye),
-                b: f32x3(l.b - eye),
-                color: [l.color[0], l.color[1], l.color[2], 1.0],
-                style: [l.width, 0.0, 0.0, -1.0],
-            })
-            .collect();
+        // On top of everything: each selected element's hull outline (shown elements only:
+        // ghosts count in Inspect mode), then the annotations over it.
+        let precise = |a: DVec3, b: DVec3, color: [f32; 3], width: f32| LineInstance {
+            a: f32x3(a - eye),
+            b: f32x3(b - eye),
+            color: [color[0], color[1], color[2], 1.0],
+            style: [width, 0.0, 0.0, -1.0],
+        };
+        let mut annotations = Vec::new();
+        for id in &options.highlight {
+            let Some(e) = engine.scene().get(*id) else {
+                continue;
+            };
+            if engine.is_hidden(e.id) || !(e.lifespan.contains(t) || mode == ViewMode::Inspect) {
+                continue;
+            }
+            for (a, b) in hull_outline(e, &obs) {
+                annotations.push(precise(a, b, HIGHLIGHT_COLOR, HIGHLIGHT_PX));
+            }
+        }
+        annotations.extend(
+            options
+                .annotations
+                .iter()
+                .map(|l| precise(l.a, l.b, l.color, l.width)),
+        );
 
         let (hull, hull_color, hull_edges) = match &options.hull {
             Some(h) => hull_strokes(h, eye),
@@ -784,6 +905,20 @@ impl FrameData {
             sketch,
             wire_fill: mode == ViewMode::Wireframe && options.color_by.is_some(),
             grid,
+            terrain: options.terrain.as_ref().map(|mesh| TerrainDraw {
+                offset: f32x3(mesh.origin - eye),
+                contours: [
+                    CONTOUR_INTERVAL as f32,
+                    INDEX_CONTOUR_INTERVAL as f32,
+                    // Contours land on absolute elevations at any coordinates: the mesh's
+                    // heights are relative to its origin, whose own height is reduced modulo
+                    // the index interval here, in f64.
+                    mesh.origin.z.rem_euclid(INDEX_CONTOUR_INTERVAL) as f32,
+                    0.0,
+                ],
+                size: mesh.size,
+                mesh: Arc::clone(mesh),
+            }),
             marker: marker.flatten(),
             shadow,
             eye_height: eye.z as f32,

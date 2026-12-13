@@ -1,8 +1,9 @@
-//! The blueprint pane, split to the left of the viewport: the selected group's blueprint sheet
-//! (from `basil-session`). Hovering a component highlights it in 3D; clicking selects it. The
-//! pane follows group selection and stays open until closed.
+//! The Blackprint panel: the selected group's blueprint sheet (from `basil-session`). Hovering a
+//! component highlights it in 3D; clicking selects it. Selecting a group shows its sheet, opening
+//! the panel's slot if it was collapsed; the sheet stays until another group is selected.
 
-use crate::ui::{data_u32, el, on_click, set_text, target_closest};
+use crate::dock;
+use crate::ui::{data_u32, el, set_text, target_closest};
 use basil_core::{EntityId, GroupId};
 use basil_web::{Listener, WebViewer};
 use std::cell::Cell;
@@ -12,8 +13,6 @@ use web_sys::{Element, HtmlElement};
 
 pub struct Blueprint {
     viewer: WebViewer,
-    root: HtmlElement,
-    split: HtmlElement,
     sheet: HtmlElement,
     group: Cell<Option<GroupId>>,
     hot: Cell<Option<EntityId>>,
@@ -23,36 +22,31 @@ impl Blueprint {
     pub fn new(viewer: WebViewer) -> Rc<Blueprint> {
         Rc::new(Blueprint {
             viewer,
-            root: el("blueprint"),
-            split: el("split-blueprint"),
             sheet: el("blueprint-sheet"),
             group: Cell::new(None),
             hot: Cell::new(None),
         })
     }
 
+    /// On screen: its slot is open.
     pub fn is_open(&self) -> bool {
-        !self.root.hidden()
+        dock::is_shown(dock::Kind::Blackprint)
     }
 
-    /// Open (or switch) to `group`'s sheet.
+    /// Show `group`'s sheet, opening the panel's slot if it is collapsed.
     pub fn show(&self, group: GroupId) {
         self.group.set(Some(group));
-        self.root.set_hidden(false);
-        self.split.set_hidden(false);
+        dock::reveal(dock::Kind::Blackprint);
         self.render();
-    }
-
-    pub fn close(&self) {
-        self.group.set(None);
-        self.root.set_hidden(true);
-        self.split.set_hidden(true);
-        self.sheet.set_inner_html("");
     }
 
     /// Redraw the sheet (after the group, its members, the date or the selection change).
     pub fn render(&self) {
-        let Some(g) = self.group.get().filter(|_| self.is_open()) else {
+        if !self.is_open() {
+            return;
+        }
+        let Some(g) = self.group.get() else {
+            self.empty();
             return;
         };
         let sheet = self.viewer.session().blueprint(g);
@@ -68,8 +62,20 @@ impl Blueprint {
                 set_text("blueprint-title", &label);
                 self.sync_hover(self.hot.get());
             }
-            None => self.close(),
+            None => {
+                // The group is gone.
+                self.group.set(None);
+                self.empty();
+            }
         }
+    }
+
+    /// No group's sheet yet: say how to get one.
+    fn empty(&self) {
+        self.sheet.set_inner_html(
+            r#"<p class="blueprint-empty">Select a group to see its blackprint.</p>"#,
+        );
+        set_text("blueprint-title", "");
     }
 
     /// Mark the component hovered in 3D (or here) on the sheet.
@@ -129,10 +135,6 @@ impl Blueprint {
                     v.select((v.selection() != Some(id)).then_some(id));
                 }
             }));
-        }
-        {
-            let b = self.clone();
-            out.push(on_click("blueprint-close", move || b.close()));
         }
         out
     }

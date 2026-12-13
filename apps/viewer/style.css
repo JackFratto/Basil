@@ -13,17 +13,23 @@
   --playhead: #d23c2f;      /* red pencil: the 4D cursor */
   --select: #db2499;        /* matches the 3D highlight */
   --annotation: #1a4a9e;    /* dimension ink, matches the 3D dimension lines */
-  /* Tiling, after Omarchy (Hyprland): panels are tiles floating on a desk, with even gaps,
-     rounded corners, and a border that lights up on the tile under the pointer. */
-  --desk: #dcdbd4;          /* what shows between the tiles */
-  --gap: 10px;              /* Omarchy's gaps: 10 px at the edges, 5 + 5 between windows */
+  /* Windows float over the drawing, after Omarchy (Hyprland): even gaps, rounded corners, and
+     a border that lights up on the window under the pointer. */
+  --desk: #dcdbd4;
+  --gap: 10px;              /* Omarchy's gaps: 10 px from the edges and between windows */
   --radius: 12px;
   --tile-border: rgba(30, 32, 36, 0.12);
   --tile-active: #7aa2f7;   /* Tokyo Night blue, Omarchy's default theme */
-  --tile-shadow: 0 1px 2px rgba(20, 22, 26, 0.10), 0 8px 24px rgba(20, 22, 26, 0.08);
+  --tile-shadow: 0 1px 2px rgba(20, 22, 26, 0.10), 0 12px 32px rgba(20, 22, 26, 0.14);
   --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
-  --hand: "Architects Daughter", "Noteworthy", "Segoe Print", "Bradley Hand", "Comic Neue", cursive;
+  /* Measurements (dimension labels, the gizmo's readout): a pixel font, drawn at its 16 px. */
+  --measure: "DotGothic16", var(--mono);
   font: 13px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@font-face {
+  font-family: "DotGothic16";
+  src: url("fonts/DotGothic16.ttf") format("truetype");
+  font-display: block;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -38,17 +44,32 @@ button[aria-pressed="true"] { border-color: var(--accent); }
 .muted { color: var(--muted); }
 kbd { font: 11px ui-monospace, Menlo, monospace; color: var(--text); background: var(--wash); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
 
-/* Layout: viewport (with the sequence drawer under it) on the left, entity panel on the right,
-   each a tile. The splitters are the gaps between tiles. */
-.layout { display: flex; height: 100%; padding: var(--gap); }
-.workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.stage { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--bg); }
-.stage, .drawer, .sidebar, .blueprint-pane {
-  border: 2px solid var(--tile-border); border-radius: var(--radius); overflow: hidden;
-  box-shadow: var(--tile-shadow); transition: border-color 120ms;
+/* Layout: the 3D view fills the window and three slots for panels float above it as windows:
+   left, right, and along the bottom between them. Each resizes from its inner edge; its size
+   comes from `--size-<slot>` (set by the splitters). A collapsed slot takes no room. The edges
+   of the uncovered view follow, for what floats in the view. */
+.layout {
+  position: relative; height: 100%;
+  --w-right: var(--size-dock-right, 300px);
+  --w-left: var(--size-dock-left, 38vw);
+  --h-bottom: var(--size-dock-bottom, 34vh);
+  /* Where the uncovered view starts, from the left and right edges of the window. */
+  --view-left: var(--gap);
+  --view-right: calc(var(--w-right) + 2 * var(--gap));
 }
-/* Focus follows the mouse, as in Hyprland: the tile under the pointer shows the active border. */
-.stage:hover, .drawer:hover, .sidebar:hover, .blueprint-pane:hover { border-color: var(--tile-active); }
+.layout:has(> #dock-left:not(.collapsed, .collapsing)) { --view-left: calc(var(--w-left) + 2 * var(--gap)); }
+.layout:has(> #dock-right:is(.collapsed, .collapsing)) { --view-right: var(--gap); }
+/* No stacking context of its own: what floats in the view sits under the windows, except the
+   display wheel (Z) and errors, which go over them. */
+.stage { position: absolute; inset: 0; background: var(--bg); }
+.window {
+  position: absolute; z-index: 5; display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--tile-border); border-radius: var(--radius); box-shadow: var(--tile-shadow);
+  background: rgba(251, 251, 249, 0.94); transition: border-color 120ms;
+  -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+}
+/* Focus follows the mouse, as in Hyprland: the window under the pointer shows the active border. */
+.window:hover { border-color: var(--tile-active); }
 .spacer { flex: 1; }
 button.icon { padding: 0 7px; line-height: 20px; }
 #viewport { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; cursor: grab; }
@@ -60,10 +81,18 @@ button.icon { padding: 0 7px; line-height: 20px; }
   -webkit-backdrop-filter: blur(10px) saturate(1.2); backdrop-filter: blur(10px) saturate(1.2); /* frosted, over the drawing */
 }
 .divider { width: 1px; align-self: stretch; background: var(--border); margin: 0 2px; }
-.error { top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(520px, calc(100% - 32px)); border-color: #c0504d; color: #8f2320; }
+.error { z-index: 9; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(520px, calc(100% - 32px)); border-color: #c0504d; color: #8f2320; }
 
 /* View mode (top-left) */
-.modebar { top: 12px; left: 12px; display: flex; gap: 6px; align-items: center; padding: 4px; }
+/* The bar along the top of the uncovered view: the tools on the left, the display switcher on
+   the right, the switcher wrapping under the tools when the view is narrow. */
+.view-bar {
+  position: absolute; top: var(--gap); left: var(--view-left); right: var(--view-right);
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px;
+  pointer-events: none;
+}
+.view-bar > .panel { position: relative; pointer-events: auto; }
+.modebar { display: flex; gap: 6px; align-items: center; padding: 4px; }
 .chip { font-size: 12px; padding: 4px 9px; }
 .modebar .divider { height: 22px; align-self: center; }
 .tools { display: flex; gap: 4px; }
@@ -72,7 +101,7 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .tool svg .filled { fill: currentColor; }
 
 /* Display switcher, top right: how it's drawn, how it's colored, and the wheel (Z). */
-.display { top: 12px; right: 12px; display: flex; align-items: center; gap: 4px; padding: 5px; }
+.display { margin-left: auto; display: flex; align-items: center; gap: 4px; padding: 5px; }
 .display .segmented { display: flex; gap: 2px; }
 
 /* The display wheel (Z): a pie under the pointer. Top half draws, bottom half colors. */
@@ -113,8 +142,8 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .readout {
   --axis: var(--text);
   position: absolute; left: 0; top: 0; pointer-events: none; z-index: 4; white-space: pre;
-  font: 600 12px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--axis);
-  padding: 4px 7px; border-radius: 6px; background: rgba(251, 251, 249, 0.94);
+  font: 400 16px/1 var(--measure); color: var(--axis);
+  padding: 3px 7px; border-radius: 6px; background: rgba(251, 251, 249, 0.94);
   border: 1px solid color-mix(in srgb, var(--axis) 45%, transparent);
   box-shadow: 0 1px 2px rgba(20, 22, 26, 0.10), 0 4px 12px rgba(20, 22, 26, 0.08);
 }
@@ -123,7 +152,7 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .readout[data-axis="z"] { --axis: #2a5fc4; }
 .detail-body .controls.size input { width: 0; flex: 1; min-width: 0; }
 .detail-body .controls.size .unit { flex: none; }
-.legend { top: 58px; right: 12px; display: grid; gap: 2px; font-size: 12px; padding: 7px 10px 8px; max-height: calc(100% - 80px); overflow-y: auto; }
+.legend { top: calc(var(--gap) + 46px); right: var(--view-right); display: grid; gap: 2px; font-size: 12px; padding: 7px 10px 8px; max-height: calc(100% - 80px); overflow-y: auto; }
 .legend label { display: flex; align-items: center; gap: 7px; }
 .legend label.unused { color: var(--muted); }
 .legend i.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(30, 32, 36, 0.25); box-sizing: border-box; flex: none; }
@@ -137,7 +166,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .detail-body .new-system input.swatch { width: 22px; height: 22px; }
 
 /* The Insert catalog. */
-.catalog { top: 58px; left: 12px; z-index: 6; width: 520px; max-width: calc(100% - 24px); max-height: calc(100% - 72px); overflow-y: auto; padding: 6px 10px 10px; }
+.catalog { top: calc(var(--gap) + 46px); left: var(--view-left); z-index: 6; width: 520px; max-width: calc(100% - var(--view-left) - var(--view-right)); max-height: calc(100% - 72px); overflow-y: auto; padding: 6px 10px 10px; }
 .catalog h3 { margin: 8px 2px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .catalog-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .catalog .asset {
@@ -154,19 +183,55 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .tooltip strong { display: block; font-size: 13px; }
 .tooltip .muted { font-size: 11px; }
 
+/* The selection box: a window (left to right) solid, a crossing (right to left) dashed. */
+.marquee { position: absolute; left: 0; top: 0; z-index: 3; pointer-events: none; border: 1px solid #2a5fc4; background: rgba(42, 95, 196, 0.08); }
+.marquee.crossing { border-style: dashed; background: rgba(42, 95, 196, 0.04); }
 /* Dimension text, placed by the session along each dimension line drawn in 3D. */
 .dimensions { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 4; }
 .dim-label {
   position: absolute; left: 0; top: 0; white-space: nowrap; transform-origin: 0 0;
-  font: 600 13px/1 var(--hand); color: var(--annotation); letter-spacing: 0.02em;
-  padding: 2px 4px; border-radius: 3px; background: rgba(247, 247, 244, 0.86);
+  font: 400 16px/1 var(--measure); color: var(--annotation);
+  padding: 2px 4px; border-radius: 3px; background: rgba(247, 247, 244, 0.9);
 }
 
-/* Entity panel */
-.sidebar { width: 300px; min-width: 220px; flex: none; display: flex; flex-direction: column; background: var(--surface); min-height: 0; }
-.sidebar-head { padding: 10px 14px 8px; border-bottom: 1px solid var(--border); }
-.sidebar-title { display: flex; align-items: center; gap: 4px; }
-.sidebar-head h2, .drawer-head h2 { margin: 0; font: 600 12px/1.45 var(--mono); letter-spacing: 0.01em; }
+/* Slots: a header (the panel's icon, which swaps it, and its name) over the panel. */
+#dock-right { top: var(--gap); right: var(--gap); bottom: var(--gap); width: var(--w-right); min-width: 220px; }
+#dock-left { top: var(--gap); left: var(--gap); bottom: var(--gap); width: var(--w-left); min-width: 240px; }
+#dock-bottom { left: var(--view-left); right: var(--view-right); bottom: var(--gap); height: var(--h-bottom); }
+/* Collapsed (or held collapsed while its edge is dragged shut): gone, its expand button shows. */
+.dock:is(.collapsed, .collapsing) { display: none; }
+.dock-head { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; flex: none; }
+.dock-head h2 { margin: 0; font: 600 12px/1.45 var(--mono); letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; }
+.dock-kind { display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px; border-color: transparent; background: none; color: inherit; }
+.dock-kind:hover, .dock-kind[aria-expanded="true"] { background: var(--wash); border-color: var(--border); }
+/* A small caret says the icon opens a menu. */
+.dock-kind::after { content: ""; width: 0; height: 0; border: 3px solid transparent; border-top: 3.5px solid currentColor; margin-top: 3px; opacity: 0.55; }
+.dock-kind svg, .expander svg, .dock-menu svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.dock-kind .filled, .expander .filled, .dock-menu .filled { fill: currentColor; }
+.dock-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dock-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* The menu of panels, under a slot's icon. */
+.dock-menu {
+  position: absolute; z-index: 8; display: grid; padding: 4px; min-width: 180px;
+  border: 1px solid var(--tile-border); border-radius: 8px; box-shadow: var(--tile-shadow); background: rgba(251, 251, 249, 0.98);
+}
+.dock-menu[hidden] { display: none; }
+.dock-menu button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 5px; font-size: 12px; cursor: pointer; color: var(--text); }
+.dock-menu button:hover, .dock-menu button:focus-visible { background: var(--wash); }
+.dock-menu button[aria-checked="true"] { font-weight: 600; }
+/* Expand buttons: a small tab on the edge a collapsed slot went to. */
+.expander {
+  position: absolute; z-index: 6; display: flex; align-items: center; justify-content: center; padding: 0;
+  color: var(--muted); border: 1px solid var(--tile-border); box-shadow: var(--tile-shadow); background: rgba(251, 251, 249, 0.94);
+}
+.expander:hover { color: var(--text); border-color: var(--tile-active); }
+.expander[hidden] { display: none; }
+#expand-bottom { bottom: 0; left: calc((var(--view-left) + 100% - var(--view-right)) / 2); transform: translateX(-50%); width: 52px; height: 20px; border-bottom: 0; border-radius: 8px 8px 0 0; }
+#expand-right { right: 0; top: 50%; transform: translateY(-50%); width: 20px; height: 52px; border-right: 0; border-radius: 8px 0 0 8px; }
+#expand-left { left: 0; top: 50%; transform: translateY(-50%); width: 20px; height: 52px; border-left: 0; border-radius: 0 8px 8px 0; }
+.expander svg { width: 14px; height: 14px; }
+
+/* Entities panel */
 .entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 0; }
 .entity-list li { --depth: 0; }
 .entity-list li[data-id] { display: flex; align-items: stretch; }
@@ -212,6 +277,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .entity-list li[data-hovered="true"] button.row { background: rgba(255, 214, 46, 0.28); } /* the 3D highlighter */
 .entity-list li[aria-selected="true"] button.row { background: rgba(219, 36, 153, 0.12); border-left-color: var(--select); }
 
+/* Between the entity list and the editor, inside the entity window. */
+#split-detail { position: relative; flex: none; height: 7px; margin: -3px 0; z-index: 2; }
+#split-detail::after { width: 48px; height: 2px; }
+#split-detail:hover::after, #split-detail.dragging::after { background: var(--accent); }
 .detail { border-top: 1px solid var(--border); padding: 10px 14px 14px; max-height: 62%; overflow-y: auto; }
 .detail-body { display: grid; gap: 6px; margin: 8px 0 10px; font-size: 12px; }
 .detail-body .field { display: grid; grid-template-columns: 74px 1fr; gap: 8px; align-items: center; }
@@ -240,49 +309,35 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .detail dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 
 /* Drag bars between panels (sizes are remembered; double-click resets). */
-.splitter { flex: none; position: relative; z-index: 6; background: transparent; touch-action: none; }
-.splitter.vertical { width: 7px; margin: 0 -3px; cursor: col-resize; }
-.splitter.horizontal { height: 7px; margin: -3px 0; cursor: row-resize; }
-/* Between tiles, the splitter is the gap itself. */
-.layout > .splitter.vertical { width: var(--gap); margin: 0; }
-.workspace > .splitter.horizontal { height: var(--gap); margin: 0; }
-.splitter::after { content: ""; position: absolute; inset: 0; margin: auto; border-radius: 1px; background: transparent; transition: background 0.12s; }
-.splitter.vertical::after { width: 2px; }
-.splitter.horizontal::after { height: 2px; }
-.layout > .splitter.vertical::after { height: 48px; max-height: 40%; }
-.workspace > .splitter.horizontal::after { width: 48px; max-width: 40%; }
-.splitter:hover::after, .splitter.dragging::after { background: var(--accent); }
-.layout > .splitter:hover::after, .workspace > .splitter:hover::after,
-.layout > .splitter.dragging::after, .workspace > .splitter.dragging::after { background: var(--tile-active); }
-/* The drawer's bar only exists while the drawer is open. */
-#split-drawer:has(+ .drawer[hidden]) { display: none; }
+.splitter { position: absolute; z-index: 6; background: transparent; touch-action: none; }
+.splitter.vertical { width: 10px; cursor: col-resize; }
+.splitter.horizontal { height: 10px; cursor: row-resize; }
+/* Each slot resizes from its inner edge: a grip that shows on hover. */
+#split-right { top: var(--gap); bottom: var(--gap); right: calc(var(--gap) + var(--w-right) - 5px); }
+#split-left { top: var(--gap); bottom: var(--gap); left: calc(var(--gap) + var(--w-left) - 5px); }
+#split-bottom { left: var(--view-left); right: var(--view-right); bottom: calc(var(--gap) + var(--h-bottom) - 5px); }
+.splitter::after { content: ""; position: absolute; inset: 0; margin: auto; border-radius: 2px; background: transparent; transition: background 0.12s; }
+.splitter.vertical::after { width: 3px; height: 48px; max-height: 40%; }
+.splitter.horizontal::after { height: 3px; width: 48px; max-width: 40%; }
+.splitter:hover::after, .splitter.dragging::after { background: var(--tile-active); }
+/* A slot's grip exists while the slot is open (and while it is dragged shut, to drag it back). */
+.splitter:has(+ .dock.collapsed) { display: none; }
 #split-detail:has(+ .detail[hidden]) { display: none; }
 
-/* Blackprint pane: the selected group's sheet, split to the left of the viewport. */
-.blueprint-pane { flex: none; width: 38%; min-width: 240px; display: flex; flex-direction: column; background: #101113; color: #eceef1; }
-.blueprint-pane .pane-head { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid rgba(236, 238, 241, 0.16); font-size: 12px; white-space: nowrap; overflow: hidden; }
-.blueprint-pane h2 { margin: 0; font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; }
-.blueprint-pane .muted { color: #9ea4ad; overflow: hidden; text-overflow: ellipsis; }
-.blueprint-pane button { color: #eceef1; background: rgba(236, 238, 241, 0.08); border-color: rgba(236, 238, 241, 0.22); }
-.blueprint-pane button:hover { background: rgba(236, 238, 241, 0.16); }
+/* Blackprint: the selected group's sheet, drawn white on black; its slot goes dark with it. */
+.dock:has(#blackprint) { background: rgba(16, 17, 19, 0.96); color: #eceef1; border-color: rgba(236, 238, 241, 0.14); }
+.dock:has(#blackprint) .dock-head { border-bottom-color: rgba(236, 238, 241, 0.16); }
+.dock:has(#blackprint) .dock-kind:hover, .dock:has(#blackprint) .dock-kind[aria-expanded="true"] { background: rgba(236, 238, 241, 0.1); border-color: rgba(236, 238, 241, 0.22); }
+.blueprint-caption { padding: 6px 12px 0; font-size: 12px; color: #9ea4ad; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.blueprint-caption:empty { display: none; }
+.blueprint-empty { color: #9ea4ad; font-size: 12px; }
 .blueprint-sheet { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px; }
 .blueprint-sheet svg { width: 100%; height: 100%; display: block; }
 
-/* Install sequence drawer: a node editor, nodes by date (x) in lanes by group (y). */
-.drawer { flex: none; height: 34%; display: flex; flex-direction: column; background: var(--surface); }
-.drawer-head { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 12px; white-space: nowrap; overflow: hidden; }
-.drawer-head > * { flex: none; }
-/* In a narrow drawer the descriptive text gives way first; buttons always stay. */
-.drawer-head .hint, .drawer-head .seq-message, .drawer-head #seq-count { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.drawer-head .spacer { flex: 1 1 0; min-width: 0; }
-.drawer-head .play { width: 30px; padding: 2px 0; text-align: center; }
-.drawer-head .date { font-family: ui-monospace, Menlo, monospace; min-width: 86px; }
-/* Collapsed: just the header (play, date). */
-.drawer.collapsed { height: auto !important; min-height: 0; }
-.drawer.collapsed .seq-scroll { display: none; }
-#split-drawer:has(+ .drawer.collapsed) { pointer-events: none; } /* still the gap; nothing to resize */
-.drawer-head .hint { overflow: hidden; text-overflow: ellipsis; }
-.port-hint { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--annotation); vertical-align: middle; }
+/* Install Sequence: a node editor, nodes by date (x) in lanes by group (y). Its messages (a link
+   refused, say) float at the top right. */
+.seq-message { position: absolute; z-index: 3; top: 4px; right: 10px; max-width: 70%; padding: 1px 6px; border-radius: 4px; font-size: 12px; background: rgba(251, 251, 249, 0.92); white-space: nowrap; pointer-events: none; }
+.seq-message:empty { display: none; }
 .seq-message { color: var(--annotation); overflow: hidden; text-overflow: ellipsis; }
 .seq-message.error { color: #a8322d; }
 .seq-scroll { flex: 1; overflow: auto; position: relative; background: var(--bg); }
@@ -332,46 +387,58 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .seq-ruler .day.today { background: var(--playhead); color: #ffffff; font-weight: 700; border-color: var(--playhead); }
 .seq-now { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1.5px solid var(--playhead); z-index: 1; pointer-events: none; }
 .seq-links { position: absolute; left: 0; top: 0; overflow: visible; z-index: 1; pointer-events: none; }
-.seq-link { fill: none; stroke: rgba(26, 74, 158, 0.45); stroke-width: 1.4; pointer-events: stroke; cursor: pointer; }
-.seq-link:hover { stroke: var(--annotation); stroke-width: 2.4; }
-.seq-link.selected { stroke: var(--select); stroke-width: 2.6; }
-.seq-temp { fill: none; stroke: var(--annotation); stroke-width: 2; stroke-dasharray: 5 4; }
+/* Links: graphite gray; between two elements of one system, in that system's color. */
+.seq-link { --link: #4a4d53; fill: none; stroke: var(--link); stroke-opacity: 0.5; stroke-width: 1.3; pointer-events: stroke; cursor: pointer; }
+.seq-link.system { stroke-opacity: 0.9; stroke-width: 1.6; }
+.seq-link:hover { stroke-opacity: 1; stroke-width: 2.4; }
+.seq-link:not(.system):hover { stroke: #1f2125; }
+.seq-link.selected { stroke: var(--select); stroke-opacity: 1; stroke-width: 2.6; }
+.seq-temp { fill: none; stroke: #2b2d31; stroke-width: 1.6; stroke-dasharray: 5 4; }
 /* A node: its install day's cell filled in its system's color, the name beside it on a tint of
-   the same color. */
+   the same color. Square and flush with its neighbors: work installed back to back reads as
+   one run of cells. */
 .seq-node {
   --sys: #7d8590;
   position: absolute; height: 24px; box-sizing: border-box; z-index: 2; cursor: grab;
-  display: flex; align-items: center; gap: 6px; padding: 0 8px 0 calc(var(--day) + 6px);
+  display: flex; align-items: center; gap: 6px; padding: 0 16px 0 calc(var(--day) + 6px);
   background: color-mix(in srgb, var(--sys) 14%, #ffffff);
-  border: 1px solid color-mix(in srgb, var(--sys) 62%, transparent); border-radius: 4px;
-  font-size: 11px; line-height: 1; box-shadow: 0 1px 1.5px rgba(30, 32, 36, 0.08);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sys) 55%, transparent);
+  font-size: 11px; line-height: 1;
 }
-.seq-node .cell { position: absolute; left: -1px; top: -1px; bottom: -1px; width: calc(var(--day) + 1px); background: var(--sys); border-radius: 4px 0 0 4px; }
+.seq-node .cell { position: absolute; left: 0; top: 0; bottom: 0; width: var(--day); background: var(--sys); }
 .seq-node .seq-name { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seq-node .seq-date { flex: none; color: var(--muted); font: 500 10px/1 var(--mono); font-variant-numeric: tabular-nums; }
 /* Not yet installed: hatched, the drawing convention for future work. */
-.seq-node.upcoming { background: rgba(255, 255, 255, 0.85); border-style: dashed; }
+.seq-node.upcoming { background: rgba(255, 255, 255, 0.85); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sys) 40%, transparent); }
 .seq-node.upcoming .cell { background: repeating-linear-gradient(135deg, var(--sys) 0 1.5px, transparent 1.5px 4px); }
 .seq-node.upcoming .seq-name { color: var(--muted); }
-.seq-node.removed { background: #f2f2ef; border-color: rgba(30, 32, 36, 0.25); }
+.seq-node.removed { background: #f2f2ef; box-shadow: inset 0 0 0 1px rgba(30, 32, 36, 0.2); }
 .seq-node.removed .cell { background: rgba(30, 32, 36, 0.2); }
 .seq-node.removed .seq-name { text-decoration: line-through; color: var(--muted); }
-.seq-node[data-hovered="true"] { box-shadow: 0 0 0 2px rgba(240, 180, 0, 0.9); }
+.seq-node[data-hovered="true"] { z-index: 3; box-shadow: inset 0 0 0 1px rgba(30, 32, 36, 0.3), 0 0 0 2px rgba(240, 180, 0, 0.9); }
 .seq-node.hidden-node { opacity: 0.4; }
-.seq-node[aria-selected="true"] { border-color: var(--select); box-shadow: 0 0 0 2px var(--select); }
-.seq-node.dragging { cursor: grabbing; box-shadow: 0 4px 14px rgba(30, 32, 36, 0.2); z-index: 4; }
-.seq-node .port { position: absolute; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; box-sizing: border-box; z-index: 1; }
-.seq-node .port.in { left: -5px; background: var(--bg); border: 1.5px solid rgba(26, 74, 158, 0.6); }
-.seq-node .port.out { right: -6px; width: 12px; height: 12px; margin-top: -6px; background: var(--annotation); border: 1.5px solid var(--bg); cursor: crosshair; }
-.seq-node .port.out:hover { transform: scale(1.25); }
+.seq-node[aria-selected="true"] { z-index: 3; box-shadow: 0 0 0 2px var(--select); }
+.seq-node.dragging { cursor: grabbing; box-shadow: inset 0 0 0 1px rgba(30, 32, 36, 0.3), 0 4px 14px rgba(30, 32, 36, 0.2); z-index: 4; }
+/* The one connection dot: links leave from it; drag it onto another element to link them. */
+.seq-node .port.out {
+  position: absolute; right: 4.5px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%;
+  box-sizing: border-box; background: #2b2d31; box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85); cursor: crosshair; z-index: 1;
+}
+.seq-node .port.out:hover { transform: scale(1.5); }
 /* The systems the nodes are colored by. */
 .seq-legend { display: flex; gap: 12px; padding: 5px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); background: var(--surface); overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
-.seq-legend:empty, .drawer.collapsed .seq-legend { display: none; }
+.seq-legend:empty { display: none; }
 .seq-legend .chip { display: inline-flex; align-items: center; gap: 5px; }
 .seq-legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--sys); flex: none; }
+.seq-legend i.line { width: 16px; height: 0; border-radius: 0; background: none; border-top: 1.5px solid rgba(74, 77, 83, 0.6); }
 
 @media (max-width: 720px) {
-  .layout { flex-direction: column; }
-  .sidebar { width: auto; height: 40%; }
-  .layout > .splitter.vertical { width: auto; height: var(--gap); pointer-events: none; }
+  /* Narrow: the right slot is a sheet along the bottom, the bottom slot floats above it, and the
+     left slot over the view above them. */
+  .layout, .layout:has(> #dock-left:not(.collapsed, .collapsing)) { --view-left: var(--gap); --view-right: var(--gap); }
+  #dock-right { top: auto; left: var(--gap); width: auto; height: 40%; }
+  #dock-bottom { bottom: calc(40% + 2 * var(--gap)); height: min(var(--h-bottom), 30%); }
+  .layout:has(> #dock-right:is(.collapsed, .collapsing)) > #dock-bottom { bottom: var(--gap); }
+  #dock-left { right: var(--gap); width: auto; bottom: calc(40% + 2 * var(--gap)); }
+  #split-right, #split-left { display: none; }
 }

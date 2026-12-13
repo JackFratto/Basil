@@ -26,7 +26,7 @@ pub enum ViewerError {
 pub struct ViewerOptions {
     /// Attach mouse/keyboard navigation to the canvas.
     pub input: bool,
-    /// Show the ground grid.
+    /// Show the drafting grid on the ground plane (off by default).
     pub grid: bool,
 }
 
@@ -34,7 +34,7 @@ impl Default for ViewerOptions {
     fn default() -> Self {
         ViewerOptions {
             input: true,
-            grid: true,
+            grid: false,
         }
     }
 }
@@ -299,6 +299,12 @@ impl WebViewer {
         self.update(|s| s.navigate(event))
     }
 
+    /// Feed an input event to the session, as the canvas does: for keys pressed elsewhere on
+    /// the page that still matter to the view (⌥ shows dimensions).
+    pub fn input(&self, event: &InputEvent) {
+        self.on_input(event);
+    }
+
     fn on_input(&self, event: &InputEvent) {
         let r = self.update(|s| s.input(event));
         self.report("input", r);
@@ -317,8 +323,14 @@ impl WebViewer {
         self.update(|s| s.select(id));
     }
 
+    /// The one selected element (`None` with nothing or several selected).
     pub fn selection(&self) -> Option<EntityId> {
         self.session().selection()
+    }
+
+    /// Every selected element, in the order picked.
+    pub fn selected(&self) -> Vec<EntityId> {
+        self.session().selected().to_vec()
     }
 
     pub fn set_tool(&self, tool: Tool) {
@@ -352,6 +364,13 @@ impl WebViewer {
 
     /// Called after each frame is drawn, for UI that must line up with the 3D image (for
     /// example dimension text from [`Session::dimension_labels`]).
+    /// Draw again at the next animation frame (running the frame listeners), even if nothing in
+    /// the view changed.
+    pub fn request_redraw(&self) {
+        self.inner.session.borrow_mut().request_redraw();
+        self.request_frame();
+    }
+
     pub fn on_frame(&self, listener: impl Fn() + 'static) {
         self.inner
             .frame_listeners

@@ -6,19 +6,20 @@
 //! into the DOM and turn DOM events into session calls.
 
 use crate::blueprint::Blueprint;
+use crate::dock::Slot;
 use crate::panel::{Panel, tool_button};
 use crate::sequence::Sequence;
 use crate::ui::{
-    Resize, create, document, el, hex, html, on_click, parse_hex, report, set_pressed, set_text,
+    Collapse, Resize, create, document, el, hex, html, on_click, parse_hex, report, set_pressed,
     splitter, window, with,
 };
 use basil_core::manipulator::{Axis, Handle};
 use basil_core::{
-    CameraCommand, CameraObservation, Command, Event, Modifiers, MoveFrame, Timestamp,
+    CameraCommand, CameraObservation, Command, Event, InputEvent, Modifiers, MoveFrame, Timestamp,
 };
 use basil_sample::{PROJECT_END, PROJECT_START, SURVEY_OFFSET, reference_project};
 use basil_web::session::describe;
-use basil_web::{Action, Changes, ColorBy, Listener, ViewMode, ViewerOptions, WebViewer};
+use basil_web::{Action, Changes, ColorBy, Listener, ViewerOptions, WebViewer};
 use glam::DVec3;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -37,19 +38,9 @@ pub fn show_error(message: &str) {
 
 // ------------------------------------------------------------------ view controls
 
-/// Render view state: the display switcher, the legend, and the grid button.
+/// Render view state: the display switcher and the legend.
 fn sync_view(viewer: &WebViewer) {
-    let mode = viewer.view_mode();
     crate::wheel::sync_display(viewer);
-    // Render mode has its own ground; the grid toggle doesn't apply there.
-    let grid: web_sys::HtmlButtonElement = el("toggle-grid");
-    set_pressed(&grid, viewer.show_grid());
-    grid.set_disabled(mode == ViewMode::Render);
-    grid.set_title(if mode == ViewMode::Render {
-        "The grid is hidden in Render mode"
-    } else {
-        ""
-    });
     update_legend(viewer);
 }
 
@@ -131,62 +122,143 @@ fn update_legend(viewer: &WebViewer) {
     legend.set_hidden(false);
 }
 
-/// Describe the entity under the pointer beside it and its dimensions.
+/// The entity under the pointer: marked in the panel, timeline and blueprint (its details are
+/// pinned on click instead: see [`sync_details`]).
 fn sync_hover(viewer: &WebViewer, panel: &Panel, sequence: &Sequence, blueprint: &Blueprint) {
-    let (id, at) = {
-        let s = viewer.session();
-        (s.hover(), s.hover_point())
-    };
+    let id = viewer.session().hover();
     panel.set_hovered(id);
     sequence.sync_hover(id);
     blueprint.sync_hover(id);
+}
+
+/// The part of the viewport no floating window covers, in viewport px: `[left, top, right,
+/// bottom]`. Each shown window covers the view in from the edge it's docked to (the entity
+/// window from the right, the blackprint from the left, the drawer from the bottom; on a narrow
+/// screen the entity window is a sheet along the bottom).
+fn free_area(viewer: &WebViewer) -> [f64; 4] {
+    let c = viewer.canvas().get_bounding_client_rect();
+    let mut area = [0.0, 0.0, c.width(), c.height()];
+    for slot in crate::dock::Slot::ALL {
+        let e = slot.element();
+        let r = e.get_bounding_client_rect();
+        if e.hidden() || r.width() <= 0.0 || r.height() <= 0.0 {
+            continue;
+        }
+        let near = |a: f64, b: f64| (a - b).abs() <= 32.0;
+        let tall = r.height() >= c.height() * 0.5;
+        if tall && near(r.right(), c.right()) {
+            area[2] = area[2].min(r.left() - c.left());
+        } else if tall && near(r.left(), c.left()) {
+            area[0] = area[0].max(r.right() - c.left());
+        } else if r.bottom() >= c.bottom() - c.height() * 0.6 {
+            area[3] = area[3].min(r.top() - c.top());
+        }
+    }
+    area
+}
+
+/// Tell the engine which parts of the view the windows cover, so framing (Frame all, Home,
+/// Zoom to) fits the model in the part you can see.
+fn sync_insets(viewer: &WebViewer) {
+    let c = viewer.canvas();
+    let (w, h) = (c.client_width() as f64, c.client_height() as f64);
+    let [l, t, r, b] = free_area(viewer);
+    let insets = basil_core::Insets {
+        left: l.max(0.0),
+        top: t.max(0.0),
+        right: (w - r).max(0.0),
+        bottom: (h - b).max(0.0),
+    };
+    let rounded = |i: basil_core::Insets| [i.left, i.top, i.right, i.bottom].map(|v| v.round());
+    if rounded(insets) != rounded(viewer.engine().insets()) {
+        report(viewer.dispatch(&Command::SetInsets { insets }));
+    }
+}
+
+/// The selected entity's details card, pinned beside it and its dimensions (right, else left,
+/// else below or above), following it as the view moves. Rebuilt only when what it says
+/// changes; hidden with nothing selected or the element off screen.
+fn sync_details(viewer: &WebViewer) {
     let tip: HtmlElement = el("tooltip");
-    let content = id.and_then(|id| Some((id, describe::tooltip(&viewer.engine(), id)?)));
-    let (Some((id, t)), Some((x, y))) = (content, at) else {
+    let selected = viewer.selection();
+    let content = selected.and_then(|id| Some((id, describe::tooltip(&viewer.engine(), id)?)));
+    let extent = viewer.session().details_extent();
+    let (Some((id, t)), Some([x0, y0, x1, y1])) = (content, extent) else {
         tip.set_hidden(true);
         return;
     };
-    tip.set_inner_html("");
-    let _ = tip.append_child(&create("strong", "", &t.name));
-    if let Some(group) = &t.group {
-        let _ = tip.append_child(&create("div", "muted", group));
+    // In the part of the view no window covers; hidden if the element is out of it.
+    let [ax0, ay0, ax1, ay1] = free_area(viewer);
+    if x1 < ax0 || y1 < ay0 || x0 > ax1 || y0 > ay1 {
+        tip.set_hidden(true);
+        return;
     }
-    if let Some(system) = &t.system {
-        let _ = tip.append_child(&create("div", "muted", system));
+    let lines: Vec<(&str, &str)> = [
+        Some(("strong", t.name.as_str())),
+        t.group.as_deref().map(|g| ("div muted", g)),
+        t.system.as_deref().map(|g| ("div muted", g)),
+        Some(("div", t.cost.as_str())),
+        Some(("div muted", t.status.as_str())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let key = format!(
+        "{}|{}",
+        id.0,
+        lines.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("|")
+    );
+    if tip.get_attribute("data-key").as_deref() != Some(key.as_str()) {
+        tip.set_inner_html("");
+        for (tag, text) in &lines {
+            let (tag, class) = tag.split_once(' ').unwrap_or((tag, ""));
+            let _ = tip.append_child(&create(tag, class, text));
+        }
+        let _ = tip.set_attribute("data-key", &key);
+        let _ = tip.set_attribute("data-entity", &id.0.to_string());
     }
-    let _ = tip.append_child(&create("div", "", &t.cost));
-    let _ = tip.append_child(&create("div", "muted", &t.status));
     tip.set_hidden(false);
-    // Beside the element and its dimensions (right, else left), never on top of them; near the
-    // pointer if neither side has room. Always inside the viewport.
-    let stage = viewer.canvas();
-    let (w, h) = (stage.client_width() as f64, stage.client_height() as f64);
     let (tw, th) = (tip.offset_width() as f64, tip.offset_height() as f64);
-    let extent = viewer.session().hover_extent();
-    let (left, top) = match extent {
-        Some([_, y0, x1, _]) if x1 + 14.0 + tw <= w => (x1 + 14.0, y0),
-        Some([x0, y0, _, _]) if x0 - 14.0 - tw >= 0.0 => (x0 - 14.0 - tw, y0),
-        _ => (
-            if x + 16.0 + tw > w {
-                x - 16.0 - tw
-            } else {
-                x + 16.0
-            },
-            if y + 18.0 + th > h {
-                y - 12.0 - th
-            } else {
-                y + 18.0
-            },
-        ),
+    let gap = 14.0;
+    let (left, top) = if x1 + gap + tw <= ax1 {
+        (x1 + gap, y0)
+    } else if x0 - gap - tw >= ax0 {
+        (x0 - gap - tw, y0)
+    } else if y1 + gap + th <= ay1 {
+        (x0, y1 + gap)
+    } else {
+        (x0, y0 - gap - th)
     };
-    let top = top.min(h - th - 4.0);
+    let left = left.clamp(ax0 + 4.0, (ax1 - tw - 4.0).max(ax0 + 4.0));
+    let top = top.clamp(ay0 + 4.0, (ay1 - th - 4.0).max(ay0 + 4.0));
     let style = tip.style();
-    let _ = style.set_property("left", &format!("{}px", left.max(4.0)));
-    let _ = style.set_property("top", &format!("{}px", top.max(4.0)));
-    let _ = tip.set_attribute("data-entity", &id.0.to_string());
+    let _ = style.set_property("left", &format!("{left:.1}px"));
+    let _ = style.set_property("top", &format!("{top:.1}px"));
 }
 
 /// "Corner" / "Midpoint" / "Face center" beside the snap marker drawn in 3D.
+/// The selection box being dragged out, over the view: solid for a window, dashed for a
+/// crossing.
+fn sync_marquee(viewer: &WebViewer) {
+    let el: HtmlElement = el("marquee");
+    let Some(m) = viewer.session().marquee() else {
+        el.set_hidden(true);
+        return;
+    };
+    let [x0, y0, x1, y1] = m.rect();
+    let style = el.style();
+    for (prop, v) in [
+        ("left", x0),
+        ("top", y0),
+        ("width", x1 - x0),
+        ("height", y1 - y0),
+    ] {
+        let _ = style.set_property(prop, &format!("{v:.1}px"));
+    }
+    let _ = el.class_list().toggle_with_force("crossing", m.crossing());
+    el.set_hidden(false);
+}
+
 fn sync_snap(viewer: &WebViewer) {
     let label: HtmlElement = el("snap-label");
     match viewer.session().snap_indicator() {
@@ -223,15 +295,15 @@ fn sync_readout(viewer: &WebViewer) {
         }
     }
     label.set_hidden(false);
-    let stage = viewer.canvas();
-    let w = stage.client_width() as f64;
+    let [ax0, ay0, ax1, _] = free_area(viewer);
     let (lw, lh) = (label.offset_width() as f64, label.offset_height() as f64);
-    let left = if r.x + 16.0 + lw > w - 4.0 {
+    let left = if r.x + 16.0 + lw > ax1 - 4.0 {
         r.x - 16.0 - lw
     } else {
         r.x + 16.0
     };
-    let top = if r.y - 14.0 - lh < 4.0 {
+    let left = left.max(ax0 + 4.0);
+    let top = if r.y - 14.0 - lh < ay0 + 4.0 {
         r.y + 26.0
     } else {
         r.y - 14.0 - lh
@@ -281,13 +353,29 @@ fn sync_dimensions(viewer: &WebViewer) {
 
 // ------------------------------------------------------------------ app
 
-/// Load the sample project (groups first: entities reference them).
+/// Model changes the panels haven't caught up with. Events only mark them; the next frame
+/// applies them once, however many arrived.
+#[derive(Default)]
+struct Stale {
+    /// Entities, groups or the scene changed: the tree, the Sequence, the sheet and the legend.
+    model: Cell<bool>,
+    /// Elements hidden or shown: the tree and the Sequence.
+    visibility: Cell<bool>,
+    /// Only poses changed (ENG-002): the sheet's geometry and the editor's size fields. The tree
+    /// and the Sequence show no geometry, so moving costs them nothing.
+    poses: Cell<bool>,
+}
+
+/// Load the sample project (groups first: entities reference them) and its site.
 fn load_project(viewer: &WebViewer, offset: DVec3) {
     let project = reference_project(offset);
     report(viewer.dispatch(&Command::UpsertGroups {
         groups: project.groups,
     }));
     report(viewer.upsert_entities(project.entities));
+    report(viewer.dispatch(&Command::SetTerrain {
+        terrain: Some(project.terrain),
+    }));
 }
 
 pub async fn run() -> Result<(), String> {
@@ -300,17 +388,31 @@ pub async fn run() -> Result<(), String> {
     let panel = Panel::new(viewer.clone());
     let sequence = Sequence::new(viewer.clone());
     let blueprint = Blueprint::new(viewer.clone());
+    // The slots (the saved layout first): after any change, the panels redraw for their place,
+    // and the view learns what is covered now.
+    let dock_listeners = {
+        let (sequence, blueprint, v) = (sequence.clone(), blueprint.clone(), viewer.clone());
+        crate::dock::install(move || {
+            sequence.shown();
+            blueprint.render();
+            sync_insets(&v);
+            sync_details(&v);
+        })
+    };
 
+    // Model changes reach the panels once per frame, however many events arrived (see
+    // `Stale`).
+    let stale = Rc::new(Stale::default());
     {
-        let (panel, sequence, blueprint, v) = (
+        let (panel, sequence, blueprint, v, stale) = (
             panel.clone(),
             sequence.clone(),
             blueprint.clone(),
             viewer.clone(),
+            stale.clone(),
         );
         viewer.on_event(move |e| match e {
-            Event::TimeChanged { time } => {
-                set_text("date", &describe::date(*time));
+            Event::TimeChanged { .. } => {
                 panel.refresh();
                 sequence.time_changed();
                 // Statuses on the sheet: not every frame of playback.
@@ -321,15 +423,15 @@ pub async fn run() -> Result<(), String> {
             Event::SceneChanged { .. }
             | Event::EntitiesChanged { .. }
             | Event::GroupsChanged { .. } => {
-                panel.rebuild();
-                sequence.render();
-                blueprint.render();
-                update_legend(&v);
+                stale.model.set(true);
+                v.request_redraw();
             }
             Event::VisibilityChanged { .. } => {
-                panel.rebuild();
-                sequence.render();
+                stale.visibility.set(true);
+                v.request_redraw();
             }
+            // A move redraws by itself.
+            Event::EntitiesMoved { .. } => stale.poses.set(true),
             Event::SystemsChanged { .. } => {
                 panel.render_detail();
                 update_legend(&v);
@@ -338,11 +440,42 @@ pub async fn run() -> Result<(), String> {
         });
     }
     {
+        let (panel, sequence, blueprint, v) = (
+            panel.clone(),
+            sequence.clone(),
+            blueprint.clone(),
+            viewer.clone(),
+        );
+        viewer.on_frame(move || {
+            let (model, visibility, poses) = (
+                stale.model.take(),
+                stale.visibility.take(),
+                stale.poses.take(),
+            );
+            if model || visibility {
+                panel.rebuild();
+                sequence.render();
+            }
+            if model {
+                update_legend(&v);
+            }
+            if model || poses {
+                blueprint.render();
+            }
+            if poses && !model {
+                // A scale drag: the editor's size fields follow, without rebuilding it.
+                panel.sync_size();
+            }
+        });
+    }
+    {
         let v = viewer.clone();
         viewer.on_frame(move || {
             sync_dimensions(&v);
             sync_snap(&v);
             sync_readout(&v);
+            sync_details(&v);
+            crate::wheel::sync_projection(&v);
         });
     }
     {
@@ -363,6 +496,9 @@ pub async fn run() -> Result<(), String> {
                     None => blueprint.render(),
                 }
             }
+            if c.marquee {
+                sync_marquee(&v);
+            }
             if c.selection || c.tool {
                 panel.update_tools();
             }
@@ -377,16 +513,6 @@ pub async fn run() -> Result<(), String> {
             }
             if c.playback && !v.session().is_playing() {
                 blueprint.render();
-            }
-            if c.playback {
-                set_text(
-                    "play",
-                    if v.session().is_playing() {
-                        "❚❚"
-                    } else {
-                        "▶"
-                    },
-                );
             }
         });
     }
@@ -417,40 +543,51 @@ pub async fn run() -> Result<(), String> {
     listeners.extend(panel.install());
     listeners.extend(sequence.install());
     listeners.extend(blueprint.install());
-    listeners.extend(splitter(
-        "split-sidebar",
-        "sidebar",
-        Resize::Width { grow: -1.0 },
-        220.0,
-        0.6,
-        None,
-    ));
-    listeners.extend(splitter(
-        "split-blueprint",
-        "blueprint",
-        Resize::Width { grow: 1.0 },
-        240.0,
-        0.7,
-        None,
-    ));
-    {
-        // Dragged too small, the timeline collapses to its header (L or ▴ reopens it).
-        let s = sequence.clone();
-        listeners.extend(splitter(
-            "split-drawer",
-            "sequence",
+    listeners.extend(dock_listeners);
+    // Each slot resizes from its inner edge, and collapses when dragged shut and let go there.
+    for (slot, handle, resize, min, max) in [
+        (
+            Slot::Right,
+            "split-right",
+            Resize::Width { grow: -1.0 },
+            220.0,
+            0.6,
+        ),
+        (
+            Slot::Left,
+            "split-left",
+            Resize::Width { grow: 1.0 },
+            240.0,
+            0.7,
+        ),
+        (
+            Slot::Bottom,
+            "split-bottom",
             Resize::Height { grow: -1.0 },
-            crate::sequence::COLLAPSE_BELOW,
+            crate::dock::BOTTOM_MIN,
             0.8,
-            Some(Rc::new(move || s.set_open(false))),
+        ),
+    ] {
+        let collapse = Collapse {
+            preview: Rc::new(move |shut| crate::dock::preview_collapsed(slot, shut)),
+            commit: Rc::new(move || crate::dock::set_collapsed(slot, true)),
+        };
+        listeners.extend(splitter(
+            handle,
+            slot.id(),
+            resize,
+            min,
+            max,
+            Some(collapse),
         ));
-        // ... and so does a window too short for it.
-        let s = sequence.clone();
+    }
+    {
+        // A window too short for the bottom slot collapses it.
         let window = window();
         listeners.push(Listener::new(window.as_ref(), "resize", None, move |_| {
-            s.collapse_if_cramped();
+            crate::dock::collapse_if_cramped();
         }));
-        sequence.collapse_if_cramped();
+        crate::dock::collapse_if_cramped();
     }
     listeners.extend(splitter(
         "split-detail",
@@ -460,6 +597,26 @@ pub async fn run() -> Result<(), String> {
         0.85,
         None,
     ));
+    {
+        // The windows float over the view: whenever one opens, closes or is resized, tell the
+        // engine what they cover (framing fits the rest) and keep the details card clear.
+        let v = viewer.clone();
+        let changed = Closure::<dyn FnMut(js_sys::Array)>::new(move |_: js_sys::Array| {
+            sync_insets(&v);
+            sync_details(&v);
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(changed.as_ref().unchecked_ref()) {
+            for slot in crate::dock::Slot::ALL {
+                observer.observe(&slot.element());
+            }
+            observer.observe(viewer.canvas());
+        }
+        // For the page's lifetime, like the windows it watches.
+        changed.forget();
+        // Saved sizes are in place now: frame the model in the part of the view left uncovered.
+        sync_insets(&viewer);
+        report(viewer.frame_all());
+    }
     listeners.push(on_click("detail-zoom", perform(Action::FrameSelection)));
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));
     listeners.extend(crate::catalog::install(&viewer));
@@ -487,8 +644,6 @@ pub async fn run() -> Result<(), String> {
             }
         }));
     }
-    listeners.push(on_click("toggle-grid", perform(Action::ToggleGrid)));
-    listeners.push(on_click("play", perform(Action::TogglePlayback)));
     listeners.push(on_click("undo", perform(Action::Undo)));
     listeners.push(on_click("redo", perform(Action::Redo)));
     for tool in basil_core::Tool::ALL {
@@ -511,6 +666,9 @@ pub async fn run() -> Result<(), String> {
                 delta,
                 frame: MoveFrame::World,
             }));
+            // The site moves with it.
+            let site = v.engine().scene().terrain().map(|t| t.translated(delta));
+            report(v.dispatch(&Command::SetTerrain { terrain: site }));
             // Only positions change: keep any edits made to details, groups or logic.
             let moved: Vec<_> = v
                 .engine()
@@ -582,7 +740,8 @@ fn modifiers(e: &KeyboardEvent) -> Modifiers {
 }
 
 /// App hotkeys from anywhere on the page (except fields), bound by the session's keymap, plus
-/// the page's own: L toggles the sequence drawer, Delete removes the selected link.
+/// the page's own: L toggles the sequence drawer, ⌘/Ctrl+G makes a group, Delete removes the
+/// selected link.
 fn hotkeys(
     viewer: WebViewer,
     panel: Rc<Panel>,
@@ -591,8 +750,22 @@ fn hotkeys(
 ) -> Vec<Listener> {
     let window = window();
     let release = wheel.clone();
+    let (alt_viewer, blur_viewer) = (viewer.clone(), viewer.clone());
     vec![
+        // Leaving the window with ⌥ down never delivers its key-up: let it go.
+        Listener::new(window.as_ref(), "blur", None, move |_| {
+            blur_viewer.input(&InputEvent::KeyUp {
+                code: "AltLeft".into(),
+            });
+        }),
         Listener::typed(window.as_ref(), "keydown", None, move |e: KeyboardEvent| {
+            // ⌥ shows dimensions wherever focus is (the canvas only hears keys when focused).
+            if matches!(e.code().as_str(), "AltLeft" | "AltRight") && !e.repeat() {
+                viewer.input(&InputEvent::KeyDown {
+                    code: e.code(),
+                    modifiers: modifiers(&e),
+                });
+            }
             if typing(&e) {
                 return;
             }
@@ -613,7 +786,20 @@ fn hotkeys(
                 }
                 "KeyL" if plain && !e.repeat() => {
                     e.prevent_default();
-                    sequence.toggle();
+                    crate::dock::toggle(crate::dock::Kind::Sequence);
+                    return;
+                }
+                "Escape" if crate::dock::menu_open() => {
+                    e.prevent_default();
+                    crate::dock::close_menu();
+                    return;
+                }
+                // ⌘/Ctrl+G: a new group, inside the selected one (as in drawing tools).
+                "KeyG" if (e.ctrl_key() || e.meta_key()) && !e.alt_key() && !e.shift_key() => {
+                    e.prevent_default();
+                    if !e.repeat() {
+                        panel.new_group();
+                    }
                     return;
                 }
                 // A selected link in the timeline goes first; otherwise the selected element.
@@ -654,6 +840,9 @@ fn hotkeys(
         Listener::typed(window.as_ref(), "keyup", None, move |e: KeyboardEvent| {
             if e.code() == "KeyZ" {
                 release.release();
+            }
+            if matches!(e.code().as_str(), "AltLeft" | "AltRight") {
+                alt_viewer.input(&InputEvent::KeyUp { code: e.code() });
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
             if e.code() == "Space" && plain && !typing(&e) {
@@ -703,6 +892,33 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
     set(
         "time",
         Closure::<dyn Fn() -> f64>::new(move || v.time().0 as f64).into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "selected",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.selected()
+                .iter()
+                .map(|id| JsValue::from(id.0))
+                .collect::<js_sys::Array>()
+                .into()
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "marquee",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.session().marquee().map_or(JsValue::NULL, |m| {
+                let [x0, y0, x1, y1] = m.rect();
+                [x0, y0, x1, y1, f64::from(u8::from(m.crossing()))]
+                    .into_iter()
+                    .map(JsValue::from)
+                    .collect::<js_sys::Array>()
+                    .into()
+            })
+        })
+        .into_js_value(),
     );
     let v = viewer.clone();
     set(
@@ -818,6 +1034,15 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 .map_or(JsValue::NULL, |(x, y)| {
                     js_sys::Array::of3(&x.into(), &y.into(), &m.length.into()).into()
                 })
+        })
+        .into_js_value(),
+    );
+    // The part of the view no floating window covers: [left, top, right, bottom] (viewport px).
+    let v = viewer.clone();
+    set(
+        "freeArea",
+        Closure::<dyn Fn() -> js_sys::Array>::new(move || {
+            free_area(&v).into_iter().map(JsValue::from).collect()
         })
         .into_js_value(),
     );

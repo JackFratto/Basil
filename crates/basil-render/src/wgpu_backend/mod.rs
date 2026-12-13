@@ -60,6 +60,9 @@ struct Globals {
     scene: [f32; 4],
     paper: [f32; 4],
     hull: [f32; 4],
+    terrain_a: [f32; 4],
+    terrain_b: [f32; 4],
+    terrain_c: [f32; 4],
 }
 
 #[repr(C)]
@@ -115,6 +118,10 @@ struct Pipelines {
     glass_front: wgpu::RenderPipeline,
     paper: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
+    /// The site's ground, drawn topographically (inspect and wireframe modes).
+    terrain: wgpu::RenderPipeline,
+    /// The same in sunlight, with shadows (render mode).
+    terrain_lit: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     marker: wgpu::RenderPipeline,
     /// Ink strokes where visible.
@@ -142,6 +149,16 @@ enum Inputs {
     Positions,
     /// `SketchVertex`es: position and color.
     Sketch,
+    /// `TerrainVertex`es: position and normal.
+    Terrain,
+}
+
+/// The terrain mesh on the GPU, and the mesh it was uploaded from.
+struct TerrainBuffers {
+    mesh: std::sync::Arc<crate::TerrainMesh>,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
 }
 
 /// What varies between pipelines; see `WgpuRenderer::build`.
@@ -199,6 +216,7 @@ pub struct WgpuRenderer {
     hull_capacity: usize,
     sketch_buf: wgpu::Buffer,
     sketch_capacity: usize,
+    terrain: Option<TerrainBuffers>,
     msaa_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
     adapter_info: String,
@@ -473,6 +491,12 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &sketch_attrs,
         })];
+        let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let terrain_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::TerrainVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &terrain_attrs,
+        })];
         let line_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<crate::LineInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -528,6 +552,7 @@ impl WgpuRenderer {
                         Inputs::Lines => &line_buffers,
                         Inputs::Positions => &position_buffers,
                         Inputs::Sketch => &sketch_buffers,
+                        Inputs::Terrain => &terrain_buffers,
                     },
                 },
                 primitive: wgpu::PrimitiveState {
@@ -646,6 +671,17 @@ impl WgpuRenderer {
                 lit: true,
                 ..spec("ground", "vs_ground", "fs_ground")
             }),
+            terrain: make(PipelineSpec {
+                inputs: Inputs::Terrain,
+                depth_write: true,
+                ..spec("terrain", "vs_terrain", "fs_terrain")
+            }),
+            terrain_lit: make(PipelineSpec {
+                inputs: Inputs::Terrain,
+                depth_write: true,
+                lit: true,
+                ..spec("terrain (lit)", "vs_terrain", "fs_terrain_lit")
+            }),
             grid: make(PipelineSpec {
                 blend,
                 ..spec("grid", "vs_grid", "fs_grid")
@@ -724,6 +760,7 @@ impl WgpuRenderer {
             hull_capacity,
             sketch_buf,
             sketch_capacity,
+            terrain: None,
             msaa_view,
             depth_view,
             adapter_info: format!("{} ({:?})", info.name, info.backend),
@@ -858,6 +895,16 @@ impl WgpuRenderer {
                 1.0,
             ],
             hull: frame.hull_color,
+            terrain_a: frame
+                .terrain
+                .as_ref()
+                .map_or([0.0; 4], |t| [t.offset[0], t.offset[1], t.offset[2], 1.0]),
+            terrain_b: frame.terrain.as_ref().map_or([0.0; 4], |t| t.contours),
+            terrain_c: frame.terrain.as_ref().map_or([0.0; 4], |t| {
+                // The last twentieth of the site fades into the paper.
+                let fade = (t.size[0].min(t.size[1]) * 0.05).max(1e-3);
+                [t.size[0], t.size[1], fade, 0.0]
+            }),
         }
     }
 
@@ -960,6 +1007,39 @@ impl WgpuRenderer {
                 .write_buffer(&self.sketch_buf, 0, bytemuck::cast_slice(&frame.sketch));
         }
 
+        // The terrain mesh, uploaded again only when it changes.
+        match &frame.terrain {
+            Some(t)
+                if self
+                    .terrain
+                    .as_ref()
+                    .is_none_or(|b| !std::sync::Arc::ptr_eq(&b.mesh, &t.mesh)) =>
+            {
+                let vertices = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("terrain vertices"),
+                        contents: bytemuck::cast_slice(&t.mesh.vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                let indices = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("terrain indices"),
+                        contents: bytemuck::cast_slice(&t.mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                self.terrain = Some(TerrainBuffers {
+                    mesh: std::sync::Arc::clone(&t.mesh),
+                    vertices,
+                    indices,
+                    count: t.mesh.indices.len() as u32,
+                });
+            }
+            Some(_) => {}
+            None => self.terrain = None,
+        }
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1049,13 +1129,24 @@ impl WgpuRenderer {
                     pass.draw(0..6, 0..1);
                 }
             };
+            let terrain = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
+                let Some(t) = &self.terrain else {
+                    return false;
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, t.vertices.slice(..));
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..t.count, 0, 0..1);
+                true
+            };
             let boxes = 0..n as u32;
 
-            // The sheet of paper under every mode.
+            // The sheet of paper under every mode, then the site's ground on it.
             pass.set_pipeline(&p.paper);
             pass.draw(0..3, 0..1);
             match frame.mode {
                 ViewMode::Inspect => {
+                    terrain(&mut pass, &p.terrain);
                     solid(&mut pass, &p.boxes, boxes);
                     grid(&mut pass);
                     solid(&mut pass, &p.ghosts, n as u32..(n + ghosts) as u32);
@@ -1064,13 +1155,17 @@ impl WgpuRenderer {
                 }
                 ViewMode::Render => {
                     pass.set_bind_group(1, &self.shadow_bind_group, &[]);
-                    pass.set_pipeline(&p.ground);
-                    pass.draw(0..6, 0..1);
+                    // The terrain is the ground where there is one.
+                    if !terrain(&mut pass, &p.terrain_lit) {
+                        pass.set_pipeline(&p.ground);
+                        pass.draw(0..6, 0..1);
+                    }
                     solid(&mut pass, &p.lit, boxes);
                     strokes(&mut pass, &p.lines, edges);
                 }
                 ViewMode::Wireframe => {
                     // X-ray: the grid shows through everything.
+                    terrain(&mut pass, &p.terrain);
                     grid(&mut pass);
                     solid(&mut pass, &p.depth, boxes.clone());
                     solid(&mut pass, &p.fill, boxes);

@@ -332,6 +332,17 @@ impl Wheel {
 }
 
 /// Reflect the view mode and coloring on the switcher.
+/// The axonometric toggle follows the camera, however its projection changed (the button, O,
+/// Shift+O, a script).
+pub fn sync_projection(viewer: &WebViewer) {
+    let axo: HtmlElement = el("toggle-axo");
+    let parallel = viewer.engine().observe().is_parallel();
+    if axo.get_attribute("aria-pressed").as_deref() != Some(if parallel { "true" } else { "false" })
+    {
+        set_pressed(&axo, parallel);
+    }
+}
+
 pub fn sync_display(viewer: &WebViewer) {
     let mode = mode_id(viewer.view_mode());
     let coloring = viewer.session().coloring().map(|c| c.id());
@@ -376,6 +387,10 @@ pub fn install_display(viewer: &WebViewer, wheel: &Rc<Wheel>) -> Vec<Listener> {
             report(v.perform(&a));
         }
     })];
+    let v = viewer.clone();
+    out.push(on_click("toggle-axo", move || {
+        report(v.perform(&Action::ToggleAxonometric));
+    }));
     let w = wheel.clone();
     out.push(on_click("open-wheel", move || {
         w.pointer.set(None);

@@ -23,6 +23,7 @@ pub mod scene;
 pub mod schedule;
 pub mod sketch;
 pub mod snap;
+pub mod terrain;
 pub mod time;
 
 pub use camera::{
@@ -30,7 +31,7 @@ pub use camera::{
     TurntableCamera, TurntableState, Viewport,
 };
 pub use coords::{Vec3, WORLD_UP};
-pub use engine::{Command, Engine, EngineError, Event};
+pub use engine::{Command, Engine, EngineError, EntityPose, Event, Insets};
 pub use geom::{Aabb, Ray};
 pub use hull::{Hull, convex_hull};
 pub use input::{InputBindings, InputEvent, Modifiers, PointerButton};
@@ -39,4 +40,5 @@ pub use scene::{
     Appearance, Entity, EntityId, EntityPatch, Geometry, Group, GroupId, Pose, Predecessor,
     PropertyValue, Scene, System, props,
 };
+pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};

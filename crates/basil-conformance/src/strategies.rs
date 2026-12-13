@@ -70,6 +70,8 @@ pub struct Setup {
     pub pivot: Option<DVec3>,
     pub fov: f64,
     pub viewport: Viewport,
+    /// A parallel (axonometric) view instead of a perspective one.
+    pub parallel: bool,
 }
 
 impl Setup {
@@ -85,6 +87,9 @@ impl Setup {
     pub fn commands(&self) -> Vec<CameraCommand> {
         let mut v = vec![
             CameraCommand::SetFov { fov: self.fov },
+            CameraCommand::SetProjection {
+                parallel: self.parallel,
+            },
             CameraCommand::LookAt {
                 eye: self.offset + self.eye,
                 target: self.offset + self.target,
@@ -135,18 +140,23 @@ pub fn setup(offset_magnitude: f64, limits: CameraLimits) -> impl Strategy<Value
         proptest::option::of(vec3(50.0)),
         fov,
         viewport(),
+        // Every camera invariant holds in a parallel (axonometric) view too.
+        prop_oneof![3 => Just(false), 1 => Just(true)],
     )
         .prop_filter("eye and target must be well separated", |(_, e, t, ..)| {
             (*t - *e).length() > 0.5
         })
-        .prop_map(|(offset, eye, target, pivot_off, fov, viewport)| Setup {
-            offset,
-            eye,
-            target,
-            pivot: pivot_off.map(|p| target + p),
-            fov,
-            viewport,
-        })
+        .prop_map(
+            |(offset, eye, target, pivot_off, fov, viewport, parallel)| Setup {
+                offset,
+                eye,
+                target,
+                pivot: pivot_off.map(|p| target + p),
+                fov,
+                viewport,
+                parallel,
+            },
+        )
 }
 
 pub fn move_frame() -> impl Strategy<Value = MoveFrame> + Clone {
@@ -180,6 +190,7 @@ pub fn camera_command(
             .prop_filter("distinct", |(e, t)| (*t - *e).length() > 0.5)
             .prop_map(move |(e, t)| CameraCommand::LookAt { eye: origin + e, target: origin + t }),
         1 => (limits.min_fov..limits.max_fov).prop_map(|fov| CameraCommand::SetFov { fov }),
+        1 => any::<bool>().prop_map(|parallel| CameraCommand::SetProjection { parallel }),
     ]
 }
 
