@@ -4,7 +4,8 @@ A plan turns a goal into steps an agent or a person can carry out and check. Wri
 change bigger than a small fix, before the code, in `active/`, from [TEMPLATE.md](TEMPLATE.md).
 
 1. **Draft:** the goal as checks you can observe (name invariant IDs where they apply), the
-   research behind it, then numbered steps, each with the files it touches and its test.
+   research behind it, then numbered steps, each with the files it touches and its test. Name
+   the [roadmap](../roadmap.md) epic it serves ([how we work](../how-we-work.md)).
 2. **Approved:** a person reads the plan and approves it before implementation starts. Changing
    the spec (an invariant, a fixture's expected values) always needs this.
 3. **Done:** when the work has merged, set the status and move the file to `done/`. A plan that

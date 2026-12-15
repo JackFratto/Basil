@@ -60,6 +60,12 @@ Dependencies point down this table, never up, and nothing depends on an app.
 
 ## How work flows
 
+All work moves toward the [roadmap](docs/roadmap.md). It is a task (take one labeled
+`agent-ready` from the [backlog](docs/backlog/README.md), or its GitHub issue) or a plan, and
+it names the epic it serves. Claim a task before you start: assign it to yourself and open a
+draft PR titled with its ID. [How we work](docs/how-we-work.md) has the rules. The
+`user-research` and `shape-tasks` skills in `.claude/skills/` find and write new work.
+
 1. **Research:** read the code and docs the change touches.
 2. **Plan** anything bigger than a small fix in `docs/plans/active/`, from the
    [template](docs/plans/TEMPLATE.md): the goal as checks you can observe, then steps, each with
@@ -68,11 +74,18 @@ Dependencies point down this table, never up, and nothing depends on an app.
 4. **Verify** with the checks above. In the PR, list the invariants touched and show the
    evidence: test output, and screenshots for viewer changes.
 5. **Record** a decision that outlives the change as an ADR
-   ([how](docs/decisions/README.md)), and move a finished plan to `docs/plans/done/`.
+   ([how](docs/decisions/README.md)), close the task (`Closes #N`, or `Done` in the backlog
+   index before the move to issues), and move a finished plan to `docs/plans/done/`.
 
 ## Docs
 
 - [docs/vision.md](docs/vision.md): who Basil is for and where it is going
+- [docs/how-we-work.md](docs/how-we-work.md): how the goal, the work and who is doing it are
+  tracked, so ideas can run in parallel
+- [docs/roadmap.md](docs/roadmap.md): what 1.0 promises architects, and the epics that get
+  there
+- [docs/backlog/](docs/backlog/README.md): the tasks, with labels, sizes and dependencies
+- [docs/research/](docs/research/README.md): the evidence behind them, each finding graded
 - [docs/glossary.md](docs/glossary.md): lifespan, predecessor, lag, status, system and more
 - [docs/decisions/](docs/decisions/README.md): architecture decision records
 - [docs/plans/](docs/plans/README.md): plans in progress and finished
