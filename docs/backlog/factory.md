@@ -57,7 +57,8 @@ check can't merge.
 **Acceptance criteria**
 - [ ] `cargo xtask check-arch` reads `cargo metadata --format-version 1` and passes on `main`
 - [ ] It fails if `basil-core` depends on anything outside glam, serde, thiserror and ts-rs,
-      or if a crate depends on a crate above it in the AGENTS.md map, or on any app
+      or if a crate depends on one of our crates that its row in the AGENTS.md map doesn't
+      list (dev-dependencies are exempt)
 - [ ] Each failure names the rule, why it exists (with a link to AGENTS.md), and how to fix it
 - [ ] `cargo xtask lint` runs it, and unit tests cover a passing and a failing metadata sample
 - [ ] Must not: add a dependency to xtask (`serde_json` is already there)
@@ -80,20 +81,19 @@ shows the failure message from a deliberately broken dependency.
 **Outcome.** CI fails on a security advisory, or on a dependency license not on the allowlist.
 
 **Acceptance criteria**
-- [ ] A `deny.toml` whose license allowlist is exactly what the current tree uses, with each
-      entry justified in a comment
-- [ ] `cargo xtask setup` installs cargo-deny at a pinned version. A new `cargo xtask deny`
-      runs `cargo deny check`; `cargo xtask ci` and the CI native job run it, and `lint` does
-      not (it fetches the advisory database, and the pre-commit hook must stay fast and
-      offline)
+- [ ] A `deny.toml` whose license allowlist is exactly what the current tree uses, with the
+      unusual entries explained in a comment
+- [ ] The CI native job runs `cargo deny check advisories licenses` with a pinned cargo-deny;
+      `lint` does not (it fetches the advisory database, and the pre-commit hook must stay
+      fast and offline)
 - [ ] `cargo deny check` passes on `main`, and the supply-chain row is deleted from
       `docs/tech-debt.md`
-- [ ] Must not: allow MPL-2.0 or any other license the tree doesn't use yet. Adding one is
-      IFC-01's decision
+- [ ] Must not: allow MPL-2.0 beyond the crates that already use it, or any license the tree
+      doesn't use yet. Allowing more is IFC-01's decision
 
-**Out of scope.** Banning duplicate versions.
+**Out of scope.** Banning duplicate versions, and an xtask command for it.
 
-**Pointers.** `xtask/src/main.rs` (`setup`, `ci`); `.github/workflows/ci.yml`; `Cargo.lock`.
+**Pointers.** `.github/workflows/ci.yml`; `Cargo.lock`.
 
 **Done when.** `cargo xtask lint` passes, and the pull request shows `cargo deny check` output.
 
@@ -126,6 +126,9 @@ lists the new modules with line counts. Best merged before the PHASE and SHARE s
 start, to avoid conflicts.
 
 ### FAC-05: Fail on new oversized files, with a shrinking allowlist
+
+**Dropped** (2026-12-15): file length is a smell, not a gate. If big files become a problem, an
+agent reviews them and files cleanup tasks, rather than a check capping them.
 
 - Labels: agent-ready
 - Size: S

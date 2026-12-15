@@ -98,10 +98,10 @@ sets it to `Done`.
 | [USR-02](users.md) | Collect real IFC exports for testing | person | S | none | Todo |
 | [USR-03](users.md) | Pilot Basil with three architects for a week | person | M | IFC-07, SAVE-04, PHASE-04, SHARE-03 | Todo |
 | [FAC-01](factory.md) | Create the backlog labels and require CI before merging | person | S | none | Todo |
-| [FAC-02](factory.md) | Enforce the crate dependency rules with `cargo xtask check-arch` | agent-ready | S | none | Todo |
-| [FAC-03](factory.md) | Check licenses and advisories with cargo-deny | agent-ready | S | none | Todo |
+| [FAC-02](factory.md) | Enforce the crate dependency rules with `cargo xtask check-arch` | agent-ready | S | none | Done (#5) |
+| [FAC-03](factory.md) | Check licenses and advisories with cargo-deny | agent-ready | S | none | Done (#5) |
 | [FAC-04](factory.md) | Split `basil-session/src/lib.rs` by responsibility | cleanup | M | none | Todo |
-| [FAC-05](factory.md) | Fail on new oversized files, with a shrinking allowlist | agent-ready | S | none | Todo |
+| [FAC-05](factory.md) | Fail on new oversized files, with a shrinking allowlist | agent-ready | S | none | Dropped |
 | [FAC-06](factory.md) | Add a pull request template | agent-ready | S | none | Done (#3) |
 | [FAC-07](factory.md) | Define the scene observation that fixtures compare | needs-decision, spec-change | S | none | Todo |
 | [FAC-08](factory.md) | Replay scene fixtures natively | spec-change | S | FAC-07 | Todo |
