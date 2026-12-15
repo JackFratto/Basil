@@ -71,8 +71,9 @@ graph TD
 name and IFC class.
 
 **Acceptance criteria**
-- [ ] `basil-ifc` depends on `basil-core` and the chosen library, and the AGENTS.md map and
-      `check-arch` rules gain its row (I/O is allowed here, never in `basil-core`)
+- [ ] `basil-ifc` depends on the chosen library, and the AGENTS.md map gains its row, allowing
+      `core` for when IFC-06 creates entities. It reads bytes, not paths, so it runs in the
+      browser and builds for wasm32
 - [ ] It returns one record per `IfcProduct` with its GlobalId, name and class
 - [ ] A native test reads a small public IFC sample, committed with its license noted beside
       it, and checks the product count and one GlobalId

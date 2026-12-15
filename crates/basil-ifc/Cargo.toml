@@ -1,0 +1,23 @@
+[package]
+name = "basil-ifc"
+description = "Basil's IFC reader: the products in an architect's model (ADR 0009). It takes a file's bytes, so it runs in the browser too."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ifc-lite-core.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
+
+# Property tests run natively (proptest's random sources don't build for wasm32).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true

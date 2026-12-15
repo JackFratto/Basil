@@ -356,6 +356,8 @@ fn test(flags: &[&str]) -> Result {
             "test",
             "-p",
             "basil-wasm",
+            "-p",
+            "basil-ifc",
             "--target",
             "wasm32-unknown-unknown",
         ])
@@ -388,7 +390,8 @@ fn ci() -> Result {
 // ---------------------------------------------------------------------------------- lint
 
 /// The packages that build for wasm32.
-const WASM_PACKAGES: [&str; 6] = [
+const WASM_PACKAGES: [&str; 7] = [
+    "basil-ifc",
     "basil-render",
     "basil-session",
     "basil-sample",
