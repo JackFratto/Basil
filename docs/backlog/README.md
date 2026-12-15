@@ -1,12 +1,14 @@
 # Backlog
 
-- Status: Draft, awaiting approval from a person
+- Status: Living. A task here is an idea written down, not a commitment; edit it, add to it or
+  drop it by pull request
 
 The tasks that get Basil to the [1.0 roadmap](../roadmap.md), one file per epic. Each task is a
 contract: one outcome, one pull request, and a command that proves it is done. Most are size S.
-The [shape-tasks skill](../../.claude/skills/shape-tasks/SKILL.md) says how to write, take and
-groom tasks, and the [issue form](../../.github/ISSUE_TEMPLATE/task.yml) uses the same fields.
-Each epic file opens with its own dependency diagram.
+[How we work](../how-we-work.md) says how tasks, plans and pull requests fit together and how
+work is claimed. The [shape-tasks skill](../../.claude/skills/shape-tasks/SKILL.md) says how to
+write, take and groom tasks, and the [issue form](../../.github/ISSUE_TEMPLATE/task.yml) uses
+the same fields. Each epic file opens with its own dependency diagram.
 
 ## The path to 1.0
 
@@ -84,8 +86,11 @@ Tasks labeled "none (a person's task)" are done by people, not agents.
 
 ## Index
 
-Status is `Todo`, `In progress (branch)` or `Done (PR)`. Update it when you take or finish a
-task.
+Until the move to GitHub issues (FAC-11), status is `Todo`, `Done (#N)` or `Dropped` (with one
+line in the task saying why). Work in progress is an open pull request whose title starts with
+the task's ID, so check those before you take a task
+([how we work](../how-we-work.md#who-is-doing-what)). The pull request that finishes a task
+sets it to `Done`.
 
 | ID | Task | Labels | Size | Depends on | Status |
 |---|---|---|---|---|---|
@@ -102,6 +107,7 @@ task.
 | [FAC-08](factory.md) | Replay scene fixtures natively | spec-change | S | FAC-07 | Todo |
 | [FAC-09](factory.md) | Replay scene fixtures in the browser | agent-ready | S | FAC-08 | Todo |
 | [FAC-10](factory.md) | Register the edit property tests as invariants | spec-change | S | none | Todo |
+| [FAC-11](factory.md) | Move the backlog to GitHub issues | person | S | FAC-01 | Todo |
 | [MESH-01](mesh.md) | Plan mesh geometry | needs-plan, spec-change | S | none | Todo |
 | [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Todo |
 | [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Todo |
@@ -165,6 +171,8 @@ task.
 
 ## Moving to GitHub issues
 
-Once a person approves this backlog, each task can become an issue with the same title, labels
-and body (`gh issue create --label ...`). From then on the issue is the source of truth, and
-this index links to it.
+Tasks belong in GitHub Issues, where agents and people claim them and merging closes them
+([ADR 0008](../decisions/0008-goal-in-the-repo-tasks-in-issues.md)). FAC-11 moves them: each
+epic becomes a parent issue, each task a sub-issue with the same title, labels and body, and
+each "Depends on" a blocked-by dependency (`gh issue create`, `--blocked-by`). From then on the
+issue is the source of truth, and this index links to it.

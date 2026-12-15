@@ -85,15 +85,19 @@ Some tasks only a person can do: interviews, repository settings, accepting an A
 
 ## Taking a task
 
-- **Take only `agent-ready` tasks.** In the index, set the task's status to `In progress` and
-  give your branch name. When the task is a GitHub issue, assign yourself there instead.
+- **Take only `agent-ready` tasks, and claim them first.** Skip a task whose issue is
+  assigned or that has an open pull request (`gh pr list --search PHASE-01`). Assign its
+  issue to yourself, and open a draft pull request titled `PHASE-01: <the task's title>` whose
+  body says `Closes #N` ([how we work](../../../docs/how-we-work.md)). Before the backlog
+  moves to issues, the draft pull request alone is the claim.
 - **Stop and report at a boundary.** That means an invariant, a fixture's expected values, a
   new dependency, a change or removal in the public API, or a file outside the task's
   pointers. Stopping there is the right behavior, not a failure.
 - **Never change a test's expected values to make it pass.** If the test is wrong, that is a
   `spec-change` for a person to approve.
-- **When you finish,** set the status to `Done` and link the pull request. Anything you found
-  but didn't do becomes a new task, filed by these same rules.
+- **When you finish,** merging closes the issue. Before the move to issues, set the task's
+  status to `Done (#N)` in the same pull request. Anything you found but didn't do becomes a
+  new task, filed by these same rules.
 
 ## Grooming
 
@@ -105,7 +109,7 @@ When the backlog may be stale (after merges, or when asked), check each open tas
 | Resolved | Every criterion is met: mark it `Done`, linking the pull request |
 | Partial | Rewrite it so only the unmet criteria remain |
 | Stale | Its pointers have moved: update them |
-| Obsolete | Drop it, with one line saying why |
+| Obsolete | Set it to `Dropped`, with one line in the task saying why |
 | Valid | Leave it alone |
 
 Never mark a task done while any criterion is unmet. Gaps that review finds become new tasks;

@@ -15,6 +15,7 @@ graph LR
   FAC06["FAC-06 PR template"]
   FAC07["FAC-07 Scene observation"] --> FAC08["FAC-08 Native scene fixtures"] --> FAC09["FAC-09 Browser scene fixtures"]
   FAC10["FAC-10 Register edit invariants"] -.-> MESH08["MESH-08 Box-only scaling"]:::ext
+  FAC01 --> FAC11["FAC-11 Backlog to issues (person)"]
   classDef ext stroke-dasharray: 5 5
 ```
 
@@ -276,3 +277,33 @@ pass.
 
 **Done when.** `cargo xtask lint` and `cargo xtask test --native` pass, and a person approves
 the new entries.
+
+### FAC-11: Move the backlog to GitHub issues
+
+- Labels: none (a person's task: a person says when, then an agent can run the commands)
+- Size: S
+- Depends on: FAC-01
+- Why: in late 2026, teams running agents in parallel run the queue in an issue tracker, where
+  an assignee claims a task and merging closes it
+  ([research](../research/2026-12-tracking-parallel-work.md), graded Reported;
+  [ADR 0008](../decisions/0008-goal-in-the-repo-tasks-in-issues.md)).
+
+**Outcome.** Every open task in `docs/backlog/` is a GitHub issue, under a parent issue for its
+epic, with its dependencies set.
+
+**Acceptance criteria**
+- [ ] Each epic is a parent issue, and each open task is its sub-issue, with the task's title
+      (ID first), labels and body
+- [ ] Each "Depends on" is a blocked-by dependency, so `is:blocked` lists exactly the tasks
+      still waiting
+- [ ] The index in `docs/backlog/README.md` links each task to its issue, and the task files
+      say the issue is now the source of truth
+- [ ] Must not: file tasks marked `Done` or `Dropped`
+
+**Out of scope.** A GitHub Project board, and automations.
+
+**Pointers.** `docs/backlog/README.md` ("Moving to GitHub issues"); `gh issue create`, its
+`--parent` and `--blocked-by` flags (gh 2.94 or later); `.github/ISSUE_TEMPLATE/task.yml`.
+
+**Done when.** `gh issue list --label agent-ready` lists the agent-ready tasks, and
+`cargo xtask docs-check` passes.

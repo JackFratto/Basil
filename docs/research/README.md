@@ -8,3 +8,4 @@ Reported, Inferred, Assumed or Gap) and ends with opportunities for a person to 
 |---|---|---|
 | 2026-12-09 | [Architects: from design draft to the start of construction](2026-12-architects-draft-to-construction.md) | What 1.0 includes ([roadmap](../roadmap.md)) |
 | 2026-12-09 | [How agent-run teams turn research into tasks](2026-12-agent-task-practices.md) | The user-research and shape-tasks skills, and the [backlog](../backlog/README.md) |
+| 2026-12-14 | [How agent-run teams track parallel work](2026-12-tracking-parallel-work.md) | [How we work](../how-we-work.md) and ADR 0008 |

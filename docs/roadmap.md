@@ -1,6 +1,7 @@
 # Roadmap to 1.0
 
-- Status: Draft, awaiting approval from a person
+- Status: Living. Our current best guess at the goal; change it by pull request, and a person
+  approves changes to what 1.0 promises ([how we work](how-we-work.md))
 - Evidence: [Architects: from design draft to the start of construction](research/2026-12-architects-draft-to-construction.md)
 
 Basil 1.0 is for architects. An architect opens their own model, puts it on its site, phases it
@@ -63,6 +64,9 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Group by a property, and sequence by elevation, on the sample project today |
 | [AGENT](backlog/agent.md) Let a model do the work | Describe it; a model does it | 5 | Approve the [agent command surface plan](plans/active/agent-command-surface.md) |
 | [SHARE](backlog/share.md) Share a live link | A link instead of a video | 7 | Read-only mode, and touch input |
+
+Every task and plan names the epic it serves. When work keeps landing outside these epics, the
+roadmap is missing one: add it here in a pull request.
 
 ## Order
 
