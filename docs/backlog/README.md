@@ -125,7 +125,7 @@ sets it to `Done`.
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-06](save.md) | Open a file by dropping it on the viewport | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-07](save.md) | Expose save and load in the JavaScript API | agent-ready | S | SAVE-02 | Todo |
-| [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Todo |
+| [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Done (#6) |
 | [IFC-02](ifc.md) | List the products in an IFC file | agent-ready | S | IFC-01, FAC-02 | Todo |
 | [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Todo |
 | [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-02 | Todo |

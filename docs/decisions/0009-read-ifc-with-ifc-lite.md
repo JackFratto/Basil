@@ -1,6 +1,6 @@
 # 0009. Read IFC with ifc-lite
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context
@@ -84,3 +84,6 @@ IFC4, and it's young: five releases in six months.
   private fork.
 - **If MPL-2.0 ever has to go,** oxideav-ifc is the MIT fallback. Today it would cost most of
   the schema coverage.
+- **The decision can be reversed.** Only `basil-ifc` touches ifc-lite. A different library means
+  a new ADR that supersedes this one, and changes inside that one crate. Its tests against the
+  sample files say whether the replacement reads the same products.
