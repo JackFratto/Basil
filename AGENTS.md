@@ -11,7 +11,7 @@ A change is done when these pass:
 
 | Check | Command | When |
 |---|---|---|
-| Lint | `cargo xtask lint` | Always. fmt, clippy on native and wasm32 with every warning denied, and `docs-check` |
+| Lint | `cargo xtask lint` | Always. fmt, clippy on native and wasm32 with every warning denied, `docs-check` and `check-arch` |
 | Tests | `cargo xtask test --native` | Always. Core, conformance suite, fixtures, render invariants, generated-file drift |
 | Browser | `cargo xtask test --browser` | When you touch `basil-web`, `basil-wasm` or `apps/viewer` (needs Chrome) |
 
@@ -33,7 +33,8 @@ purpose, re-record it with `cargo xtask bless` and say why in the PR.
 | `apps/desktop` | Native demo (gpui, macOS only) | session, render, sample, core |
 | `xtask` | All automation (`cargo xtask help`) | |
 
-Dependencies point down this table, never up, and nothing depends on an app.
+A crate depends only on the crates its row lists, and nothing depends on an app;
+`cargo xtask check-arch` (part of `lint`) checks this. Dev-dependencies are exempt.
 
 ## Rules
 
