@@ -23,6 +23,7 @@ purpose, re-record it with `cargo xtask bless` and say why in the PR.
 | Path | What it is | Depends on |
 |---|---|---|
 | `crates/basil-core` | Pure Rust: camera, input, 4D scene, schedule, the engine reducer | glam, serde, thiserror, ts-rs only |
+| `crates/basil-ifc` | Reads IFC files: the products in an architect's model, from bytes so it runs in the browser ([ADR 0009](docs/decisions/0009-read-ifc-with-ifc-lite.md)) | core |
 | `crates/basil-render` | `FrameData` (f64 to camera-relative f32), the `Renderer` trait, wgpu | core |
 | `crates/basil-session` | Everything a person does with a model: selection, gizmos, undo, playback, `Action`s, UI text | core, render |
 | `crates/basil-web` | `WebViewer`: a session on a canvas with DOM input | session, render, core |

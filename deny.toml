@@ -8,8 +8,8 @@
 ignore = []
 
 [licenses]
-# The licenses the dependency tree uses today, all permissive. Allowing another (MPL-2.0 for an
-# IFC library, say) is a decision for a person, in a pull request of its own.
+# The licenses the dependency tree uses today, all permissive. Allowing another is a decision for a
+# person, in a pull request of its own.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -23,8 +23,10 @@ allow = [
     "CDLA-Permissive-2.0",            # webpki-root-certs, in the WebDriver test tooling
     "NCSA",                           # libfuzzer-sys, through gpui's image decoding (desktop)
 ]
-# MPL-2.0 only for the crates that already use it. None of them is in the browser build.
+# MPL-2.0 only for these crates. ifc-lite is in the product by ADR 0009; the rest are desktop or
+# test tooling.
 exceptions = [
+    { crate = "ifc-lite-core", allow = ["MPL-2.0"] }, # basil-ifc's IFC parser (ADR 0009)
     { crate = "cbindgen", allow = ["MPL-2.0"] },   # gpui's build tool (desktop)
     { crate = "dwrote", allow = ["MPL-2.0"] },     # gpui's font loading (desktop)
     { crate = "option-ext", allow = ["MPL-2.0"] }, # the WebDriver test tooling and xtask
