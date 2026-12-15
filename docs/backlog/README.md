@@ -102,7 +102,7 @@ sets it to `Done`.
 | [FAC-03](factory.md) | Check licenses and advisories with cargo-deny | agent-ready | S | none | Todo |
 | [FAC-04](factory.md) | Split `basil-session/src/lib.rs` by responsibility | cleanup | M | none | Todo |
 | [FAC-05](factory.md) | Fail on new oversized files, with a shrinking allowlist | agent-ready | S | none | Todo |
-| [FAC-06](factory.md) | Add a pull request template | agent-ready | S | none | Todo |
+| [FAC-06](factory.md) | Add a pull request template | agent-ready | S | none | Done (#3) |
 | [FAC-07](factory.md) | Define the scene observation that fixtures compare | needs-decision, spec-change | S | none | Todo |
 | [FAC-08](factory.md) | Replay scene fixtures natively | spec-change | S | FAC-07 | Todo |
 | [FAC-09](factory.md) | Replay scene fixtures in the browser | agent-ready | S | FAC-08 | Todo |
