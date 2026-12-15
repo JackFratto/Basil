@@ -356,6 +356,8 @@ fn test(flags: &[&str]) -> Result {
             "test",
             "-p",
             "basil-wasm",
+            "-p",
+            "basil-ifc",
             "--target",
             "wasm32-unknown-unknown",
         ])

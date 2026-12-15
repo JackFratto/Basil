@@ -572,7 +572,9 @@ name = "basil-ifc"
 version = "0.1.0"
 dependencies = [
  "ifc-lite-core",
+ "proptest",
  "thiserror 2.0.21",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

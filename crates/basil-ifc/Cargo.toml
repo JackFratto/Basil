@@ -14,3 +14,10 @@ workspace = true
 [dependencies]
 ifc-lite-core.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
+
+# Property tests run natively (proptest's random sources don't build for wasm32).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true

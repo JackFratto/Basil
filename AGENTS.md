@@ -13,7 +13,7 @@ A change is done when these pass:
 |---|---|---|
 | Lint | `cargo xtask lint` | Always. fmt, clippy on native and wasm32 with every warning denied, `docs-check` and `check-arch` |
 | Tests | `cargo xtask test --native` | Always. Core, conformance suite, fixtures, render invariants, generated-file drift |
-| Browser | `cargo xtask test --browser` | When you touch `basil-web`, `basil-wasm` or `apps/viewer` (needs Chrome) |
+| Browser | `cargo xtask test --browser` | When you touch `basil-ifc`, `basil-web`, `basil-wasm` or `apps/viewer` (needs Chrome) |
 
 `cargo xtask ci` runs all three. The git pre-commit hook runs `lint`. If a fixture changes on
 purpose, re-record it with `cargo xtask bless` and say why in the PR.
