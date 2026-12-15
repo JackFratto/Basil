@@ -1,0 +1,35 @@
+# cargo-deny: security advisories and licenses for every dependency. CI runs
+# `cargo deny check advisories licenses`; to run it locally, `cargo install cargo-deny` first.
+
+[advisories]
+# cargo-deny's defaults: a vulnerability in any crate fails, and an unmaintained crate fails only
+# when we depend on it directly. To accept one, add
+# { id = "RUSTSEC-...", reason = "why it doesn't affect Basil" }.
+ignore = []
+
+[licenses]
+# The licenses the dependency tree uses today, all permissive. Allowing another (MPL-2.0 for an
+# IFC library, say) is a decision for a person, in a pull request of its own.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception", # ar_archive_writer
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",                    # the ICU crates, unicode-ident
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",            # webpki-root-certs, in the WebDriver test tooling
+    "NCSA",                           # libfuzzer-sys, through gpui's image decoding (desktop)
+]
+# MPL-2.0 only for the crates that already use it. None of them is in the browser build.
+exceptions = [
+    { crate = "cbindgen", allow = ["MPL-2.0"] },   # gpui's build tool (desktop)
+    { crate = "dwrote", allow = ["MPL-2.0"] },     # gpui's font loading (desktop)
+    { crate = "option-ext", allow = ["MPL-2.0"] }, # the WebDriver test tooling and xtask
+]
+
+[licenses.private]
+# Our own crates aren't published.
+ignore = true
