@@ -39,6 +39,12 @@ jobs:
         run: grep -qx "channel = \"$RUST_TOOLCHAIN\"" rust-toolchain.toml
       - name: Lint (fmt, clippy on native and wasm32; the same command as the pre-commit hook)
         run: cargo xtask lint
+      # Not in `lint`: it fetches the advisory database, and the pre-commit hook stays offline.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Security advisories and licenses (deny.toml)
+        run: cargo deny check advisories licenses
       - name: Tests (conformance suite, fixtures, render invariants, drift checks)
         run: cargo xtask test --native
         env:
