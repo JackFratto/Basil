@@ -1,23 +1,23 @@
-//! The install-sequence drawer, which is also the 4D timeline: a node editor over the session's
+//! The Sequence panel, which is also the 4D timeline: a node editor over the session's
 //! [`sequence::layout`]. Every element is a node, left to right by install date in lanes by
-//! group; links run from each predecessor's out-port (●, right) to its successor's in-port
-//! (left). The playhead (the current date) runs down through the lanes, so playback sweeps
+//! group; links run from each predecessor's connection dot (●, at its right end) to its
+//! successor's left edge: gray, or in their system's color when both are in the same system. The playhead (the current date) runs down through the lanes, so playback sweeps
 //! through the sequence and nodes turn from hatched (upcoming) to solid (installed) as it passes.
 //!
-//! It is drawn as a grid: a column per day (weekends shaded, week and month lines), rows in
-//! each lane, today's column picked out, and each node starting on its install day with that
-//! cell filled in its building system's color (the legend is under the grid).
+//! It is drawn as a grid: a column per day (weekends shaded, week and month lines), flush rows
+//! in each lane, today's column picked out, and each node starting on its install day with that
+//! cell filled in its building system's color (the legend is under the grid). Work installed
+//! back to back sits flush, with no gap.
 //!
 //! - Drag along the ruler (or focus it and use Home/End/arrows): scrub the schedule.
 //! - Drag from a node's ● onto another node: that node installs after this one (dates follow).
 //! - Drag a node sideways: reschedule it (successors follow).
 //! - Click a link, then Delete: remove it.
 //! - Hover or click a node: highlight or select the element in 3D.
+//! - ⌘/Ctrl + wheel: zoom the time axis.
 
-use crate::ui::{
-    append, create, data_u32, document, el, hex, on_click, report, set_text, svg, target_closest,
-    with,
-};
+use crate::dock;
+use crate::ui::{append, create, data_u32, document, el, hex, report, svg, target_closest, with};
 use basil_core::EntityId;
 use basil_web::session::sequence::{self, LANE_TOP, LEFT, Layout, NODE_H, ROW, RULER_H};
 use basil_web::{Listener, WebViewer};
@@ -25,9 +25,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, PointerEvent, WheelEvent};
-
-/// The timeline collapses to its header below this height (px).
-pub const COLLAPSE_BELOW: f64 = 120.0;
 
 #[derive(Clone)]
 enum Drag {
@@ -47,7 +44,6 @@ enum Drag {
 
 pub struct Sequence {
     viewer: WebViewer,
-    root: HtmlElement,
     canvas: HtmlElement,
     zoom: Cell<f64>,
     layout: RefCell<Option<Layout>>,
@@ -72,7 +68,6 @@ impl Sequence {
     pub fn new(viewer: WebViewer) -> Rc<Sequence> {
         Rc::new(Sequence {
             viewer,
-            root: el("sequence"),
             canvas: el("seq-canvas"),
             zoom: Cell::new(sequence::PX_PER_DAY),
             layout: RefCell::new(None),
@@ -82,39 +77,18 @@ impl Sequence {
         })
     }
 
-    /// Expanded (collapsed shows just the header: play and the date).
+    /// On screen: its slot is open (see [`crate::dock`]).
     pub fn is_open(&self) -> bool {
-        !self.root.class_list().contains("collapsed")
+        dock::is_shown(dock::Kind::Sequence)
     }
 
-    pub fn set_open(&self, open: bool) {
-        let _ = self.root.class_list().toggle_with_force("collapsed", !open);
-        let toggle: HtmlElement = el("toggle-sequence");
-        toggle.set_text_content(Some(if open { "▾" } else { "▴" }));
-        let _ = toggle.set_attribute("aria-expanded", &open.to_string());
-        let _ = toggle.set_attribute(
-            "aria-label",
-            if open {
-                "Collapse the timeline (L)"
-            } else {
-                "Expand the timeline (L)"
-            },
-        );
-        if open {
+    /// Shown again, or somewhere new: redraw for the slot's size and bring the selection into
+    /// view.
+    pub fn shown(&self) {
+        if self.is_open() {
             self.render();
             self.reveal(self.viewer.selection());
         }
-    }
-
-    /// Collapse if the open drawer has been squeezed below [`COLLAPSE_BELOW`] (a short window).
-    pub fn collapse_if_cramped(&self) {
-        if self.is_open() && self.root.get_bounding_client_rect().height() < COLLAPSE_BELOW {
-            self.set_open(false);
-        }
-    }
-
-    pub fn toggle(&self) {
-        self.set_open(!self.is_open());
     }
 
     fn message(&self, text: &str, error: bool) {
@@ -242,16 +216,29 @@ impl Sequence {
         );
         let selected = self.link.get();
         for l in &layout.links {
-            let on = selected == Some((l.from, l.to));
+            let on = if selected == Some((l.from, l.to)) {
+                " selected"
+            } else {
+                ""
+            };
             let path = with(
                 svg("path"),
                 &[
                     ("d", &l.path),
-                    ("class", if on { "seq-link selected" } else { "seq-link" }),
                     ("data-from", &l.from.0.to_string()),
                     ("data-to", &l.to.0.to_string()),
                 ],
             );
+            // Within one system, in its color; across systems, neutral gray.
+            match l.color {
+                Some(c) => {
+                    let _ = path.set_attribute("class", &format!("seq-link system{on}"));
+                    let _ = path.set_attribute("style", &format!("--link:{}", hex(c)));
+                }
+                None => {
+                    let _ = path.set_attribute("class", &format!("seq-link{on}"));
+                }
+            }
             let _ = links.append_child(&path);
         }
         let _ = links.append_child(&with(
@@ -287,7 +274,6 @@ impl Sequence {
                 &node,
                 &[
                     &create("span", "cell", ""),
-                    &create("span", "port in", ""),
                     &create("span", "seq-name", &n.name),
                     &create("span", "seq-date", &n.short_date),
                     &with(
@@ -313,14 +299,23 @@ impl Sequence {
             append(&chip, &[&swatch, &create("span", "", name)]);
             let _ = legend.append_child(&chip);
         }
-        set_text(
-            "seq-count",
-            &format!(
-                "{} elements · {} links",
-                layout.nodes.len(),
-                layout.links.len()
-            ),
-        );
+        if !layout.links.is_empty() {
+            let chip = with(
+                create("span", "chip links", ""),
+                &[(
+                    "title",
+                    "A link between two elements of the same system is drawn in its color",
+                )],
+            );
+            append(
+                &chip,
+                &[
+                    &create("i", "line", ""),
+                    &create("span", "", "Link across systems"),
+                ],
+            );
+            let _ = legend.append_child(&chip);
+        }
         *self.layout.borrow_mut() = Some(layout);
         self.sync_hover(self.hovered.get());
         self.time_changed();
@@ -397,10 +392,11 @@ impl Sequence {
 
     pub fn sync_selection(&self) {
         let selection = self.viewer.selection();
+        let selected = self.viewer.selected();
         if let Ok(nodes) = self.canvas.query_selector_all(".seq-node") {
             for i in 0..nodes.length() {
                 if let Some(n) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
-                    let on = data_u32(&n, "id") == selection.map(|s| s.0);
+                    let on = data_u32(&n, "id").is_some_and(|id| selected.contains(&EntityId(id)));
                     let _ = n.set_attribute("aria-selected", &on.to_string());
                 }
             }
@@ -812,14 +808,6 @@ impl Sequence {
         }
         {
             let s = self.clone();
-            out.push(on_click("seq-zoom-in", move || s.zoom_by(1.4)));
-        }
-        {
-            let s = self.clone();
-            out.push(on_click("seq-zoom-out", move || s.zoom_by(1.0 / 1.4)));
-        }
-        {
-            let s = self.clone();
             out.push(Listener::typed(
                 canvas,
                 "keydown",
@@ -831,10 +819,6 @@ impl Sequence {
                     }
                 },
             ));
-        }
-        {
-            let s = self.clone();
-            out.push(on_click("toggle-sequence", move || s.toggle()));
         }
         out
     }
@@ -875,7 +859,7 @@ impl Sequence {
             let n = layout.as_ref()?.node(id)?;
             match part {
                 "in" => n.in_port(),
-                "out" => (n.x + n.w - 2.0, n.y + NODE_H * 0.5),
+                "out" => n.out_port(),
                 _ => (n.x + n.w * 0.5, n.y + NODE_H * 0.5),
             }
         };

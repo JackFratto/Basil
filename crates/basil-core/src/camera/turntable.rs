@@ -13,8 +13,8 @@
 //! is not at screen center (for example one picked with a double-click).
 
 use super::{
-    CameraCommand, CameraError, CameraLimits, CameraModel, CameraObservation, MoveFrame, Viewport,
-    clip_planes, perspective,
+    CameraCommand, CameraError, CameraLimits, CameraModel, CameraObservation, MoveFrame,
+    Projection, Viewport, clip_planes, orthographic, perspective,
 };
 use crate::coords::{Mat4, Vec3, WORLD_UP, is_finite_vec};
 use glam::DVec4;
@@ -37,6 +37,11 @@ pub struct TurntableState {
     pub pivot: Vec3,
     /// Vertical field of view, radians.
     pub fov_y: f64,
+    /// A parallel (axonometric) view instead of a perspective one: the height of the world it
+    /// shows (meters). Only commands that change the scale change it (switching, dolly, frame,
+    /// look-at), so moving the pivot never rescales the drawing.
+    #[serde(default)]
+    pub parallel: Option<f64>,
 }
 
 /// Orthonormal camera basis.
@@ -84,7 +89,58 @@ impl TurntableCamera {
         TurntableCamera { limits }
     }
 
-    fn look_at(&self, eye: Vec3, target: Vec3, fov_y: f64) -> Result<TurntableState, CameraError> {
+    /// The pivot's depth in front of the eye (meters), for scale: its distance if it's
+    /// (nearly) beside or behind the eye.
+    fn pivot_depth(&self, s: &TurntableState) -> f64 {
+        let b = Basis::from_angles(s.yaw, s.pitch);
+        let to_pivot = s.pivot - s.eye;
+        let depth = to_pivot.dot(b.forward);
+        if depth < self.limits.min_distance {
+            to_pivot.length().max(self.limits.min_distance)
+        } else {
+            depth
+        }
+    }
+
+    /// Height of the world (meters) the view shows: a parallel view's everywhere, a
+    /// perspective view's at the pivot's depth. Pan uses it, so content at that depth follows
+    /// the cursor exactly in both.
+    fn view_height(&self, s: &TurntableState) -> f64 {
+        s.parallel
+            .unwrap_or_else(|| 2.0 * self.pivot_depth(s) * (s.fov_y * 0.5).tan())
+    }
+
+    /// Switch to or from a parallel view without a jump at the pivot: to parallel, keep the
+    /// perspective view's scale there; to perspective, move the eye along the view direction
+    /// until the pivot shows at the parallel view's scale.
+    fn set_projection(&self, s: &TurntableState, parallel: bool) -> TurntableState {
+        match (s.parallel, parallel) {
+            (None, true) => TurntableState {
+                parallel: Some(self.view_height(s)),
+                ..*s
+            },
+            (Some(height), false) => {
+                let forward = Basis::from_angles(s.yaw, s.pitch).forward;
+                let wanted = (height / (2.0 * (s.fov_y * 0.5).tan()))
+                    .clamp(self.limits.min_distance, self.limits.max_distance);
+                let depth = (s.pivot - s.eye).dot(forward);
+                TurntableState {
+                    eye: s.eye + forward * (depth - wanted),
+                    parallel: None,
+                    ..*s
+                }
+            }
+            _ => *s,
+        }
+    }
+
+    fn look_at(
+        &self,
+        eye: Vec3,
+        target: Vec3,
+        fov_y: f64,
+        parallel: bool,
+    ) -> Result<TurntableState, CameraError> {
         let dir = target - eye;
         let len = dir.length();
         if len <= 1e-9 * eye.abs().max_element().max(1.0) {
@@ -95,12 +151,15 @@ impl TurntableCamera {
             .clamp(-1.0, 1.0)
             .asin()
             .clamp(-self.limits.pitch_limit, self.limits.pitch_limit);
+        // A parallel view shows the target at the scale a perspective view would.
+        let parallel = parallel.then(|| 2.0 * len * (fov_y * 0.5).tan());
         Ok(TurntableState {
             eye,
             yaw,
             pitch,
             pivot: target,
             fov_y,
+            parallel,
         })
     }
 
@@ -172,12 +231,7 @@ impl TurntableCamera {
             return *s;
         }
         let b = Basis::from_angles(s.yaw, s.pitch);
-        let to_pivot = s.pivot - s.eye;
-        let mut depth = to_pivot.dot(b.forward);
-        if depth < self.limits.min_distance {
-            depth = to_pivot.length().max(self.limits.min_distance);
-        }
-        let world_per_px = 2.0 * depth * (s.fov_y * 0.5).tan() / viewport.height;
+        let world_per_px = self.view_height(s) / viewport.height;
         // Content follows the cursor, so the camera moves the opposite way (screen y points down).
         let offset = (b.up * dy - b.right * dx) * world_per_px;
         TurntableState {
@@ -204,8 +258,10 @@ impl TurntableCamera {
         if new_d == d {
             return *s;
         }
+        // A parallel view zooms with the distance, about the pivot (which stays put on screen).
         TurntableState {
             eye: s.pivot + rel * (new_d / d),
+            parallel: s.parallel.map(|h| h * (new_d / d)),
             ..*s
         }
     }
@@ -248,6 +304,8 @@ impl TurntableCamera {
         TurntableState {
             eye: center - forward * d,
             pivot: center,
+            // The same fit in a parallel view: what the perspective view shows at the center.
+            parallel: s.parallel.map(|_| 2.0 * d * half_v.tan()),
             ..*s
         }
     }
@@ -261,6 +319,7 @@ impl CameraModel for TurntableCamera {
             Vec3::new(24.0, -32.0, 18.0),
             Vec3::new(0.0, 0.0, 2.0),
             50.0_f64.to_radians(),
+            false,
         )
         .expect("default look-at is valid")
     }
@@ -300,16 +359,22 @@ impl CameraModel for TurntableCamera {
                 }
                 self.frame(s, bounds.center(), bounds.radius(), viewport)
             }
-            CameraCommand::LookAt { eye, target } => self.look_at(eye, target, s.fov_y)?,
+            CameraCommand::LookAt { eye, target } => {
+                self.look_at(eye, target, s.fov_y, s.parallel.is_some())?
+            }
             CameraCommand::SetFov { fov } => {
                 if !(self.limits.min_fov..=self.limits.max_fov).contains(&fov) {
                     return Err(CameraError::InvalidFov { fov });
                 }
                 TurntableState { fov_y: fov, ..*s }
             }
+            CameraCommand::SetProjection { parallel } => self.set_projection(s, parallel),
         };
         // Defensive: finite inputs can still overflow (for example 1e308 + 1e308).
-        if !is_finite_vec(next.eye) || !is_finite_vec(next.pivot) {
+        if !is_finite_vec(next.eye)
+            || !is_finite_vec(next.pivot)
+            || next.parallel.is_some_and(|h| !h.is_finite() || h <= 0.0)
+        {
             return Err(CameraError::NonFinite);
         }
         Ok(next)
@@ -328,11 +393,32 @@ impl CameraModel for TurntableCamera {
                 1.0,
             ),
         );
-        let (near, far) = clip_planes((s.pivot - s.eye).length());
         let aspect = if viewport.is_valid() {
             viewport.aspect()
         } else {
             Viewport::default().aspect()
+        };
+        let pivot_distance = (s.pivot - s.eye).length();
+        let (projection, near, far, proj) = if s.parallel.is_some() {
+            // Nothing is too near in a parallel view: the clip planes reach well behind and
+            // beyond the eye, far enough for the whole scene around the pivot, with depth
+            // precision to spare (linear depth: millimeters over kilometers).
+            let height = self.view_height(s);
+            let reach = (pivot_distance * 4.0).max(height * 20.0).max(1.0e3);
+            (
+                Projection::Parallel { height },
+                -reach,
+                pivot_distance + reach,
+                orthographic(height, aspect, -reach, pivot_distance + reach),
+            )
+        } else {
+            let (near, far) = clip_planes(pivot_distance);
+            (
+                Projection::Perspective,
+                near,
+                far,
+                perspective(s.fov_y, aspect, near, far),
+            )
         };
         CameraObservation {
             eye: s.eye,
@@ -341,10 +427,11 @@ impl CameraModel for TurntableCamera {
             right: b.right,
             up: b.up,
             fov_y: s.fov_y,
+            projection,
             near,
             far,
             view,
-            proj: perspective(s.fov_y, aspect, near, far),
+            proj,
         }
     }
 

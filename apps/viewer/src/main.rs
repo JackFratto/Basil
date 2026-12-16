@@ -8,6 +8,8 @@ mod blueprint;
 #[cfg(target_arch = "wasm32")]
 mod catalog;
 #[cfg(target_arch = "wasm32")]
+mod dock;
+#[cfg(target_arch = "wasm32")]
 mod panel;
 #[cfg(target_arch = "wasm32")]
 mod sequence;

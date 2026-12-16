@@ -1,0 +1,115 @@
+{
+  "id": "input-drag-look",
+  "description": "A right-button drag (the rotate button) through the input mapper turns the camera in place: the eye stays put, the horizon level, and the direction grabbed follows the pointer.",
+  "invariants": [
+    "CAM-005",
+    "INP-001",
+    "INP-003"
+  ],
+  "initial": {
+    "viewport": {
+      "width": 1280.0,
+      "height": 720.0
+    },
+    "fovY": 0.8726646259971648,
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      2.0
+    ]
+  },
+  "steps": [
+    {
+      "input": {
+        "type": "pointerDown",
+        "x": 640.0,
+        "y": 360.0,
+        "button": "secondary",
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerMove",
+        "x": 700.0,
+        "y": 330.0,
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerMove",
+        "x": 700.0,
+        "y": 330.0,
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerMove",
+        "x": 860.0,
+        "y": 420.0,
+        "modifiers": {
+          "shift": false,
+          "ctrl": false,
+          "alt": false,
+          "meta": false
+        }
+      }
+    },
+    {
+      "input": {
+        "type": "pointerUp",
+        "button": "secondary"
+      }
+    }
+  ],
+  "tolerance": 1e-9,
+  "expect": {
+    "eye": [
+      24.0,
+      -32.0,
+      18.0
+    ],
+    "pivot": [
+      -9.092097611230784,
+      -7.946780541597043,
+      4.496085405532254
+    ],
+    "forward": [
+      -0.768131032113189,
+      0.5583213401968725,
+      -0.3134517484167143
+    ],
+    "right": [
+      0.587951677198847,
+      0.808896053445103,
+      0.0
+    ],
+    "up": [
+      -0.2535498822397475,
+      0.1842944812025182,
+      0.9496041287897314
+    ]
+  }
+}

@@ -310,8 +310,15 @@ impl Manipulator {
         obs: &CameraObservation,
         viewport: &Viewport,
     ) -> Manipulator {
-        let depth = (pose.origin - obs.eye).dot(obs.forward).max(obs.near * 2.0);
-        let length = depth * 2.0 * (obs.fov_y * 0.5).tan() * GIZMO_PX / viewport.height;
+        // In perspective, never closer than twice the near plane (a gizmo at the eye would
+        // vanish); a parallel view is the same size everywhere.
+        let at = if obs.is_parallel() {
+            pose.origin
+        } else {
+            let depth = (pose.origin - obs.eye).dot(obs.forward);
+            pose.origin + obs.forward * ((obs.near * 2.0) - depth).max(0.0)
+        };
+        let length = obs.pixel_size(at, viewport) * GIZMO_PX;
         Manipulator { tool, pose, length }
     }
 

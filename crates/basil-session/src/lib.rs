@@ -28,27 +28,37 @@ pub mod blueprint;
 pub mod catalog;
 pub mod describe;
 pub mod kind;
+pub mod select;
 pub mod sequence;
 
-pub use action::{Action, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection};
+pub use action::{
+    Action, AxonometricPreset, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection,
+};
 pub use annotate::{Dimension, DimensionLabel};
 pub use basil_core::snap::SnapKind;
 pub use kind::Kind;
+pub use select::{Marquee, SelectMode};
 
 use basil_core::input::PointerButton;
 use basil_core::manipulator::{Axis, Focus, Handle, MOVE_SNAP, Manipulator};
 use basil_core::sketch::{FlatTri, Inked, Sketch, rgba};
 use basil_core::snap::{self, Freedom, Snap, SnapPoint};
 use basil_core::{
-    CameraCommand, Command, Edit, Engine, EngineError, Entity, EntityId, EntityPatch, Event, Group,
-    GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, PropertyValue, Scene, System,
-    Timestamp, Tool, props,
+    CameraCommand, Command, Edit, Engine, EngineError, Entity, EntityId, EntityPatch, EntityPose,
+    Event, Group, GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, PropertyValue,
+    Scene, System, Timestamp, Tool, props,
 };
 use basil_render::{ColorBy, FrameData, FrameOptions, ViewMode};
 use catalog::Asset;
 
 /// Pointer travel (CSS px) under which a press and release counts as a click, not a drag.
 pub const CLICK_SLOP: f64 = 4.0;
+
+/// The font measurements are drawn in (dimension labels, gizmo readouts): `DotGothic16`, a
+/// subset under the SIL Open Font License (see `assets/fonts/README.md`). Hosts load these
+/// bytes as [`MEASUREMENT_FONT_FAMILY`].
+pub const MEASUREMENT_FONT: &[u8] = include_bytes!("../assets/fonts/DotGothic16.ttf");
+pub const MEASUREMENT_FONT_FAMILY: &str = "DotGothic16";
 
 /// Arrow-key nudge (meters); with Shift, [`NUDGE_LARGE`].
 pub const NUDGE_STEP: f64 = 0.1;
@@ -78,6 +88,8 @@ pub struct Changes {
     pub visibility: bool,
     /// [`Session::snap_indicator`].
     pub snap: bool,
+    /// [`Session::marquee`]: the selection box being dragged out.
+    pub marquee: bool,
 }
 
 impl Changes {
@@ -176,10 +188,18 @@ struct Pointer {
     at: Option<(f64, f64)>,
     /// Buttons held, as a bit set.
     buttons: u8,
-    /// Where a primary press that may become a click started.
+    /// Where a primary press that may become a click or a selection box started.
     press: Option<(f64, f64)>,
-    /// Alt held at the last pointer event (turns snapping off).
+    /// Shift was held at that press (the click or box adds to the selection).
+    press_shift: bool,
+    /// Alt held, from the last pointer or Alt key event (turns snapping off; shows the
+    /// dimensions of the element under the pointer).
     alt: bool,
+}
+
+/// `KeyboardEvent.code` of either Alt (⌥) key.
+fn is_alt(code: &str) -> bool {
+    matches!(code, "AltLeft" | "AltRight")
 }
 
 fn bit(button: PointerButton) -> u8 {
@@ -288,7 +308,16 @@ struct Playback {
 pub struct Session {
     engine: Engine,
     view: FrameOptions,
-    selection: Option<EntityId>,
+    /// The selected elements, in the order they were picked.
+    selected: Vec<EntityId>,
+    /// The selection box being dragged out.
+    marquee: Option<Marquee>,
+    /// Each selected element's pose when the gizmo drag in progress started.
+    dragging: Vec<(EntityId, Pose)>,
+    /// What that drag can snap to: every other shown element's snap points, found and
+    /// projected once when it starts (only the dragged elements move while it lasts), and
+    /// again only if the camera moves.
+    drag_snap: Option<snap::SnapIndex>,
     /// The selected group (shown as the box around its members).
     group: Option<GroupId>,
     /// The selected group's box, computed when first drawn after a change.
@@ -307,8 +336,8 @@ pub struct Session {
     /// The object snap in use by a drag or placement.
     snap: Option<Snap>,
     placing: Option<Placement>,
-    /// The element the last undo step nudged (arrow keys), so held keys make one step.
-    nudging: Option<EntityId>,
+    /// The elements the last undo step nudged (arrow keys), so held keys make one step.
+    nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
     last_asset: &'static Asset,
 }
@@ -328,7 +357,10 @@ impl Session {
         Session {
             engine,
             view: FrameOptions::default(),
-            selection: None,
+            selected: Vec::new(),
+            marquee: None,
+            dragging: Vec::new(),
+            drag_snap: None,
             group: None,
             hull: None,
             tool: Tool::default(),
@@ -394,11 +426,23 @@ impl Session {
     }
 
     fn absorb(&mut self, events: &[Event]) {
+        // The terrain's mesh is built once per change and shared by every frame after.
+        if events
+            .iter()
+            .any(|e| matches!(e, Event::TerrainChanged { .. }))
+        {
+            self.view.terrain = self
+                .engine
+                .scene()
+                .terrain()
+                .map(|t| std::sync::Arc::new(basil_render::TerrainMesh::build(t)));
+        }
         let edited = events.iter().any(|e| {
             matches!(
                 e,
                 Event::SceneChanged { .. }
                     | Event::EntitiesChanged { .. }
+                    | Event::EntitiesMoved { .. }
                     | Event::GroupsChanged { .. }
                     | Event::SystemsChanged { .. }
             )
@@ -422,9 +466,15 @@ impl Session {
             .any(|e| matches!(e, Event::VisibilityChanged { .. }))
         {
             // Hidden things can't stay selected or hovered.
-            if self.selection.is_some_and(|id| self.engine.is_hidden(id)) {
+            if self.selected.iter().any(|id| self.engine.is_hidden(*id)) {
                 self.finish_drag();
-                self.set_selection(None);
+                let shown = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| !self.engine.is_hidden(*id))
+                    .collect();
+                self.set_selection(shown);
             }
             if self.view.hover.is_some_and(|id| self.engine.is_hidden(id)) {
                 self.set_hover(None, None);
@@ -445,9 +495,16 @@ impl Session {
         let gone = |s: &Self, id: Option<EntityId>| {
             id.is_some_and(|id| s.engine.scene().get(id).is_none())
         };
-        if gone(self, self.selection) {
+        if self.selected.iter().any(|id| gone(self, Some(*id))) {
             self.drag = None;
-            self.set_selection(None);
+            self.dragging.clear();
+            let left = self
+                .selected
+                .iter()
+                .copied()
+                .filter(|id| !gone(self, Some(*id)))
+                .collect();
+            self.set_selection(left);
         }
         if gone(self, self.view.hover) {
             self.set_hover(None, None);
@@ -465,8 +522,9 @@ impl Session {
 
     // ------------------------------------------------------------------ interactive input
 
-    /// Route pointer and key input: gizmo handles first, then click-to-select and hover, then
-    /// camera navigation. Engine events go to the [`Outbox`].
+    /// Route pointer and key input: gizmo handles first, then selecting (a click, or a box
+    /// dragged out with the primary button) and hover, then camera navigation. Engine events go
+    /// to the [`Outbox`].
     pub fn input(&mut self, event: &InputEvent) -> Result<(), EngineError> {
         self.track_pointer(event);
         if let InputEvent::PointerDown { .. } = event {
@@ -484,13 +542,28 @@ impl Session {
                 button,
                 modifiers,
             } => {
-                let clickable = button == PointerButton::Primary && !modifiers.shift;
-                self.pointer.press = clickable.then_some((x, y));
+                // Alt + the primary button orbits instead.
+                let selects = button == PointerButton::Primary && !modifiers.alt;
+                self.pointer.press = selects.then_some((x, y));
+                self.pointer.press_shift = modifiers.shift;
             }
             InputEvent::PointerMove { x, y, .. }
                 if self.pointer.buttons == 0 && self.placing.is_none() =>
             {
                 self.hover_at(x, y);
+            }
+            // Past the click slop, a primary press drags out a selection box.
+            InputEvent::PointerMove { x, y, .. } if self.placing.is_none() => {
+                if let Some(from) = self.pointer.press
+                    && (self.marquee.is_some() || (x - from.0).hypot(y - from.1) > CLICK_SLOP)
+                {
+                    self.marquee = Some(Marquee {
+                        from,
+                        to: (x, y),
+                        add: self.pointer.press_shift,
+                    });
+                    self.outbox.changes.marquee = true;
+                }
             }
             _ => {}
         }
@@ -500,17 +573,42 @@ impl Session {
         } = event
         {
             let press = self.pointer.press.take();
-            if let (Some((x0, y0)), Some((x, y))) = (press, self.pointer.at)
+            let ghosts = self.view.mode == ViewMode::Inspect;
+            if let Some(m) = self.marquee.take() {
+                self.outbox.changes.marquee = true;
+                let caught = select::caught(&self.engine, m.rect(), m.crossing(), ghosts);
+                let mode = if m.add {
+                    SelectMode::Add
+                } else {
+                    SelectMode::Replace
+                };
+                self.select_many(&caught, mode);
+            } else if let (Some((x0, y0)), Some((x, y))) = (press, self.pointer.at)
                 && (x - x0).hypot(y - y0) <= CLICK_SLOP
             {
                 if self.placing.is_some() {
                     self.insert_at(x, y)?;
                 } else {
-                    let ghosts = self.view.mode == ViewMode::Inspect;
                     let hit = self.engine.pick_entity(x, y, ghosts);
-                    self.select(hit);
+                    match (hit, self.pointer.press_shift) {
+                        // Shift + click toggles one element; Shift + a click on nothing keeps
+                        // the selection.
+                        (Some(id), true) => self.select_many(&[id], SelectMode::Toggle),
+                        (None, true) => {}
+                        (hit, false) => self.select(hit),
+                    }
                 }
             }
+        }
+        // A press cleared the hover: with every button up again, it's whatever is under the
+        // pointer (so ⌥ right after a click shows that element's dimensions).
+        if matches!(event, InputEvent::PointerUp { .. })
+            && self.pointer.buttons == 0
+            && self.placing.is_none()
+            && self.drag.is_none()
+            && let Some((x, y)) = self.pointer.at
+        {
+            self.hover_at(x, y);
         }
         // The pointer, or the camera under it, moved: follow with the placement preview.
         if self.placing.is_some() && self.pointer.buttons == 0 {
@@ -520,6 +618,7 @@ impl Session {
     }
 
     fn track_pointer(&mut self, event: &InputEvent) {
+        let alt_before = self.pointer.alt;
         let p = &mut self.pointer;
         match *event {
             InputEvent::PointerDown {
@@ -537,11 +636,22 @@ impl Session {
                 p.alt = modifiers.alt;
             }
             InputEvent::PointerUp { button } => p.buttons &= !bit(button),
+            InputEvent::KeyDown { ref code, .. } if is_alt(code) => p.alt = true,
+            InputEvent::KeyUp { ref code } if is_alt(code) => p.alt = false,
             InputEvent::Blur => {
                 p.buttons = 0;
                 p.press = None;
+                p.alt = false;
+                if self.marquee.take().is_some() {
+                    self.outbox.changes.marquee = true;
+                }
             }
             _ => {}
+        }
+        // Alt shows (or hides) the dimensions of the element under the pointer.
+        if p.alt != alt_before {
+            self.outbox.changes.hover = true;
+            self.engine.request_redraw();
         }
     }
 
@@ -595,29 +705,73 @@ impl Session {
 
     // ------------------------------------------------------------------ selection & tools
 
+    /// The one selected element: `None` when nothing is selected, or several are (see
+    /// [`Session::selected`]). The details editor, the rotate and scale tools and the details
+    /// card work on it.
     pub fn selection(&self) -> Option<EntityId> {
-        self.selection
+        match self.selected.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
     }
 
-    /// Select an entity (or clear with `None`): it is highlighted, gets the gizmo, and becomes
-    /// the orbit pivot. Unknown ids clear the selection.
+    /// Every selected element, in the order picked.
+    pub fn selected(&self) -> &[EntityId] {
+        &self.selected
+    }
+
+    /// Select one entity (or clear with `None`): it is outlined, gets the gizmo, and becomes the
+    /// orbit pivot. Unknown ids clear the selection.
     pub fn select(&mut self, id: Option<EntityId>) {
-        let id = id.filter(|id| self.engine.scene().get(*id).is_some());
-        if id == self.selection {
+        self.select_many(&id.into_iter().collect::<Vec<_>>(), SelectMode::Replace);
+    }
+
+    /// Select several entities: instead of the selection, added to it, or each toggled in or
+    /// out. Unknown ids are ignored. The orbit pivot moves to the middle of what is selected.
+    pub fn select_many(&mut self, ids: &[EntityId], mode: SelectMode) {
+        let known = |id: &EntityId| self.engine.scene().get(*id).is_some();
+        let mut next = match mode {
+            SelectMode::Replace => Vec::new(),
+            SelectMode::Add | SelectMode::Toggle => self.selected.clone(),
+        };
+        for id in ids.iter().filter(|id| known(id)) {
+            match next.iter().position(|s| s == id) {
+                Some(i) if mode == SelectMode::Toggle => {
+                    next.remove(i);
+                }
+                Some(_) => {}
+                None => next.push(*id),
+            }
+        }
+        if next == self.selected {
             return;
         }
         self.finish_drag();
         self.nudging = None;
-        self.set_selection(id);
-        let center = id
-            .and_then(|id| self.engine.scene().get(id))
-            .map(|e| e.world_bounds().center());
-        if let Some(point) = center {
-            // A finite entity center is always a valid pivot.
+        self.set_selection(next);
+        if let Some(bounds) = self.selected_bounds() {
+            // A finite center is always a valid pivot.
             let _ = self.dispatch(&Command::Camera {
-                command: CameraCommand::SetPivot { point },
+                command: CameraCommand::SetPivot {
+                    point: bounds.center(),
+                },
             });
         }
+    }
+
+    /// The box around everything selected.
+    fn selected_bounds(&self) -> Option<basil_core::Aabb> {
+        self.selected
+            .iter()
+            .filter_map(|id| self.engine.scene().get(*id))
+            .map(Entity::world_bounds)
+            .reduce(|a, b| a.union(&b))
+    }
+
+    /// The selection box being dragged out (viewport px), for hosts to draw: solid for a window
+    /// (left to right), dashed for a crossing (right to left).
+    pub fn marquee(&self) -> Option<Marquee> {
+        self.marquee
     }
 
     /// The selected group, if any. Selecting a group clears the entity selection and the
@@ -633,9 +787,9 @@ impl Session {
         if group == self.group {
             return;
         }
-        if group.is_some() && self.selection.is_some() {
+        if group.is_some() && !self.selected.is_empty() {
             self.finish_drag();
-            self.set_selection(None);
+            self.set_selection(Vec::new());
         }
         self.group = group;
         self.hull = None;
@@ -653,7 +807,7 @@ impl Session {
     /// The blueprint sheet of a group (plan, elevations, schedule), with the selection
     /// highlighted.
     pub fn blueprint(&self, group: GroupId) -> Option<blueprint::Sheet> {
-        blueprint::sheet(&self.engine, group, self.selection)
+        blueprint::sheet(&self.engine, group, &self.selected)
     }
 
     // ------------------------------------------------------------------ visibility
@@ -732,12 +886,12 @@ impl Session {
         )))
     }
 
-    fn set_selection(&mut self, id: Option<EntityId>) {
-        if id.is_some() && self.group.take().is_some() {
+    fn set_selection(&mut self, ids: Vec<EntityId>) {
+        if !ids.is_empty() && self.group.take().is_some() {
             self.hull = None;
         }
-        self.selection = id;
-        self.view.highlight = id;
+        self.view.highlight.clone_from(&ids);
+        self.selected = ids;
         self.handle_hover = None;
         self.outbox.changes.selection = true;
         self.outbox.changes.cursor = true;
@@ -777,15 +931,34 @@ impl Session {
         }
     }
 
-    /// The gizmo on the selection, sized for the current camera.
+    /// The gizmo on the selection, sized for the current camera. With several elements
+    /// selected it is the move gizmo on the box around them all.
     pub fn gizmo(&self) -> Option<Manipulator> {
-        let pose = self.engine.scene().get(self.selection?)?.pose();
+        let tool = if self.selected.len() > 1 {
+            Tool::Move
+        } else {
+            self.tool
+        };
         Some(Manipulator::new(
-            self.tool,
-            pose,
+            tool,
+            self.selection_pose()?,
             &self.engine.observe(),
             &self.engine.viewport(),
         ))
+    }
+
+    /// The pose the gizmo works on: the one selected element's, or an upright box around all of
+    /// them.
+    fn selection_pose(&self) -> Option<Pose> {
+        if let Some(id) = self.selection() {
+            return Some(self.engine.scene().get(id)?.pose());
+        }
+        let b = self.selected_bounds()?;
+        Some(Pose {
+            origin: b.center(),
+            rotation: glam::DQuat::IDENTITY,
+            size: b.size(),
+        })
     }
 
     /// Route pointer input to the gizmo. `Some` if the event was consumed (so the camera doesn't
@@ -801,6 +974,13 @@ impl Session {
                 ..
             } if self.drag.is_none() => {
                 let handle = gizmo.hit_test(&obs, &vp, x, y)?;
+                self.dragging = self
+                    .selected
+                    .iter()
+                    .filter_map(|id| Some((*id, self.engine.scene().get(*id)?.pose())))
+                    .collect();
+                let ids: Vec<EntityId> = self.dragging.iter().map(|m| m.0).collect();
+                self.drag_snap = Some(snap::SnapIndex::new(self.snap_targets(&ids), &obs, &vp));
                 self.drag = Some(Drag {
                     handle,
                     gizmo,
@@ -815,21 +995,25 @@ impl Session {
             }
             InputEvent::PointerMove { x, y, modifiers } => match self.drag {
                 Some(d) => {
-                    let id = self.selection?;
                     // Snapping is on unless Alt is held: moves click onto other elements' snap
                     // points (else the 0.1 m grid); rotations and sizes round to their steps.
                     let snapping = !modifiers.alt;
+                    if let Some(index) = &mut self.drag_snap
+                        && !index.fits(&obs, &vp)
+                    {
+                        *index = snap::SnapIndex::new(index.targets().to_vec(), &obs, &vp);
+                    }
+                    let none = snap::SnapIndex::new(Vec::new(), &obs, &vp);
+                    let targets = self.drag_snap.as_ref().unwrap_or(&none);
                     let (pose, snap) = match d.gizmo.tool {
                         Tool::Move if snapping && d.gizmo.freedom(d.handle).is_some() => {
                             let raw = d.gizmo.drag(d.handle, &obs, &vp, d.from, (x, y), false);
-                            let targets = self.snap_targets(Some(id));
-                            snap::snap_move(&d.gizmo, d.handle, raw, &targets, &obs, &vp)
+                            snap::snap_move(&d.gizmo, d.handle, raw, targets, &obs, &vp)
                         }
                         // Stretching: the dragged face clicks flush onto other elements.
                         Tool::Scale if snapping => {
                             let raw = d.gizmo.drag(d.handle, &obs, &vp, d.from, (x, y), false);
-                            let targets = self.snap_targets(Some(id));
-                            snap::snap_stretch(&d.gizmo, d.handle, raw, &targets, &obs, &vp)
+                            snap::snap_stretch(&d.gizmo, d.handle, raw, targets, &obs, &vp)
                         }
                         _ => (
                             d.gizmo.drag(d.handle, &obs, &vp, d.from, (x, y), snapping),
@@ -837,7 +1021,7 @@ impl Session {
                         ),
                     };
                     self.set_snap(snap);
-                    Some(self.apply(&Command::SetPose { id, pose }).map(drop))
+                    Some(self.drag_to(pose))
                 }
                 None => {
                     let handle = gizmo.hit_test(&obs, &vp, x, y);
@@ -862,39 +1046,74 @@ impl Session {
         }
     }
 
-    /// End a gizmo drag, recording it for undo if it changed the entity.
+    /// Put the dragged elements where the gizmo now is: the one element at `pose`, or every
+    /// element moved as the box around them moved.
+    fn drag_to(&mut self, pose: Pose) -> Result<(), EngineError> {
+        let Some(d) = self.drag else {
+            return Ok(());
+        };
+        // Every element in one command: one step, one event, one pass over the scene.
+        let poses: Vec<EntityPose> = match self.dragging.as_slice() {
+            [(id, _)] => vec![EntityPose { id: *id, pose }],
+            many => {
+                let delta = pose.origin - d.before.origin;
+                many.iter()
+                    .map(|(id, p)| EntityPose {
+                        id: *id,
+                        pose: Pose {
+                            origin: p.origin + delta,
+                            ..*p
+                        },
+                    })
+                    .collect()
+            }
+        };
+        self.apply(&Command::SetPoses { poses }).map(drop)
+    }
+
+    /// End a gizmo drag, recording it for undo (one step) if it changed anything.
     fn finish_drag(&mut self) {
-        let Some(d) = self.drag.take() else {
+        let Some(_) = self.drag.take() else {
             return;
         };
         self.set_snap(None);
         self.outbox.changes.cursor = true;
         self.engine.request_redraw();
-        let Some(id) = self.selection else {
-            return;
+        self.drag_snap = None;
+        let edits: Vec<Edit> = std::mem::take(&mut self.dragging)
+            .into_iter()
+            .filter_map(|(id, before)| {
+                let after = self.engine.scene().get(id)?.pose();
+                (after != before).then_some(Edit { id, before, after })
+            })
+            .collect();
+        let label = match edits.as_slice() {
+            [] => return,
+            [one] => {
+                let name = self
+                    .engine
+                    .scene()
+                    .get(one.id)
+                    .map_or(String::new(), |e| e.name.clone());
+                format!("{} {name}", self.tool.label())
+            }
+            many => format!("Move {} elements", many.len()),
         };
-        let Some(after) = self.engine.scene().get(id).map(Entity::pose) else {
-            return;
+        let poses = |after: bool| Command::SetPoses {
+            poses: edits
+                .iter()
+                .map(|e| EntityPose {
+                    id: e.id,
+                    pose: if after { e.after } else { e.before },
+                })
+                .collect(),
         };
-        if after == d.before {
-            return;
-        }
-        let edit = Edit {
-            id,
-            before: d.before,
-            after,
-        };
-        let name = self
-            .engine
-            .scene()
-            .get(id)
-            .map_or(String::new(), |e| e.name.clone());
         self.record(Change {
-            label: format!("{} {name}", self.tool.label()),
-            undo: vec![Command::SetPose { id, pose: d.before }],
-            redo: vec![Command::SetPose { id, pose: after }],
+            label,
+            undo: vec![poses(false)],
+            redo: vec![poses(true)],
         });
-        self.outbox.edits.push(edit);
+        self.outbox.edits.extend(edits);
     }
 
     // ------------------------------------------------------------------ editing & history
@@ -1327,14 +1546,19 @@ impl Session {
 
     // ------------------------------------------------------------------ dimensions
 
-    /// The entity whose dimensions are shown: the selection while it is being dragged (so they
-    /// update live), otherwise the hovered entity.
+    /// The element whose dimensions are shown: the one under the pointer while Alt (⌥) is
+    /// held, with no button down; during a gizmo drag with Alt, the element being dragged
+    /// (they follow it live). Selecting alone shows none.
     pub fn dimension_target(&self) -> Option<EntityId> {
-        if self.drag.is_some() {
-            self.selection
-        } else {
-            self.view.hover
+        if !self.pointer.alt || self.placing.is_some() {
+            return None;
         }
+        if self.drag.is_some() {
+            return self.selection();
+        }
+        (self.pointer.buttons == 0)
+            .then_some(self.view.hover)
+            .flatten()
     }
 
     /// Width, depth and height of the [dimension target](Session::dimension_target), placed for
@@ -1359,24 +1583,38 @@ impl Session {
             .collect()
     }
 
-    /// Screen-space box `[min_x, min_y, max_x, max_y]` (viewport px) around the hovered element
-    /// and its dimension strings, so hosts can place a details card beside them, not on top.
-    pub fn hover_extent(&self) -> Option<[f64; 4]> {
-        let e = self.engine.scene().get(self.view.hover?)?;
+    /// Screen-space box `[min_x, min_y, max_x, max_y]` (viewport px) around the selected
+    /// element, any dimension strings and its gizmo, so hosts can pin its details card beside
+    /// them, not on top. `None` unless one element is selected and some of it is in front.
+    pub fn details_extent(&self) -> Option<[f64; 4]> {
+        let e = self.engine.scene().get(self.selection()?)?;
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let mut points: Vec<(f64, f64)> = e
             .world_corners()
             .iter()
             .filter_map(|c| obs.project_to_screen(*c, &vp))
             .collect();
-        for d in self.dimensions() {
+        // The gizmo's arms or rings reach out from the middle.
+        if self.placing.is_none()
+            && let Some(g) = self.gizmo()
+        {
+            for a in basil_core::manipulator::Axis::ALL {
+                for sign in [1.0, -1.0] {
+                    let tip = g.pose.origin + g.axis_dir(a) * (g.length * sign);
+                    points.extend(obs.project_to_screen(tip, &vp));
+                }
+            }
+        }
+        // Its dimension strings, when they are shown (⌥ held over it).
+        let measured = self.dimension_target() == Some(e.id);
+        for d in self.dimensions().iter().filter(|_| measured) {
             for stroke in d.strokes() {
                 points.extend(obs.project_to_screen(stroke.a, &vp));
                 points.extend(obs.project_to_screen(stroke.b, &vp));
             }
         }
         // Label text extends around its anchor.
-        for l in self.dimension_labels() {
+        for l in self.dimension_labels().iter().filter(|_| measured) {
             let half = 4.0 * l.text.chars().count() as f64 + 6.0;
             points.extend([(l.x - half, l.y - half), (l.x + half, l.y + half)]);
         }
@@ -1413,10 +1651,12 @@ impl Session {
             Action::SetColoring { coloring } => self.set_coloring(*coloring),
             Action::ToggleGrid => self.set_show_grid(!self.view.show_grid),
             Action::NextTool => {
-                if self.selection.is_some() {
+                // Rotating and scaling are for one element at a time.
+                if self.selection().is_some() {
                     self.set_tool(self.tool.next());
                 }
             }
+            Action::Select { ids, mode } => self.select_many(ids, *mode),
             Action::SetTool { tool } => self.set_tool(*tool),
             Action::ClearSelection => {
                 if self.placing.is_some() {
@@ -1446,22 +1686,45 @@ impl Session {
             Action::Undo => drop(self.undo()?),
             Action::Redo => drop(self.redo()?),
             Action::FrameAll => drop(self.dispatch(&Command::FrameAll)?),
-            Action::HideSelection => match (self.selection, self.group) {
-                (Some(id), _) => self.set_hidden(&[id], true)?,
-                (None, Some(g)) => self.set_group_hidden(g, true)?,
-                (None, None) => {}
+            Action::HideSelection => match self.group {
+                _ if !self.selected.is_empty() => {
+                    let ids = self.selected.clone();
+                    self.set_hidden(&ids, true)?;
+                }
+                Some(g) => self.set_group_hidden(g, true)?,
+                None => {}
             },
             Action::ShowAll => self.show_all()?,
-            Action::FrameSelection => {
-                let bounds = match (self.selection, self.group) {
-                    (Some(id), _) => self.engine.scene().get(id).map(Entity::world_bounds),
-                    (None, Some(g)) => self.group_bounds(g),
-                    (None, None) => None,
+            Action::ToggleAxonometric => {
+                let parallel = !self.engine.observe().is_parallel();
+                self.dispatch(&Command::Camera {
+                    command: CameraCommand::SetProjection { parallel },
+                })?;
+            }
+            Action::Axonometric { preset } => {
+                self.dispatch(&Command::Camera {
+                    command: CameraCommand::SetProjection { parallel: true },
+                })?;
+                // Turned about the pivot, which stays put.
+                let o = self.engine.observe();
+                let (heading, pitch) = preset.view(o.yaw());
+                let wrap = |a: f64| {
+                    (a + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+                        - std::f64::consts::PI
                 };
+                self.dispatch(&Command::Camera {
+                    command: CameraCommand::Orbit {
+                        yaw: wrap(heading - o.yaw()),
+                        pitch: pitch - o.pitch(),
+                    },
+                })?;
+            }
+            Action::FrameSelection => {
+                let bounds = self
+                    .selected_bounds()
+                    .or_else(|| self.group.and_then(|g| self.group_bounds(g)));
                 if let Some(bounds) = bounds {
-                    self.dispatch(&Command::Camera {
-                        command: CameraCommand::Frame { bounds },
-                    })?;
+                    self.dispatch(&Command::FrameBounds { bounds })?;
                 }
             }
         }
@@ -1553,12 +1816,12 @@ impl Session {
     // ------------------------------------------------------------------ snapping
 
     /// Snap points of every element that exists now and is shown, except `exclude`.
-    fn snap_targets(&self, exclude: Option<EntityId>) -> Vec<(EntityId, SnapPoint)> {
+    fn snap_targets(&self, exclude: &[EntityId]) -> Vec<(EntityId, SnapPoint)> {
         let t = self.engine.time();
         self.engine
             .scene()
             .visible_at(t)
-            .filter(|e| Some(e.id) != exclude && !self.engine.is_hidden(e.id))
+            .filter(|e| !exclude.contains(&e.id) && !self.engine.is_hidden(e.id))
             .flat_map(|e| {
                 snap::snap_points(&e.pose())
                     .into_iter()
@@ -1580,7 +1843,7 @@ impl Session {
     /// ring, "W +450 mm" for a stretched face (W, D, H: the element's own X, Y, Z sizes).
     pub fn gizmo_readout(&self) -> Option<GizmoReadout> {
         let d = self.drag?;
-        let now = self.engine.scene().get(self.selection?)?.pose();
+        let now = self.selection_pose()?;
         let (x, y) = self.pointer.at?;
         let start = d.gizmo.pose;
         let moved = now.origin - start.origin;
@@ -1647,32 +1910,59 @@ impl Session {
     /// Move the selection one step with the keyboard: left/right and away/toward along the
     /// horizontal world axes closest to the view's, up/down along Z. Held keys make one undo step.
     pub fn nudge(&mut self, direction: NudgeDirection, large: bool) -> Result<(), EngineError> {
-        let Some(id) = self.selection else {
-            return Ok(());
+        let before: Vec<(EntityId, Pose)> = self
+            .selected
+            .iter()
+            .filter_map(|id| Some((*id, self.engine.scene().get(*id)?.pose())))
+            .collect();
+        let label = match before.as_slice() {
+            [] => return Ok(()),
+            [(id, _)] => format!(
+                "Move {}",
+                self.engine
+                    .scene()
+                    .get(*id)
+                    .map_or(String::new(), |e| e.name.clone())
+            ),
+            many => format!("Move {} elements", many.len()),
         };
-        let Some(e) = self.engine.scene().get(id) else {
-            return Ok(());
-        };
-        let (before, label) = (e.pose(), format!("Move {}", e.name));
-        let step = if large { NUDGE_LARGE } else { NUDGE_STEP };
-        let after = Pose {
-            origin: before.origin + self.nudge_direction(direction) * step,
-            ..before
-        };
+        let step = self.nudge_direction(direction) * if large { NUDGE_LARGE } else { NUDGE_STEP };
+        let after = vec![Command::SetPoses {
+            poses: before
+                .iter()
+                .map(|(id, p)| EntityPose {
+                    id: *id,
+                    pose: Pose {
+                        origin: p.origin + step,
+                        ..*p
+                    },
+                })
+                .collect(),
+        }];
         self.finish_drag();
-        let continuing =
-            self.nudging == Some(id) && self.history.undo.last().is_some_and(|c| c.label == label);
-        self.apply(&Command::SetPose { id, pose: after })?;
-        let redo = vec![Command::SetPose { id, pose: after }];
+        let ids: Vec<EntityId> = before.iter().map(|(id, _)| *id).collect();
+        let continuing = self.nudging.as_ref() == Some(&ids)
+            && self.history.undo.last().is_some_and(|c| c.label == label);
+        for c in &after {
+            self.apply(c)?;
+        }
         match self.history.undo.last_mut() {
-            Some(step) if continuing => step.redo = redo,
+            Some(step) if continuing => step.redo = after,
             _ => self.record(Change {
                 label,
-                undo: vec![Command::SetPose { id, pose: before }],
-                redo,
+                undo: vec![Command::SetPoses {
+                    poses: before
+                        .iter()
+                        .map(|(id, pose)| EntityPose {
+                            id: *id,
+                            pose: *pose,
+                        })
+                        .collect(),
+                }],
+                redo: after,
             }),
         }
-        self.nudging = Some(id);
+        self.nudging = Some(ids);
         Ok(())
     }
 
@@ -1777,8 +2067,10 @@ impl Session {
     }
 
     /// Where a new `asset` goes for the pointer at (`x`, `y`): resting on the shown element
-    /// under it (on whichever face), or on the ground. With `snapping`, it slides within that
-    /// surface onto a nearby snap point, else onto the 0.1 m grid.
+    /// under it (on whichever face), or on the ground: upright on the terrain, its base at the
+    /// highest ground under its footprint (so it never sinks into a slope), else on the plane
+    /// z = 0. With `snapping`, it slides within that surface onto a nearby snap point, else onto
+    /// the 0.1 m grid.
     fn placement_at(
         &self,
         x: f64,
@@ -1796,12 +2088,33 @@ impl Session {
                 !self.engine.is_hidden(e.id) && e.lifespan.contains(t)
             })
             .and_then(|(id, d)| Some((scene.get(id)?, d)));
-        let (point, normal, host) = match hit {
-            Some((e, d)) => {
+        let terrain = scene
+            .terrain()
+            .and_then(|g| g.raycast(&ray).map(|d| (g, d)));
+        // On the terrain, the highest ground under the element's footprint (for `contact`).
+        let on_terrain = terrain.filter(|(_, d)| hit.is_none_or(|(_, e)| *d < e));
+        let ground_under = |contact: Vec3| -> f64 {
+            let Some((g, _)) = on_terrain else {
+                return contact.z;
+            };
+            let corners = (0..8).map(|i| {
+                let s = |bit: usize| if i & bit != 0 { 0.5 } else { -0.5 };
+                rotation * (size * Vec3::new(s(1), s(2), s(4)))
+            });
+            // Off the edge of the grid, the point hit.
+            corners
+                .filter_map(|c| g.height_at(contact.x + c.x, contact.y + c.y))
+                .chain(g.height_at(contact.x, contact.y))
+                .reduce(f64::max)
+                .unwrap_or(contact.z)
+        };
+        let (point, normal, host) = match (hit, on_terrain) {
+            (_, Some((_, d))) => (ray.at(d), Vec3::Z, None),
+            (Some((e, d)), None) => {
                 let p = ray.at(d);
                 (p, face_normal(&e.pose(), p), Some(e.id))
             }
-            None => {
+            (None, None) => {
                 // The ground plane, z = 0.
                 if ray.dir.z.abs() < 1e-9 {
                     return None;
@@ -1817,16 +2130,19 @@ impl Session {
         let reach = (0..3)
             .map(|i| normal.dot(rotation * Vec3::AXES[i]).abs() * size[i] * 0.5)
             .sum::<f64>();
-        let rest = |contact: Vec3| Pose {
-            origin: contact + normal * reach,
-            rotation,
-            size,
+        let rest = |contact: Vec3| {
+            let contact = Vec3::new(contact.x, contact.y, ground_under(contact));
+            Pose {
+                origin: contact + normal * reach,
+                rotation,
+                size,
+            }
         };
         let pose = rest(point);
         if !snapping {
             return Some((pose, host, None));
         }
-        let targets = self.snap_targets(None);
+        let targets = self.snap_targets(&[]);
         let sources = snap::snap_points(&pose);
         if let Some(s) = snap::find(&sources, &targets, Freedom::Plane(normal), &obs, &vp) {
             let snapped = Pose {
@@ -1996,7 +2312,7 @@ impl Session {
     /// Copies are numbered ("Doorway 2"). Returns the copy's id.
     pub fn duplicate_selection(&mut self) -> Result<Option<EntityId>, EngineError> {
         let Some(source) = self
-            .selection
+            .selection()
             .and_then(|id| self.engine.scene().get(id))
             .cloned()
         else {
@@ -2045,11 +2361,24 @@ impl Session {
 
     /// Delete the selected element (undoable).
     pub fn delete_selection(&mut self) -> Result<(), EngineError> {
-        let Some(e) = self.selection.and_then(|id| self.engine.scene().get(id)) else {
-            return Ok(());
+        let ids: Vec<EntityId> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| self.engine.scene().get(*id).is_some())
+            .collect();
+        let label = match ids.as_slice() {
+            [] => return Ok(()),
+            [id] => format!(
+                "Delete {}",
+                self.engine
+                    .scene()
+                    .get(*id)
+                    .map_or(String::new(), |e| e.name.clone())
+            ),
+            many => format!("Delete {} elements", many.len()),
         };
-        let (id, label) = (e.id, format!("Delete {}", e.name));
-        self.edit(&label, &[Command::RemoveEntities { ids: vec![id] }])
+        self.edit(&label, &[Command::RemoveEntities { ids }])
     }
 
     /// Resize an element, keeping its lowest point where it is (it stays resting on whatever

@@ -11,6 +11,7 @@ use crate::coords::Vec3;
 use crate::manipulator::{Axis, Handle, MIN_SIZE, MOVE_SNAP, Manipulator, SIZE_SNAP, stretch};
 use crate::scene::{EntityId, Pose};
 use glam::DVec2;
+use std::collections::HashMap;
 
 /// Screen distance (logical px) within which two snap points attract.
 pub const SNAP_PX: f64 = 10.0;
@@ -181,6 +182,178 @@ pub fn find(
     best.map(|(_, s)| s)
 }
 
+/// Where a snap search looks: a list of targets, searched whole ([`find`]), or a [`SnapIndex`]
+/// built from one. Both give the same answer.
+pub trait SnapTargets {
+    fn find(
+        &self,
+        sources: &[SnapPoint],
+        freedom: Freedom,
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Option<Snap>;
+}
+
+impl SnapTargets for [(EntityId, SnapPoint)] {
+    fn find(
+        &self,
+        sources: &[SnapPoint],
+        freedom: Freedom,
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Option<Snap> {
+        find(sources, self, freedom, obs, vp)
+    }
+}
+
+impl<const N: usize> SnapTargets for [(EntityId, SnapPoint); N] {
+    fn find(
+        &self,
+        sources: &[SnapPoint],
+        freedom: Freedom,
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Option<Snap> {
+        find(sources, self, freedom, obs, vp)
+    }
+}
+
+impl SnapTargets for Vec<(EntityId, SnapPoint)> {
+    fn find(
+        &self,
+        sources: &[SnapPoint],
+        freedom: Freedom,
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Option<Snap> {
+        find(sources, self, freedom, obs, vp)
+    }
+}
+
+/// Snap targets projected to the screen once and bucketed into a grid of [`SNAP_PX`] cells.
+/// While the camera holds still (as through a drag), a search then looks only at the targets in
+/// the cells around each of its sources, instead of projecting and measuring every target: a
+/// pointer move costs its own few points, not the model's thousands. Same answer as [`find`],
+/// ties included.
+#[derive(Clone, Debug)]
+pub struct SnapIndex {
+    targets: Vec<(EntityId, SnapPoint)>,
+    /// Each target's screen point (`None` behind the camera).
+    screen: Vec<Option<DVec2>>,
+    /// Target indices by grid cell, ascending.
+    cells: HashMap<(i64, i64), Vec<usize>>,
+    /// The camera and viewport it was projected for.
+    obs: CameraObservation,
+    vp: Viewport,
+}
+
+fn cell(p: DVec2) -> (i64, i64) {
+    (
+        (p.x / SNAP_PX).floor() as i64,
+        (p.y / SNAP_PX).floor() as i64,
+    )
+}
+
+impl SnapIndex {
+    pub fn new(
+        targets: Vec<(EntityId, SnapPoint)>,
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Self {
+        let screen: Vec<Option<DVec2>> = targets
+            .iter()
+            .map(|(_, t)| {
+                obs.project_to_screen(t.point, vp)
+                    .map(|(x, y)| DVec2::new(x, y))
+            })
+            .collect();
+        let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (i, p) in screen.iter().enumerate() {
+            if let Some(p) = p {
+                cells.entry(cell(*p)).or_default().push(i);
+            }
+        }
+        SnapIndex {
+            targets,
+            screen,
+            cells,
+            obs: *obs,
+            vp: *vp,
+        }
+    }
+
+    /// Whether it was projected for this camera and viewport (if not, build it again).
+    pub fn fits(&self, obs: &CameraObservation, vp: &Viewport) -> bool {
+        self.obs == *obs && self.vp == *vp
+    }
+
+    pub fn targets(&self) -> &[(EntityId, SnapPoint)] {
+        &self.targets
+    }
+}
+
+impl SnapTargets for SnapIndex {
+    fn find(
+        &self,
+        sources: &[SnapPoint],
+        freedom: Freedom,
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Option<Snap> {
+        if !self.fits(obs, vp) {
+            return find(sources, &self.targets, freedom, obs, vp);
+        }
+        let screen = |p: Vec3| obs.project_to_screen(p, vp).map(|(x, y)| DVec2::new(x, y));
+        // [`find`] keeps the first of equally good pairs, scanning targets then sources: the
+        // smallest (key, target, source). The same order here.
+        type Key = ((f64, SnapKind, SnapKind, EntityId), usize, usize);
+        let mut best: Option<(Key, Snap)> = None;
+        for (si, s) in sources.iter().enumerate() {
+            let Some(ss) = screen(s.point) else { continue };
+            let (cx, cy) = cell(ss);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let Some(near) = self.cells.get(&(cx + dx, cy + dy)) else {
+                        continue;
+                    };
+                    for &ti in near {
+                        let (entity, t) = self.targets[ti];
+                        let Some(ts) = self.screen[ti] else { continue };
+                        let d = (ts - ss).length();
+                        if d > SNAP_PX {
+                            continue;
+                        }
+                        let key = (((d * 64.0).round() / 64.0, t.kind, s.kind, entity), ti, si);
+                        if best
+                            .as_ref()
+                            .is_some_and(|(k, _)| k.partial_cmp(&key).is_some_and(|o| o.is_le()))
+                        {
+                            continue;
+                        }
+                        let offset = freedom.constrain(t.point - s.point);
+                        let Some(moved) = screen(s.point + offset) else {
+                            continue;
+                        };
+                        if (moved - ss).length() > MAX_JUMP_PX {
+                            continue;
+                        }
+                        best = Some((
+                            key,
+                            Snap {
+                                offset,
+                                target: t,
+                                entity,
+                                source: *s,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        best.map(|(_, s)| s)
+    }
+}
+
 /// A scale (stretch) drag with snapping. `raw` is the unsnapped drag result. The dragged face's
 /// snap points click onto a target in reach, flush along the face's axis; otherwise the
 /// dimension rounds to the [`SIZE_SNAP`] grid. The opposite face never moves.
@@ -188,7 +361,7 @@ pub fn snap_stretch(
     gizmo: &Manipulator,
     handle: Handle,
     raw: Pose,
-    targets: &[(EntityId, SnapPoint)],
+    targets: &(impl SnapTargets + ?Sized),
     obs: &CameraObservation,
     vp: &Viewport,
 ) -> (Pose, Option<Snap>) {
@@ -200,7 +373,7 @@ pub fn snap_stretch(
     let start = gizmo.pose;
     let (u, i) = (gizmo.face_dir(axis, positive), axis.index());
     let sources = face_points(&raw, axis, positive);
-    if let Some(snap) = find(&sources, targets, Freedom::Line(u), obs, vp) {
+    if let Some(snap) = targets.find(&sources, Freedom::Line(u), obs, vp) {
         let size = raw.size[i] + u.dot(snap.offset);
         if size >= MIN_SIZE {
             return (stretch(start, axis, positive, size), Some(snap));
@@ -217,14 +390,14 @@ pub fn snap_move(
     gizmo: &Manipulator,
     handle: Handle,
     raw: Pose,
-    targets: &[(EntityId, SnapPoint)],
+    targets: &(impl SnapTargets + ?Sized),
     obs: &CameraObservation,
     vp: &Viewport,
 ) -> (Pose, Option<Snap>) {
     let Some(freedom) = gizmo.freedom(handle) else {
         return (raw, None);
     };
-    if let Some(snap) = find(&snap_points(&raw), targets, freedom, obs, vp) {
+    if let Some(snap) = targets.find(&snap_points(&raw), freedom, obs, vp) {
         let pose = Pose {
             origin: raw.origin + snap.offset,
             ..raw
@@ -277,6 +450,67 @@ mod tests {
             .into_iter()
             .map(|s| (EntityId(9), s))
             .collect()
+    }
+
+    #[test]
+    fn the_index_finds_what_the_full_search_finds() {
+        // Many random scenes, cameras and moving boxes (a fixed-seed generator: the same cases
+        // every run), packed close so near-ties and exact ties are common.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let m = TurntableCamera::default();
+        let vp = Viewport::new(1200.0, 800.0);
+        let mut found = 0;
+        for case in 0..400 {
+            let eye = Vec3::new(
+                rand() * 30.0 - 15.0,
+                rand() * 30.0 - 15.0,
+                rand() * 12.0 + 1.0,
+            );
+            let s = m
+                .apply(
+                    &m.initial(),
+                    &CameraCommand::LookAt {
+                        eye,
+                        target: Vec3::new(0.0, 0.0, 1.0),
+                    },
+                    &vp,
+                )
+                .unwrap();
+            let obs = m.observe(&s, &vp);
+            let mut targets = Vec::new();
+            for id in 0..20u32 {
+                let pose = Pose {
+                    origin: Vec3::new(
+                        (rand() * 8.0).round() / 2.0 - 2.0,
+                        (rand() * 8.0).round() / 2.0 - 2.0,
+                        (rand() * 4.0).round() / 2.0,
+                    ),
+                    rotation: DQuat::from_rotation_z((rand() * 4.0).round() * 0.4),
+                    size: Vec3::splat(0.5 + (rand() * 3.0).round() / 2.0),
+                };
+                targets.extend(snap_points(&pose).into_iter().map(|p| (EntityId(id), p)));
+            }
+            let index = SnapIndex::new(targets.clone(), &obs, &vp);
+            let moving = cube(rand() * 4.0 - 2.0);
+            let sources = snap_points(&moving);
+            for freedom in [
+                Freedom::Free,
+                Freedom::Line(Vec3::X),
+                Freedom::Plane(Vec3::Z),
+            ] {
+                let full = find(&sources, &targets, freedom, &obs, &vp);
+                let fast = index.find(&sources, freedom, &obs, &vp);
+                assert_eq!(fast, full, "case {case}, {freedom:?}");
+                found += usize::from(full.is_some());
+            }
+        }
+        assert!(found > 200, "only {found} searches found a snap");
     }
 
     #[test]

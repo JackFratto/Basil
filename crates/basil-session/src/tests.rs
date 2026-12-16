@@ -121,7 +121,7 @@ fn click_selects_highlights_and_pivots() {
     let at = screen(&s, center(&s, 1));
     click(&mut s, at);
     assert_eq!(s.selection(), Some(EntityId(1)));
-    assert_eq!(s.view().highlight, Some(EntityId(1)));
+    assert_eq!(s.view().highlight, vec![EntityId(1)]);
     assert!((s.engine().observe().pivot - center(&s, 1)).length() < 1e-9);
     let out = s.take_outbox();
     assert!(out.changes.selection);
@@ -142,19 +142,89 @@ fn clicking_empty_space_clears_the_selection() {
 }
 
 #[test]
-fn drags_and_shift_clicks_do_not_select() {
+fn alt_drags_orbit_and_select_nothing() {
     let mut s = session();
     let at = screen(&s, center(&s, 1));
-    mv(&mut s, at, none());
-    down(&mut s, at, none());
-    mv(&mut s, (at.0 + 30.0, at.1), none());
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    mv(&mut s, at, alt);
+    down(&mut s, at, alt);
+    mv(&mut s, (at.0 + 30.0, at.1), alt);
+    assert!(s.marquee().is_none(), "Alt + drag orbits: no box");
     up(&mut s);
     assert_eq!(s.selection(), None, "an orbit drag is not a click");
+}
 
-    mv(&mut s, at, none());
-    down(&mut s, at, shift());
+#[test]
+fn shift_clicks_toggle_elements_in_and_out() {
+    let mut s = session();
+    // Inspect mode (the default) reaches B, a ghost at t = 0.
+    let (a, b) = (screen(&s, center(&s, 1)), screen(&s, center(&s, 2)));
+    let shift_click = |s: &mut Session, at| {
+        mv(s, at, shift());
+        down(s, at, shift());
+        up(s);
+    };
+    click(&mut s, a);
+    shift_click(&mut s, b);
+    assert_eq!(s.selected(), [EntityId(1), EntityId(2)]);
+    assert_eq!(s.selection(), None, "several selected: no one element");
+    assert_eq!(s.view().highlight, [EntityId(1), EntityId(2)]);
+    shift_click(&mut s, a);
+    assert_eq!(s.selected(), [EntityId(2)]);
+    shift_click(&mut s, (4.0, 4.0));
+    assert_eq!(
+        s.selected(),
+        [EntityId(2)],
+        "Shift + a click on nothing keeps it"
+    );
+    click(&mut s, a);
+    assert_eq!(s.selected(), [EntityId(1)], "a plain click replaces");
+}
+
+#[test]
+fn a_dragged_box_selects_what_it_catches() {
+    let mut s = session();
+    let (obs, vp) = (s.engine().observe(), s.engine().viewport());
+    let hull = crate::select::screen_hull(s.engine().scene().get(EntityId(1)).unwrap(), &obs, &vp);
+    let (x0, y0, x1, y1) = hull.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)),
+    );
+    // Left to right around A: a window, shown while dragged.
+    mv(&mut s, (x0 - 2.0, y0 - 2.0), none());
+    down(&mut s, (x0 - 2.0, y0 - 2.0), none());
+    mv(&mut s, (x1 + 2.0, y1 + 2.0), none());
+    let m = s.marquee().expect("a box is being dragged out");
+    assert!(!m.crossing());
     up(&mut s);
-    assert_eq!(s.selection(), None, "shift+drag pans");
+    assert!(s.marquee().is_none());
+    assert!(s.selected().contains(&EntityId(1)), "A is inside the box");
+    for id in s.selected() {
+        let e = s.engine().scene().get(*id).unwrap();
+        assert!(crate::select::inside(
+            e,
+            &obs,
+            &vp,
+            [x0 - 2.0, y0 - 2.0, x1 + 2.0, y1 + 2.0]
+        ));
+    }
+    // A small box in A's middle (with nothing selected, so no gizmo is there to grab): a window
+    // catches nothing; a crossing (right to left) catches A.
+    s.select(None);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let drag = |s: &mut Session, from: (f64, f64), to: (f64, f64)| {
+        mv(s, from, none());
+        down(s, from, none());
+        mv(s, to, none());
+        up(s);
+    };
+    drag(&mut s, (cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0));
+    assert!(s.selected().is_empty());
+    drag(&mut s, (cx + 5.0, cy + 5.0), (cx - 5.0, cy - 5.0));
+    assert_eq!(s.selected(), [EntityId(1)]);
 }
 
 #[test]
@@ -178,7 +248,7 @@ fn unknown_and_removed_entities_are_not_selected() {
     s.select(Some(EntityId(1)));
     s.dispatch(&Command::ClearScene).unwrap();
     assert_eq!(s.selection(), None);
-    assert_eq!(s.view().highlight, None);
+    assert!(s.view().highlight.is_empty());
 }
 
 // ------------------------------------------------------------------ gizmo & history
@@ -880,8 +950,9 @@ fn actions() {
     assert!(s.color_by().is_none());
     assert_eq!(s.coloring(), Some(Coloring::Element));
 
+    assert!(!s.show_grid(), "no drafting grid by default");
     s.perform(&Action::ToggleGrid).unwrap();
-    assert!(!s.show_grid());
+    assert!(s.show_grid());
 
     s.perform(&Action::SetViewMode {
         mode: ViewMode::Render,
@@ -917,7 +988,7 @@ fn changes_that_change_nothing_are_not_reported() {
     s.set_view_mode(ViewMode::Inspect);
     s.set_tool(Tool::Move);
     s.select(None);
-    s.set_show_grid(true);
+    s.set_show_grid(false);
     s.set_playing(false).unwrap();
     assert!(s.take_outbox().is_empty());
     assert!(!s.needs_redraw() || s.engine().needs_redraw());
@@ -1024,6 +1095,113 @@ fn close_up(s: &mut Session) {
         },
     })
     .unwrap();
+}
+
+#[test]
+fn axonometric_views_switch_and_snap_to_their_presets() {
+    use crate::AxonometricPreset;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6};
+    let mut s = session();
+    let vp = s.engine().viewport();
+    let pivot_on_screen = |s: &Session| {
+        let o = s.engine().observe();
+        o.project_to_screen(o.pivot, &vp).unwrap()
+    };
+    let start = pivot_on_screen(&s);
+    assert_eq!(
+        s.key_action("KeyO", none(), false),
+        Some(Action::ToggleAxonometric)
+    );
+    s.perform(&Action::ToggleAxonometric).unwrap();
+    assert!(s.engine().observe().is_parallel());
+    let at = pivot_on_screen(&s);
+    assert!((at.0 - start.0).abs() < 1e-6 && (at.1 - start.1).abs() < 1e-6);
+    for preset in AxonometricPreset::ALL {
+        s.perform(&Action::Axonometric { preset }).unwrap();
+        let o = s.engine().observe();
+        assert!(o.is_parallel());
+        let (heading, down) = match preset {
+            AxonometricPreset::Isometric => ([FRAC_PI_4].as_slice(), (0.5f64).sqrt().atan()),
+            AxonometricPreset::ThirtySixty => {
+                ([FRAC_PI_6, FRAC_PI_2 - FRAC_PI_6].as_slice(), FRAC_PI_6)
+            }
+            AxonometricPreset::FortyFive => ([FRAC_PI_4].as_slice(), FRAC_PI_4),
+        };
+        // On one of the preset's headings (in any quadrant), looking down at its angle.
+        let quadrant = o.yaw().rem_euclid(FRAC_PI_2);
+        assert!(
+            heading.iter().any(|h| (quadrant - h).abs() < 1e-9),
+            "{preset:?}: heading {}",
+            o.yaw().to_degrees()
+        );
+        assert!(
+            (o.pitch() + down).abs() < 1e-9,
+            "{preset:?}: pitch {}",
+            o.pitch().to_degrees()
+        );
+        let at = pivot_on_screen(&s);
+        assert!(
+            (at.0 - start.0).abs() < 1e-6 && (at.1 - start.1).abs() < 1e-6,
+            "{preset:?}: turned about the pivot"
+        );
+    }
+    s.perform(&Action::ToggleAxonometric).unwrap();
+    assert!(!s.engine().observe().is_parallel());
+}
+
+#[test]
+fn the_terrain_is_picked_and_built_on() {
+    let mut s = session();
+    // A slope rising 1 m in 4 to the east, under and around A.
+    let slope = basil_core::Terrain::from_fn([-20.0, -20.0], 1.0, 41, 41, |x, _| 0.25 * x);
+    s.dispatch(&Command::SetTerrain {
+        terrain: Some(slope.clone()),
+    })
+    .unwrap();
+    assert!(
+        s.take_outbox()
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::TerrainChanged { present: true }))
+    );
+    // A double-click on the slope pivots on its surface, not on the plane z = 0 under it.
+    let spot = DVec3::new(6.0, 8.0, 0.25 * 6.0);
+    let at = screen(&s, spot);
+    s.input(&InputEvent::DoubleClick { x: at.0, y: at.1 })
+        .unwrap();
+    let pivot = s.engine().observe().pivot;
+    assert!((pivot - spot).length() < 1e-6, "pivot {pivot:?}");
+    // An element inserted on the slope stands upright with its base at the highest ground
+    // under it: nothing sinks into the slope.
+    s.perform(&Action::InsertAsset {
+        asset: "hoarding".into(),
+    })
+    .unwrap();
+    click(&mut s, at);
+    let hoarding = s
+        .engine()
+        .scene()
+        .entities()
+        .iter()
+        .find(|e| e.name.starts_with("Site hoarding"))
+        .expect("placed")
+        .clone();
+    let b = hoarding.world_bounds();
+    let ground: Vec<f64> = hoarding
+        .world_corners()
+        .iter()
+        .filter_map(|c| slope.height_at(c.x, c.y))
+        .collect();
+    let highest = ground.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (b.min.z - highest).abs() < 1e-9,
+        "base {} on {highest}",
+        b.min.z
+    );
+    for c in hoarding.world_corners() {
+        let g = slope.height_at(c.x, c.y).unwrap();
+        assert!(c.z >= g - 1e-9, "corner {c:?} below ground {g}");
+    }
 }
 
 #[test]

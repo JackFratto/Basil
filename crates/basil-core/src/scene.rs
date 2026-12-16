@@ -531,6 +531,9 @@ pub struct Scene {
     groups: Vec<Group>,
     #[serde(default = "System::conventional")]
     systems: Vec<System>,
+    /// The site's ground, if it has one (see [`crate::terrain`]).
+    #[serde(default)]
+    terrain: Option<crate::terrain::Terrain>,
 }
 
 impl Default for Scene {
@@ -539,6 +542,7 @@ impl Default for Scene {
             entities: Vec::new(),
             groups: Vec::new(),
             systems: System::conventional(),
+            terrain: None,
         }
     }
 }
@@ -589,6 +593,11 @@ impl Scene {
         self.entities.iter().find(|e| e.id == id)
     }
 
+    /// Every entity, to edit in one pass (ids must not change).
+    pub(crate) fn entities_mut(&mut self) -> &mut [Entity] {
+        &mut self.entities
+    }
+
     pub fn get_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
         self.entities.iter_mut().find(|e| e.id == id)
     }
@@ -606,9 +615,11 @@ impl Scene {
         self.entities = entities;
     }
 
+    /// Remove every entity and group, and the terrain.
     pub fn clear(&mut self) {
         self.entities.clear();
         self.groups.clear();
+        self.terrain = None;
     }
 
     // ------------------------------------------------------------------ systems
@@ -736,6 +747,17 @@ impl Scene {
     }
 
     /// Nearest entity hit by `ray` among those `pick` accepts.
+    /// The site's ground, if it has one.
+    pub fn terrain(&self) -> Option<&crate::terrain::Terrain> {
+        self.terrain.as_ref()
+    }
+
+    /// Set or clear the site's ground (the engine checks [`crate::terrain::Terrain::is_valid`]
+    /// first).
+    pub fn set_terrain(&mut self, terrain: Option<crate::terrain::Terrain>) {
+        self.terrain = terrain;
+    }
+
     pub fn raycast_where(
         &self,
         ray: &Ray,

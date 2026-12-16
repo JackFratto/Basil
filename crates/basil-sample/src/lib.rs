@@ -1,15 +1,15 @@
 //! A small 4D demo project: a three-storey frame with services and finishes, organized in
 //! nested groups (levels, then structure / services / finishes), with install logic (what
 //! installs after what), a construction schedule that satisfies it, quantities and costs,
-//! building systems, and render materials.
+//! building systems, and render materials, on a gently rolling site (its terrain).
 
 use basil_core::props::systems::{
     ARCHITECTURAL, COLD_WATER, ELECTRICAL, HOT_WATER, HVAC, STRUCTURAL, TEMPORARY, WASTE,
 };
 use basil_core::props::types;
 use basil_core::{
-    Appearance, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue, Timestamp,
-    props,
+    Appearance, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue, Terrain,
+    Timestamp, props,
 };
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -113,10 +113,11 @@ impl Spec {
     }
 }
 
-/// The sample project: groups, then entities that reference them.
+/// The sample project: groups, then entities that reference them, and the site they stand on.
 pub struct Project {
     pub groups: Vec<Group>,
     pub entities: Vec<Entity>,
+    pub terrain: Terrain,
 }
 
 /// Default lag between a task and what follows it: the next day.
@@ -623,10 +624,47 @@ pub fn reference_project(offset: DVec3) -> Project {
     let first_office_partition =
         first_office_partition.expect("every office floor adds partitions");
     b.after(lobby, &[first_office_partition]);
+    let terrain = site_around(&b.out).translated(offset);
     Project {
         groups: b.groups,
         entities: b.out,
+        terrain,
     }
+}
+
+/// The site around the reference project, shifted by `offset` (see [`site_around`]).
+pub fn reference_terrain(offset: DVec3) -> Terrain {
+    reference_project(offset).terrain
+}
+
+/// A neutral, gently rolling site for `entities` (given at the origin): 240 m square at 2 m
+/// cells, rising a few meters toward the north-east with a low roll and a soft swale to the
+/// south, never steeper than 1:8, with a flat pad at z = 0 under every element (plus 6 m) that
+/// eases into the slope over 30 m. Context, not design: nothing about it draws the eye.
+fn site_around(entities: &[Entity]) -> Terrain {
+    let (mut x0, mut y0, mut x1, mut y1) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for e in entities {
+        let b = e.world_bounds();
+        (x0, y0) = (x0.min(b.min.x), y0.min(b.min.y));
+        (x1, y1) = (x1.max(b.max.x), y1.max(b.max.y));
+    }
+    let margin = 6.0;
+    let pad = [x0 - margin, y0 - margin, x1 + margin, y1 + margin];
+    let blend = 30.0;
+    let natural = |x: f64, y: f64| {
+        let rise = 0.022 * (0.6 * x + 0.8 * y);
+        let roll = 0.9 * (x / 41.0).sin() * (y / 53.0).cos();
+        let swale = -1.4 * (-((y + 72.0) / 22.0).powi(2)).exp() * (1.0 + 0.3 * (x / 30.0).sin());
+        rise + roll + swale
+    };
+    let height = |x: f64, y: f64| {
+        let dx = (pad[0] - x).max(x - pad[2]).max(0.0);
+        let dy = (pad[1] - y).max(y - pad[3]).max(0.0);
+        let t = (dx.hypot(dy) / blend).clamp(0.0, 1.0);
+        let ease = t * t * (3.0 - 2.0 * t);
+        ease * natural(x, y)
+    };
+    Terrain::from_fn([-120.0, -120.0], 2.0, 121, 121, height)
 }
 
 #[cfg(test)]
@@ -640,6 +678,40 @@ mod tests {
             s.upsert(e);
         }
         s
+    }
+
+    #[test]
+    fn the_site_is_gentle_and_level_under_the_building() {
+        let p = reference_project(DVec3::ZERO);
+        let t = &p.terrain;
+        assert!(t.is_valid());
+        // Flat at z = 0 under every element's footprint.
+        for e in &p.entities {
+            for c in e.world_corners() {
+                assert_eq!(t.height_at(c.x, c.y), Some(0.0), "{} at {c:?}", e.name);
+            }
+        }
+        // Never steeper than 1:8 between neighboring nodes.
+        let mut steepest = 0.0f64;
+        for r in 0..t.rows - 1 {
+            for c in 0..t.columns - 1 {
+                let h = t.height(c, r);
+                steepest = steepest
+                    .max((t.height(c + 1, r) - h).abs() / t.cell)
+                    .max((t.height(c, r + 1) - h).abs() / t.cell);
+            }
+        }
+        assert!(steepest <= 1.0 / 8.0, "steepest grade {steepest}");
+        // Some relief: a few meters across the site, but gentle.
+        let b = t.bounds();
+        let relief = b.max.z - b.min.z;
+        assert!((3.0..12.0).contains(&relief), "relief {relief} m");
+        // It moves with the project.
+        let far = reference_terrain(SURVEY_OFFSET);
+        assert_eq!(
+            far.origin,
+            [t.origin[0] + 612_300.0, t.origin[1] + 4_123_400.0]
+        );
     }
 
     #[test]

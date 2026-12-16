@@ -11,8 +11,8 @@ mod projection;
 mod turntable;
 
 pub use command::{CameraCommand, MoveFrame};
-pub use observation::CameraObservation;
-pub use projection::{clip_planes, perspective};
+pub use observation::{CameraObservation, Projection};
+pub use projection::{clip_planes, orthographic, perspective};
 pub use turntable::{TurntableCamera, TurntableState};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

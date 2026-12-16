@@ -14,12 +14,13 @@
 )]
 
 use basil_core::sketch::FlatTri;
-use basil_core::{CameraCommand, Command, Engine, Entity, EntityId, Lifespan, Timestamp};
+use basil_core::{CameraCommand, Command, Engine, Entity, EntityId, Lifespan, Terrain, Timestamp};
 use basil_render::{
-    ANNOTATION_COLOR, AnnotationLine, ColorBy, FrameData, FrameOptions, HIGHLIGHT_COLOR,
-    OverlayBox, PixelLayout, Renderer, ViewMode, WgpuRenderer,
+    ANNOTATION_COLOR, AnnotationLine, ColorBy, FrameData, FrameOptions, OverlayBox, PixelLayout,
+    Renderer, TerrainMesh, ViewMode, WgpuRenderer, hull_outline,
 };
 use glam::DVec3;
+use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard};
 
@@ -105,8 +106,28 @@ fn scene(offset: DVec3) -> Vec<Entity> {
     ]
 }
 
-fn engine(offset: DVec3, entities: Vec<Entity>) -> Engine {
+thread_local! {
+    /// Set by [`render_invariants_hold_in_a_parallel_view`]: every engine this thread's tests
+    /// build (see [`new_engine`]) shows a parallel (axonometric) view, and images are saved
+    /// with a `_parallel` suffix.
+    static PARALLEL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// An empty engine, in a parallel view when [`PARALLEL`] is set. Later `LookAt`s keep the
+/// projection.
+fn new_engine() -> Engine {
     let mut e = Engine::new();
+    if PARALLEL.get() {
+        e.dispatch(&Command::Camera {
+            command: CameraCommand::SetProjection { parallel: true },
+        })
+        .unwrap();
+    }
+    e
+}
+
+fn engine(offset: DVec3, entities: Vec<Entity>) -> Engine {
+    let mut e = new_engine();
     let cmds = [
         Command::SetViewport {
             width: W as f64,
@@ -165,7 +186,8 @@ fn diff(a: [u8; 3], b: [u8; 3]) -> u8 {
 fn save(name: &str, img: &[u8], w: u32, h: u32) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/output");
     std::fs::create_dir_all(&dir).unwrap();
-    let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+    let suffix = if PARALLEL.get() { "_parallel" } else { "" };
+    let file = std::fs::File::create(dir.join(format!("{name}{suffix}.png"))).unwrap();
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
@@ -242,6 +264,22 @@ fn ren_003_translation_invariant() {
         save(&format!("ren_003_far_{mode:?}"), &b, W, H);
         assert_images_match(&a, &b, &format!("{mode:?}: scene at 5e6 m offset"));
     }
+    // A parallel (axonometric) view: its clip planes reach far behind and beyond the eye, and
+    // precision still holds at survey scale.
+    let parallel = |offset: DVec3| {
+        let mut e = engine(offset, scene(offset));
+        e.dispatch(&Command::Camera {
+            command: CameraCommand::SetProjection { parallel: true },
+        })
+        .unwrap();
+        e
+    };
+    let near = DVec3::ZERO;
+    let far = DVec3::new(5.0e6, -5.0e6, 1.0e3);
+    let a = draw(&mut r, &parallel(near), false);
+    let b = draw(&mut r, &parallel(far), false);
+    save("ren_003_parallel_far", &b, W, H);
+    assert_images_match(&a, &b, "parallel view: scene at 5e6 m offset");
     // With the ground grid: offsets along the plane, away from the world axes.
     let near = DVec3::new(2000.0, 3000.0, 0.0);
     let far = near + DVec3::new(5.0e6, 5.0e6, 0.0);
@@ -316,30 +354,76 @@ fn ren_006_highlight_changes_only_that_entity() {
     let Some(mut r) = renderer(W, H) else { return };
     let e = engine(DVec3::ZERO, scene(DVec3::ZERO));
     let plain = draw(&mut r, &e, false);
-    let opts = FrameOptions {
-        show_grid: false,
-        background: BG,
-        highlight: Some(EntityId(1)), // the red box at the center
-        ..FrameOptions::default()
-    };
-    r.render(&FrameData::from_engine(&e, &opts)).unwrap();
-    let lit = r.read_pixels().unwrap();
-    save("ren_006_highlight", &lit, W, H);
-    let (a, b) = (pixel(&plain, W, W / 2, H / 2), pixel(&lit, W, W / 2, H / 2));
-    let magenta =
-        b[0] as i32 > b[1] as i32 + 60 && b[2] as i32 > b[1] as i32 + 40 && diff(a, b) > 40;
-    assert!(
-        magenta,
-        "center {a:?} -> {b:?}: expected the highlight color {HIGHLIGHT_COLOR:?}"
-    );
-    // Pixels of other entities and the background are untouched.
-    let far = [(5, 5), (W - 5, 5), (W - 40, H / 2 + 20)];
-    for (x, y) in far {
+    let (obs, vp) = (e.observe(), e.viewport());
+    for ids in [vec![EntityId(1)], vec![EntityId(1), EntityId(2)]] {
+        let opts = FrameOptions {
+            show_grid: false,
+            background: BG,
+            highlight: ids.clone(), // the red box at the center (and the blue one)
+            ..FrameOptions::default()
+        };
+        r.render(&FrameData::from_engine(&e, &opts)).unwrap();
+        let lit = r.read_pixels().unwrap();
+        save(&format!("ren_006_highlight_{}", ids.len()), &lit, W, H);
+        // Each one's convex-hull outline, on screen.
+        let outline: Vec<((f64, f64), (f64, f64))> = ids
+            .iter()
+            .flat_map(|id| hull_outline(e.scene().get(*id).unwrap(), &obs))
+            .filter_map(|(a, b)| {
+                Some((
+                    obs.project_to_screen(a, &vp)?,
+                    obs.project_to_screen(b, &vp)?,
+                ))
+            })
+            .collect();
+        assert!(outline.len() >= 4, "a box's hull has at least 4 sides");
+        // Drawn: dark ink all along it (away from the corners).
+        let dark = |p: [u8; 3]| p.iter().map(|&c| u32::from(c)).sum::<u32>() < 3 * 90;
+        for &((ax, ay), (bx, by)) in &outline {
+            for i in 2..=8 {
+                let t = f64::from(i) / 10.0;
+                let (x, y) = (ax + (bx - ax) * t, ay + (by - ay) * t);
+                let inked = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| {
+                        let (px, py) = (x.round() as i64 + dx, y.round() as i64 + dy);
+                        px >= 0
+                            && py >= 0
+                            && (px as u32) < W
+                            && (py as u32) < H
+                            && dark(pixel(&lit, W, px as u32, py as u32))
+                    })
+                });
+                assert!(inked, "{ids:?}: no outline at ({x:.0}, {y:.0})");
+            }
+        }
+        // Nothing else changed: every changed pixel is on the outline, and the fill keeps its
+        // color.
+        let near = |x: f64, y: f64| {
+            outline.iter().any(|&((ax, ay), (bx, by))| {
+                let (dx, dy) = (bx - ax, by - ay);
+                let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1e-9))
+                    .clamp(0.0, 1.0);
+                (x - (ax + dx * t)).hypot(y - (ay + dy * t)) <= 3.0
+            })
+        };
+        for y in 0..H {
+            for x in 0..W {
+                let (a, b) = (pixel(&plain, W, x, y), pixel(&lit, W, x, y));
+                if diff(a, b) > 2 {
+                    assert!(
+                        near(f64::from(x) + 0.5, f64::from(y) + 0.5),
+                        "{ids:?}: pixel ({x},{y}) changed away from the outline: {a:?} -> {b:?}"
+                    );
+                }
+            }
+        }
         assert_eq!(
-            pixel(&plain, W, x, y),
-            pixel(&lit, W, x, y),
-            "pixel ({x},{y}) changed"
+            pixel(&plain, W, W / 2, H / 2),
+            pixel(&lit, W, W / 2, H / 2),
+            "the selection recolored the fill"
         );
+        let magenta = |p: &[u8]| p[0] as i32 > p[1] as i32 + 60 && p[2] as i32 > p[1] as i32 + 40;
+        assert!(!lit.chunks(4).any(magenta), "no colored selection wash");
     }
 }
 
@@ -874,4 +958,117 @@ fn ren_018_colorings_apply_in_every_mode() {
             "{mode:?}: the coloring shows ({colored:?}, own colors {own:?})"
         );
     }
+}
+
+#[test]
+fn ren_019_terrain_draws_contours_at_their_elevations() {
+    let Some(mut r) = renderer(W, H) else { return };
+    // A plane rising 1 m in 10 to the east, seen from (almost) straight above: contours every
+    // 0.5 m are north-south lines every 5 m, an index contour every 25 m.
+    let site = |at: DVec3| -> Engine {
+        let terrain = Terrain::from_fn([at.x - 30.0, at.y - 30.0], 2.0, 31, 31, |x, _| {
+            at.z + 0.1 * (x - at.x)
+        });
+        let mut e = new_engine();
+        for c in [
+            Command::SetViewport {
+                width: W as f64,
+                height: H as f64,
+            },
+            Command::SetTerrain {
+                terrain: Some(terrain),
+            },
+            Command::Camera {
+                command: CameraCommand::LookAt {
+                    eye: at + DVec3::new(0.0, -1.0, 40.0),
+                    target: at,
+                },
+            },
+        ] {
+            e.dispatch(&c).unwrap();
+        }
+        e
+    };
+    let drawn = |r: &mut WgpuRenderer, e: &Engine| {
+        let opts = FrameOptions {
+            background: BG,
+            terrain: e
+                .scene()
+                .terrain()
+                .map(|t| std::sync::Arc::new(TerrainMesh::build(t))),
+            ..FrameOptions::default()
+        };
+        draw_with(r, e, &opts)
+    };
+    let e = site(DVec3::ZERO);
+    let img = drawn(&mut r, &e);
+    save("ren_019_contours", &img, W, H);
+    let (o, vp) = (e.observe(), e.viewport());
+    // The darkest pixel within a pixel of where a world point lands.
+    let ink_at = |x: f64, z: f64| {
+        let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
+        let (sx, sy) = (sx.round() as i64, sy.round() as i64);
+        (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (sx + dx, sy + dy)))
+            .map(|(x, y)| luminance(pixel(&img, W, x as u32, y as u32)))
+            .fold(f32::MAX, f32::min)
+    };
+    let paper_at = |x: f64, z: f64| {
+        let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
+        luminance(pixel(&img, W, sx.round() as u32, sy.round() as u32))
+    };
+    for k in -3..=3 {
+        let (x, z) = (5.0 * f64::from(k), 0.5 * f64::from(k));
+        let (line, between) = (ink_at(x, z), paper_at(x + 2.5, z + 0.25));
+        assert!(
+            line + 8.0 < between,
+            "contour at {z} m: {line} vs {between} halfway to the next"
+        );
+    }
+    assert!(
+        ink_at(0.0, 0.0) + 3.0 < ink_at(5.0, 0.5),
+        "the index contour (0 m) is heavier than a minor one (0.5 m)"
+    );
+    // At survey coordinates, the same drawing: the contours stay on their elevations.
+    let far = drawn(&mut r, &site(DVec3::new(5.0e6, -5.0e6, 1000.0)));
+    save("ren_019_contours_far", &far, W, H);
+    assert_images_match(&img, &far, "terrain at a 5e6 m offset");
+}
+
+/// The render invariants again, in a parallel (axonometric) view. REN-003 checks its own
+/// parallel case (its clip planes at survey scale); the rest run as they are, with every engine
+/// switched to a parallel projection. None depends on perspective, so all apply.
+#[test]
+fn render_invariants_hold_in_a_parallel_view() {
+    PARALLEL.set(true);
+    let invariants: [(&str, fn()); 18] = [
+        ("REN-001", ren_001_empty_frame_is_blank_paper),
+        ("REN-002", ren_002_entity_at_pivot_covers_center),
+        ("REN-004", ren_004_lifespan_respected),
+        ("REN-005", ren_005_resize_any_size),
+        ("REN-006", ren_006_highlight_changes_only_that_entity),
+        ("REN-007", ren_007_wireframe_draws_edges_not_faces),
+        ("REN-008", ren_008_wireframe_fill_colors_by_property),
+        ("REN-009", ren_009_inspect_ghosts_inactive_entities),
+        ("REN-010", ren_010_render_mode_casts_sun_shadows),
+        ("REN-011", ren_011_rotation_is_rendered),
+        ("REN-012", ren_012_overlay_draws_on_top),
+        ("REN-013", ren_013_pixel_layouts_agree),
+        ("REN-014", ren_014_annotations_draw_on_top),
+        ("REN-015", ren_015_hidden_lines),
+        ("REN-016", ren_016_hidden_entities_leave_no_trace),
+        ("REN-017", ren_017_glass_hides_nothing_behind_it),
+        ("REN-018", ren_018_colorings_apply_in_every_mode),
+        (
+            "REN-019",
+            ren_019_terrain_draws_contours_at_their_elevations,
+        ),
+    ];
+    let failed: Vec<&str> = invariants
+        .into_iter()
+        .filter(|(_, check)| std::panic::catch_unwind(check).is_err())
+        .map(|(id, _)| id)
+        .collect();
+    PARALLEL.set(false);
+    assert!(failed.is_empty(), "fail in a parallel view: {failed:?}");
 }

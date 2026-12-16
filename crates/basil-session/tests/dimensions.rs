@@ -1,4 +1,5 @@
-//! DIM invariants: dimension strings shown on hover (registered in `basil-conformance`).
+//! DIM invariants: dimension strings shown for the selected element (registered in
+//! `basil-conformance`).
 
 #![expect(clippy::unwrap_used, reason = "test helpers: a panic is a failed test")]
 
@@ -35,19 +36,46 @@ fn session(entity: Entity, eye: DVec3) -> Session {
     s
 }
 
+/// Select `id` (dimensions are shown for the selection).
+fn select(s: &mut Session, id: u32) {
+    s.select(Some(EntityId(id)));
+}
+
 fn hover_center(s: &mut Session, id: u32) {
+    hover_center_with(s, id, Modifiers::default());
+}
+
+/// Hover with ⌥ (Alt) held: its dimensions show.
+fn measure(s: &mut Session, id: u32) {
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    hover_center_with(s, id, alt);
+}
+
+fn hover_center_with(s: &mut Session, id: u32, modifiers: Modifiers) {
     let e = s.engine().scene().get(EntityId(id)).unwrap();
     let (x, y) = s
         .engine()
         .observe()
         .project_to_screen(e.world_bounds().center(), &s.engine().viewport())
         .unwrap();
-    s.input(&InputEvent::PointerMove {
-        x,
-        y,
-        modifiers: Modifiers::default(),
-    })
-    .unwrap();
+    s.input(&InputEvent::PointerMove { x, y, modifiers })
+        .unwrap();
+}
+
+fn key(s: &mut Session, down: bool) {
+    let code = "AltLeft".to_string();
+    let event = if down {
+        InputEvent::KeyDown {
+            code,
+            modifiers: Modifiers::default(),
+        }
+    } else {
+        InputEvent::KeyUp { code }
+    };
+    s.input(&event).unwrap();
 }
 
 /// Elements of different shapes and orientations, seen from different sides.
@@ -98,7 +126,7 @@ fn dim_001_dimensions_measure_the_entity() {
     for (e, eye) in cases() {
         let id = e.id.0;
         let mut s = session(e.clone(), eye);
-        hover_center(&mut s, id);
+        measure(&mut s, id);
         let dims = s.dimensions();
         assert!(
             !dims.is_empty(),
@@ -130,8 +158,9 @@ fn dim_002_dimension_strings_sit_outside_the_entity() {
     for (e, eye) in cases() {
         let id = e.id.0;
         let mut s = session(e.clone(), eye);
-        hover_center(&mut s, id);
+        measure(&mut s, id);
         let (obs, vp) = (s.engine().observe(), s.engine().viewport());
+        assert!(!s.dimensions().is_empty(), "entity {id}: no dimensions");
         for d in s.dimensions() {
             let edge = (d.to - d.from).normalize();
             assert!(
@@ -167,7 +196,7 @@ fn dim_002_dimension_strings_sit_outside_the_entity() {
 }
 
 #[test]
-fn dim_003_dimensions_follow_hover_and_edits() {
+fn dim_003_dimensions_show_while_alt_is_held_over_an_element() {
     let e = Entity::boxed(
         1,
         "beam",
@@ -176,22 +205,38 @@ fn dim_003_dimensions_follow_hover_and_edits() {
         [1.0; 3],
     );
     let mut s = session(e, DVec3::new(14.0, -18.0, 12.0));
-    assert!(s.dimensions().is_empty(), "nothing hovered");
+    assert!(s.dimensions().is_empty(), "nothing under the pointer");
+    hover_center(&mut s, 1);
+    assert_eq!(s.hover(), Some(EntityId(1)));
+    assert!(
+        s.dimensions().is_empty() && s.frame().annotations.is_empty(),
+        "hovering shows no dimensions"
+    );
+    select(&mut s, 1);
+    assert!(s.dimensions().is_empty(), "selecting shows none either");
+    s.select(None);
     for mode in ViewMode::ALL {
         s.set_view_mode(mode);
-        hover_center(&mut s, 1);
+        measure(&mut s, 1);
         let texts: Vec<String> = s.dimension_labels().into_iter().map(|l| l.text).collect();
         assert_eq!(texts, ["6.00 m", "2.00 m", "3.00 m"], "{mode:?}");
         assert!(
             !s.frame().annotations.is_empty(),
             "{mode:?}: dimension lines are drawn"
         );
+        // ⌥ let go: gone; pressed again (the pointer still): back.
+        key(&mut s, false);
+        assert!(s.dimensions().is_empty(), "{mode:?}: ⌥ released");
+        key(&mut s, true);
+        assert_eq!(s.dimension_labels().len(), 3, "{mode:?}: ⌥ pressed");
+        // The pointer leaves: gone.
+        s.pointer_left();
+        assert!(s.dimensions().is_empty(), "{mode:?}: pointer left");
+        key(&mut s, false);
     }
-    s.pointer_left();
-    assert!(s.dimensions().is_empty());
     assert!(s.frame().annotations.is_empty());
 
-    // While the gizmo scales the selection, its dimensions follow live.
+    // While the gizmo scales the selection with ⌥ held, its dimensions follow live.
     s.set_view_mode(ViewMode::Inspect);
     s.select(Some(EntityId(1)));
     s.set_tool(Tool::Scale);
@@ -210,7 +255,10 @@ fn dim_003_dimensions_follow_hover_and_edits() {
     let pointer = |x: f64, y: f64| InputEvent::PointerMove {
         x,
         y,
-        modifiers: Modifiers::default(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
     };
     s.input(&pointer(grab.0, grab.1)).unwrap();
     s.input(&InputEvent::PointerDown {
@@ -230,12 +278,17 @@ fn dim_003_dimensions_follow_hover_and_edits() {
 }
 
 #[test]
-fn the_hover_extent_covers_the_element_and_its_dimensions() {
+fn the_details_extent_covers_the_selection_and_its_dimensions() {
     let e = Entity::boxed(1, "slab", DVec3::ZERO, DVec3::new(8.0, 5.0, 0.4), [1.0; 3]);
     let mut s = session(e.clone(), DVec3::new(12.0, -15.0, 9.0));
-    assert_eq!(s.hover_extent(), None);
+    assert_eq!(s.details_extent(), None);
     hover_center(&mut s, 1);
-    let [x0, y0, x1, y1] = s.hover_extent().unwrap();
+    assert_eq!(s.details_extent(), None, "hovering pins nothing");
+    select(&mut s, 1);
+    // Measured too (⌥ held over it): the card keeps clear of the dimension strings.
+    measure(&mut s, 1);
+    assert!(!s.dimension_labels().is_empty());
+    let [x0, y0, x1, y1] = s.details_extent().unwrap();
     let (obs, vp) = (s.engine().observe(), s.engine().viewport());
     let mut inside = e
         .world_corners()
@@ -243,6 +296,12 @@ fn the_hover_extent_covers_the_element_and_its_dimensions() {
         .map(|c| obs.project_to_screen(*c, &vp).unwrap())
         .collect::<Vec<_>>();
     inside.extend(s.dimension_labels().iter().map(|l| (l.x, l.y)));
+    // And the gizmo's arms, which the card must not cover either.
+    let g = s.gizmo().unwrap();
+    inside.push(
+        obs.project_to_screen(g.axis_point(Axis::X, g.length), &vp)
+            .unwrap(),
+    );
     for (x, y) in inside {
         assert!(
             x >= x0 && x <= x1 && y >= y0 && y <= y1,

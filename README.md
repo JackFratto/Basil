@@ -104,10 +104,13 @@ cargo xtask dev     # http://localhost:5173 with live reload
 
 | Input | Action |
 |---|---|
-| Left-drag | Orbit around the pivot (turntable: no roll, pitch clamped) |
-| Right/middle-drag, Shift+left-drag | Pan (content follows the cursor) |
+| Left-drag | Select with a box: left to right (solid) catches what lies wholly inside it, right to left (dashed) everything it touches. Shift adds to the selection |
+| Right-drag | Look around: the camera turns in place, the horizon stays level, and what you grab stays under the pointer (like dragging a photo of the scene) |
+| O / Shift+O | Axonometric view (parallel projection, no vanishing points) or back to perspective, keeping your place · jump to an isometric view |
+| Alt + left- or right-drag | Orbit around the point you press on: it stays under the pointer while the model turns about it (turntable: no roll, pitch clamped). Pressing the sky keeps the pivot if it's on screen |
+| Middle-drag, Shift+right-drag | Pan (content follows the cursor) |
 | Wheel / pinch | Zoom toward the point under the cursor |
-| Double-click | Set the pivot to the point under the cursor |
+| Double-click | Set the pivot to the point under the cursor (ground out toward the horizon, past the model, is never a pivot) |
 | W A S D | Walk: forward/back, strafe (height never changes) |
 | Q / E | Turn left / right in place (the eye stays put) |
 | R / F | Move up / down |
@@ -118,24 +121,49 @@ cargo xtask dev     # http://localhost:5173 with live reload
 | V / Shift+V | Next / previous view mode (or use the display switcher, top right) |
 | 1 / 2 / 3 | Wireframe / Inspect / Render |
 | C | Color by building system, or back to element colors (any mode) |
-| Hover | Highlight an element, show its details and dimensions |
-| Click | Select the element under the pointer (click empty space to clear) |
+| Hover | Mark the element under the pointer (a touch more ink, and its row in the panel) |
+| Hold ⌥ (Alt) over an element | Show its dimensions |
+| Click | Select the element under the pointer (click empty space to clear); Shift+click adds or removes one |
 | G | With a selection: cycle Move → Rotate → Scale (or click the tool icons, top-left) |
 | Drag a handle | Move along an arrow, or in two axes with a square (XY, YZ, XZ), or the center disc in the view plane; rotate on a ring; scale by dragging a face's handle (every face has one): that face moves, the opposite face stays put, and only that dimension changes |
 | (while dragging) | Snaps on: moves (and stretched faces) click onto other elements' corners, edge midpoints and face centers, else 0.1 m steps; rotations 15°, sizes 0.1 m. Hold **Alt** to drag freely |
 | ← → ↑ ↓ / Page Up, Page Down | Nudge the selection 0.1 m (Shift: 1 m) across the view / up and down |
 | I | Insert another of the last element chosen from the Insert catalog (a 1 m block at first); click to place it (Esc cancels) |
-| Delete / Backspace | Delete the selected element (in the sequence: the selected link) |
+| Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
-| Esc | Cancel Insert, else clear the selection |
-| L | Collapse / expand the timeline (the install sequence) |
+| Esc | Close the menu of panels, else cancel Insert, else clear the selection |
+| L | Collapse / open the slot showing the Sequence |
+| ⌘/Ctrl + wheel over the sequence | Zoom its time axis |
+| ⌘G / Ctrl+G | New group, inside the selected one (opens the Entities slot to name it) |
 | H / Shift+H | Hide the selection (element or group) / show everything |
 
-**The viewport is a drawing on paper** in every mode: natural white paper with a faint blue drafting grid,
+**The viewport is a drawing on paper** in every mode: natural white paper (no drafting grid by
+default; the site's terrain is the ground, see the [terrain plan](docs/plans/active/terrain-and-survey.md);
+hosts can still turn the grid on with `FrameOptions::show_grid` or `Action::ToggleGrid`),
 ink outlines that are heavier on the silhouette, vary slightly in weight and overshoot the
 corners, and washes of color like marker or watercolor. All hand-drawn variation is seeded per
 element and lives in object space, so nothing shimmers as the camera moves.
+
+**The site comes first** (contextualism, [vision](docs/vision.md)). The project stands on its
+terrain, drawn the way a site plan draws it: the paper in a faint neutral tone with a little
+hillshade, a contour every 0.5 m and a heavier index contour every 2.5 m, fading into the paper
+at the site's edges and on level ground (a building pad has no contours across it). Clicking,
+zooming, orbiting and inserting land on the ground you see, inserted elements stand upright at
+grade on a slope, and in Render mode the buildings' shadows fall on it as hatching. The terrain
+is a height field in the scene (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003 and
+REN-019). The sample site is neutral on purpose: a gentle rise to the north-east, a soft swale
+to the south and a level pad under the building. **Local/UTM** moves it with the project.
+
+**Axonometric views** draw the building in its context the way architects present it: a
+parallel projection, with no vanishing points, so parallel lines stay parallel and lengths along
+any one direction compare directly (PRJ-002). Press **O** (or the box button in the display
+switcher) to switch: the pivot keeps its place and scale on screen, in both directions. **Shift+O**
+turns to an isometric view about the pivot; scripts can also ask for the 30/60 and 45/45 views
+(`Action::Axonometric { preset }`). In an axonometric view the left drag orbits (turning in place
+would only slide the drawing), and zoom, pan, framing, picking, the gizmo and dimensions work as
+in perspective: every camera invariant is checked in both projections
+(`CameraCommand::SetProjection`).
 
 **Display: how it's drawn, and how it's colored**, chosen independently from the switcher at the
 top right of the viewport or the **Z** wheel under the pointer.
@@ -159,15 +187,24 @@ How it's colored, in any of those modes (REN-018):
   muted red, at the timeline's current date, so 4D playback sweeps the work front across the
   model (`ColorBy::status`).
 
-**Hover** any element (in any mode) to see its details (name, system, cost, placement order,
-4D status) and its **dimensions**: width, depth and height drawn as architectural dimension
-strings (extension lines, slash ticks, labels) on the sides facing you. While you drag the gizmo,
-the selection's dimensions update live. Dimension geometry comes from `basil-session`
-(`Session::dimensions`, `dimension_labels`), so every host shows the same numbers.
+**Click** an element (in any mode) to select it and pin its details card (name, group, system,
+cost, placement order, 4D status) beside it; it stays with the element as the view moves and
+follows the timeline, and goes when you deselect (Esc, or click empty space). **Drag a box** to
+select several: left to right catches what lies wholly inside it, right to left everything it
+touches, as in CAD tools (SEL-001); Shift adds to the selection, and Shift+click adds or removes
+one element (SEL-002). Each selected element is marked by one solid black outline around its
+convex hull, so it keeps its own colors (REN-006). With several selected, Move, Delete, Hide and
+Zoom to act on them all (one undo step), and the panel shows how many and what they cost;
+Rotate and Scale work on one element at a time. **Hold ⌥ (Alt) over an element** to see its
+**dimensions**: width, depth and height as solid dimension strings (extension lines, a
+dimension line with arrowheads, labels in DotGothic16) on the sides facing you; they follow the
+element live while you Alt-drag it with the gizmo (DIM-001 to DIM-003). Selection, dimension
+geometry and where the card goes come from `basil-session` (`Session::selected`, `marquee`,
+`dimensions`, `dimension_labels`, `details_extent`), so every host shows the same.
 
 **Groups.** The entity panel shows the project as a tree of nested groups (Level 2 › Structure,
 Level 2 › Services, ...) instead of naming conventions, each with its total cost, ordered by
-installation. Collapse groups, create them (**+ Group**, inside the selected one),
+installation. Collapse groups, create them (**⌘G / Ctrl+G**, inside the selected one),
 rename or nest them in the editor, and drag elements or groups onto a group to move them.
 Deleting a group keeps what it held, one level up. Groups are scene data (`Group`, `GroupId`;
 `upsertGroups`, `removeGroups`, `setGroup` commands), so every host and plugin sees the same tree.
@@ -182,39 +219,53 @@ assets and the sample project set it; anything without a known type shows a plai
 (`Kind::glyph`) and colors live in `basil_session::Kind`, so every host draws the same ones.
 
 **Clicking a group** draws a box around everything it captures (nested groups included) as a
-translucent blue wash with hand-drawn edges (far edges dashed), and opens its **blackprint** in a
-split pane to the left: plan, front and side elevations at a standard scale, numbered tags, a
+translucent blue wash with hand-drawn edges (far edges dashed), and shows its **blackprint** in
+the Blackprint panel (the left slot at first, which opens if it was collapsed): plan, front and side elevations at a standard scale, numbered tags, a
 component schedule (material, size, cost), overall dimensions and a title block, as crisp SVG in
 white on black. Hover a component on the sheet to highlight it in 3D; click to select it.
-Clicking a lane title in the sequence drawer selects its group too. Group boxes
+Clicking a lane title in the sequence selects its group too. Group boxes
 (`Session::group_box`) and sheets (`basil_session::blueprint`) are platform-neutral and covered
 by GRP-002 and BLU-001.
 
-**Panels are tiles**, after Omarchy's Hyprland look: the blueprint, viewport, sequence drawer and
-entity panel float on the page with even 10 px gaps and rounded corners, and the tile under the
-pointer shows a blue border (focus follows the mouse). **Every panel resizes**: drag the gap
-between two tiles (or the bar between the entity list and the editor). Sizes are remembered per
-browser; double-click a gap to reset it.
+**Panels float over the 3D view**, after Omarchy's Hyprland look: the view fills the window, and
+three slots (left, right, and along the bottom between them) are frosted windows above it with
+even 10 px gaps and rounded corners; the window under the pointer shows a blue border (focus
+follows the mouse). **Any slot shows any panel**, as areas do in Blender: a slot's header is just
+its panel's icon and name, and clicking the icon lists the panels (Entities, Sequence,
+Blackprint); choosing one shows it there, and a panel shown in another slot swaps places with
+this one. **Every slot resizes** from its inner edge (and the bar between the entity list and the
+editor); double-click a grip to reset it. **Drag a slot's edge all the way in to collapse it**:
+while you hold it there it shows collapsed, dragging back opens it again, and letting go there
+collapses it, leaving a small expand button on that edge (L does the same for the slot showing
+the Sequence). The layout, the sizes and what each slot shows are remembered per browser.
+Undo and redo are in the top bar, and Space plays the schedule, whichever panels are shown. What
+floats in the view (tools, display switcher, legend, details card, readouts) stays
+in the part the windows leave uncovered, and framing (Frame all, Home, Zoom to) fits the model
+there too: the host tells the engine what the windows cover (`Command::SetInsets`), and
+`FrameAll` / `FrameBounds` frame into the rest.
 
 **Show and hide** with the eye on any element or group row (a group hides or shows everything
 in it), **H** for the selection, **Shift+H** to show everything. Hidden elements aren't drawn,
 hovered, picked or framed, and are dimmed in the panel and timeline; the model itself doesn't
 change and undo history is kept (`setHidden` / `showAll` commands; VIS-001, REN-016).
 
-**Editing details.** Selecting an element (in the panel or by clicking it) highlights it, makes
+**Editing details.** Selecting an element (in the panel or by clicking it) outlines it, makes
 it the orbit pivot, attaches the edit gizmo, and opens an editor: name, group, install and removal
 dates, what it installs after, and every property (material, system, quantity with unit, cost,
 or anything else; add and remove properties too). Edits are `updateEntity` commands with an
 `EntityPatch`.
 
-**Install logic and the sequence editor** (the timeline drawer; **L** collapses it, and it collapses by itself when dragged or squeezed too small). Each element lists the
+**Install logic and the sequence editor** (the Sequence panel; **L** collapses its slot, and the bottom slot collapses by itself in a window too short for it). Each element lists the
 elements it installs after (`predecessors`: many to one, each with a lag, default one day). The
-bottom drawer is a node editor: every element is a node, left to right by install date (a
+panel is a node editor: every element is a node, left to right by install date (a
 time-scaled logic diagram), in lanes by group, with links from each predecessor's out-port ● to
 its successor. It's drawn as a grid of day cells (weekends shaded, week and month lines,
-today's column in red pencil), a row per node in each lane. Each node starts on its install
-day's cell, filled in its building system's color (hatched until it's installed), with the
-system legend underneath (`sequence::Layout::days`, `Node::color`, `Layout::systems`). Drag
+today's column in red pencil), with flush rows in each lane, so work installed back to back sits
+cell against cell with no gap. Each node starts on its install day's cell, filled in its
+building system's color (hatched until it's installed), with the system legend underneath
+(`sequence::Layout::days`, `Node::color`, `Layout::systems`). Each node has one connection
+dot ● at its right end; links run from it to the next element's left edge, in graphite gray,
+or in the system's color when both elements belong to the same system (`Link::color`). Drag
 from ● onto an element to link them; drag an element sideways to reschedule it, a whole day at
 a time; click a link and press Delete to remove it. **Logic drives the dates**, as in P6 or MS
 Project: an element is pushed later if a predecessor requires it, and moving one later ripples
@@ -281,15 +332,19 @@ and rescheduling (including dates that moved downstream). From code, `Session::e
 commands)` (JS: `viewer.edit(label, commands)`) applies any commands as one undoable step.
 
 **Editing** is a set of engine commands, so tools, scripts, plugins and collaborators all edit the
-same way: `setPose` (exact position, rotation and size — what the gizmo sends), plus
-`moveEntities`, `rotateEntities` and `scaleEntities` for relative edits. Entities carry a full 3D
+same way: `setPose` (exact position, rotation and size) and `setPoses` (many at once,
+atomically: what the gizmo sends for a selection, once per pointer move), plus `moveEntities`,
+`rotateEntities` and `scaleEntities` for relative edits. Edits that only move, turn or resize
+report `entitiesMoved` rather than `entitiesChanged` (ENG-002), so a host showing no geometry
+(the entity tree, the Sequence) skips them: dragging 73 elements costs about what moving the
+pointer over empty paper costs (`docs/plans/active/fast-group-moves.md`). Entities carry a full 3D
 rotation; picking, bounds, shadows and rendering all honor it. Edits are covered by the ENT
 invariants (exact moves, rigid reversible rotations, size-only scaling, oriented picking).
 
-**The install sequence is the 4D timeline.** It's docked under the viewport: ▶ and the date in
-its header, the date ruler as the scrubber (drag it, or focus it and use Home/End/arrows), and the
+**The install sequence is the 4D timeline.** It's in the bottom slot at first: **Space** plays
+it, the date ruler is the scrubber (drag it, or focus it and use Home/End/arrows), and the
 playhead running down through the lanes, so playback sweeps through the sequence while elements
-appear in 3D. **Frame all**, **Grid** and **Local/UTM** (move the whole project to UTM-scale
+appear in 3D. **Frame all** and **Local/UTM** (move the whole project to UTM-scale
 coordinates to show that precision holds) are in the top-left toolbar.
 
 ## Commands
@@ -308,6 +363,28 @@ All automation is `cargo xtask <command>` (`xtask/src/main.rs`).
 | `cargo xtask build` | Release demo build (`apps/viewer/dist`) and the npm package |
 | `cargo xtask package` | Generate the typed npm package into `target/npm/basil` |
 | `cargo xtask desktop` | Run the native desktop app (gpui, macOS). `BASIL_BENCH=300 cargo xtask desktop` orbits for 300 frames and prints frame costs |
+
+**Disk use.** A full build is a few gigabytes, and it shouldn't keep growing. Three things keep
+it in check:
+
+- Dependencies build without debug info (`[profile.dev.package."*"]` in `Cargo.toml`). On macOS,
+  debug info stays in each crate's object files ("unpacked"), and with it every build of a
+  dependency left gigabytes of `.o` files in `target/debug/deps`.
+- Commands that build remove `target/`'s build output when a different compiler made it
+  (`target/.rustc-version`): cargo can't reuse it and would build everything again beside it.
+- The browser tests give each test's Chrome a profile under `target/e2e/chrome` and remove it
+  afterwards; profiles left by killed runs are swept at the next run, along with any browser
+  still using them. The wasm-bindgen tests get one there too (`xtask` passes the runner a
+  `webdriver.json` with it). Chrome's own temporary profiles, in the system temp folder, leaked
+  50–100 MB per run or interrupted test.
+- Test browsers run with `--disable-features=MacAppCodeSignClone`. On macOS Chrome otherwise
+  starts from a "code sign clone" of its app bundle in the system temp folder: each test
+  browser left one behind (they held 3.9 GB of an old Chrome version after an update), and a
+  clone made while another was being made could be incomplete, so Chrome sometimes failed to
+  start ("Library not loaded: ... Google Chrome Framework").
+
+Building different parts of the workspace separately still builds some dependencies more than
+once (different feature sets), so `cargo clean` now and then is fine: everything is rebuildable.
 
 ## Checks
 
