@@ -8,12 +8,27 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
-use basil_ifc::{Product, products};
+use basil_ifc::{Product, global_id_overlap, products};
 use std::collections::BTreeMap;
 
 const IFC2X3: &[u8] = include_bytes!("data/Building-Architecture-IFC2X3.ifc");
 const IFC4: &[u8] = include_bytes!("data/Building-Architecture-IFC4.ifc");
 const IFC4X3: &[u8] = include_bytes!("data/Building-Architecture-IFC4X3.ifc");
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn matches_the_house_across_exports() {
+    // The IFC4 house has one additional site compared with IFC2X3.
+    for (old, shared) in [(IFC2X3, 19), (IFC4, 20), (IFC4X3, 20)] {
+        let overlap = global_id_overlap(old, IFC4).expect("both samples are valid IFC");
+        assert_eq!((overlap.old_products, overlap.new_products), (shared, 20));
+        assert_eq!(overlap.matched.len(), shared);
+        assert!(overlap.matched.contains(&house().global_id));
+        assert_eq!(overlap.new_only.len(), 20 - shared);
+        assert!(overlap.old_only.is_empty());
+        assert!(overlap.ambiguous.is_empty());
+    }
+}
 
 /// The same building has the same `GlobalId` in every export.
 fn house() -> Product {

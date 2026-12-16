@@ -25,7 +25,7 @@ checks where architects get stuck on their own exports.
 | Interviews | [USR-01 and USR-02](users.md) · Ask about the last real project and request two permitted exports of it | Test whether people need phasing and whether revisions keep element IDs |
 | Design review | Draft [MESH-01](mesh.md) alongside [SAVE-01](save.md). Get a person to review mesh storage in both | Geometry that can survive a reload |
 | First coding task | [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model), then [IFC-04](ifc.md#ifc-04-build-groups-from-the-spatial-structure) | Test storey membership and order before mesh work lands |
-| Independent coding task | [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) using the product reader from #7 | Measure revision risk before writing a merge algorithm |
+| Revision check | [Compare two permitted exports](../../crates/basil-ifc/tests/data/README.md#compare-two-local-ifc-exports) from USR-02 | Measure revision risk before writing a merge algorithm |
 
 Check [open pull requests](https://github.com/JackFratto/Basil/pulls) before claiming work.
 [Jack's viewer overhaul](https://github.com/JackFratto/Basil/pull/4) touches panels, selection,
@@ -76,7 +76,7 @@ are met. A demonstration needs evidence from the whole workflow.
 |---|---|---|
 | 1. Open a real building | MESH-01 to MESH-04, IFC-15 and IFC-03 to IFC-07. Start SAVE-01 and PHASE-07 alongside them | Select a known wall, verify its storey, dimensions from bounds and properties, and account for skipped products. A failed open leaves the prior project usable |
 | 2. Keep a sequence | SAVE-02 to SAVE-04, PHASE-03, PHASE-04, PHASE-08, USR-04 | Chrome replays the saved sequence. Report unaided completions, time to playback and the first obstacle on real models |
-| 3. Survive a revision | IFC-14 and USR-02 start now. Follow with IFC-10 to IFC-13 | Compare two exports, review losses, apply, verify surviving dates and links, then undo |
+| 3. Survive a revision | Use IFC-14 on the USR-02 pair. Follow with IFC-10 to IFC-13 | Compare two exports, review losses, apply, verify surviving dates and links, then undo |
 | 4. Complete the [seven promises](../roadmap.md#what-10-promises) | PHASE-01 and PHASE-02 for alternate groupings, SITE and IFC-08 for placement, AGENT for delegation, SHARE for phone review, USR-03 for the pilot | Show each promise on a real project. Record failures and follow-up tasks |
 
 **Keep the first demonstration small.** Use the file picker, imported storeys, existing
@@ -151,7 +151,7 @@ sets it to `Done`.
 | [IFC-11](ifc.md) | Plan merging a revised IFC into a project | needs-plan | S | IFC-10, SAVE-03 | Todo |
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |
 | [IFC-13](ifc.md) | Re-import a revised IFC, keeping the sequence | spec-change | M | IFC-11, IFC-12 | Todo |
-| [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) | Measure GlobalId overlap between exports | agent-ready | S | IFC-02 | Todo |
+| [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) | Measure GlobalId overlap between exports | agent-ready | S | IFC-02 | Done (#9) |
 | [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Todo |
 | [SITE-01](site.md) | Choose the first terrain input | needs-decision | S | none | Todo |
 | [SITE-02](site.md) | Store the project's location | agent-ready | S | SAVE-02 | Todo |

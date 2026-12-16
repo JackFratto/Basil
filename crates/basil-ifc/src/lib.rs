@@ -8,6 +8,7 @@ use ifc_lite_core::{
     EntityDecoder, EntityScanner, SchemaVersion, declared_schema_bounded, entity_info_for_schema,
     is_subtype_of_for_schema,
 };
+use std::collections::BTreeMap;
 
 /// One product in an IFC file: a physical element such as a wall or a slab, a space, or a part of
 /// the spatial structure (site, building, storey).
@@ -79,6 +80,49 @@ pub fn products(bytes: &[u8]) -> Result<Vec<Product>, IfcError> {
     Ok(products)
 }
 
+/// Product totals include duplicates. Each distinct, case-sensitive `GlobalId` occurs
+/// in exactly one of the four lists, sorted by ID regardless of STEP record order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GlobalIdOverlap {
+    pub old_products: usize,
+    pub new_products: usize,
+    /// Exactly one product on each side. Its name, class or geometry may have changed.
+    pub matched: Vec<String>,
+    /// Exactly one product in the old export and none in the new one.
+    pub old_only: Vec<String>,
+    /// Exactly one product in the new export and none in the old one.
+    pub new_only: Vec<String>,
+    /// Repeated in either export, even if missing from the other.
+    pub ambiguous: Vec<String>,
+}
+
+/// Compare product `GlobalId` values across two IFC exports without tessellating either.
+///
+/// # Errors
+///
+/// Returns the first error from [`products`], reading the old export first.
+pub fn global_id_overlap(old: &[u8], new: &[u8]) -> Result<GlobalIdOverlap, IfcError> {
+    let mut counts = BTreeMap::<String, (usize, usize)>::new();
+    let mut overlap = GlobalIdOverlap::default();
+    for product in products(old)? {
+        overlap.old_products += 1;
+        counts.entry(product.global_id).or_default().0 += 1;
+    }
+    for product in products(new)? {
+        overlap.new_products += 1;
+        counts.entry(product.global_id).or_default().1 += 1;
+    }
+    for (id, occurrences) in counts {
+        match occurrences {
+            (1, 1) => overlap.matched.push(id),
+            (1, 0) => overlap.old_only.push(id),
+            (0, 1) => overlap.new_only.push(id),
+            _ => overlap.ambiguous.push(id),
+        }
+    }
+    Ok(overlap)
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -131,6 +175,77 @@ mod tests {
                 id: 7,
                 class: "IFCWALL".into()
             })
+        );
+    }
+
+    fn walls(rows: &[(&str, &str)]) -> Vec<u8> {
+        use std::fmt::Write;
+        let mut data = String::new();
+        for (i, (id, name)) in rows.iter().enumerate() {
+            writeln!(data, "#{}=IFCWALL('{id}',$,'{name}',$,$,$,$,$,$);", i + 1)
+                .expect("writing to a String cannot fail");
+        }
+        ifc("IFC4", &data)
+    }
+
+    #[test]
+    fn matches_exact_ids_across_renames_and_reordering() {
+        let a = "0EbM7nB2r0vR5Pq8kJx3aD";
+        let b = "1kTvXnbbzCWw8lcMd1dR4o";
+        let c = "2O2Fr$t4X7Zf8NOew3FLOH";
+        let changed_case = "2O2Fr$t4X7Zf8NOew3FLOh";
+        let d = "0c$N1CTon2BB2Sp89385G8";
+        let old = walls(&[(b, "East"), (a, "West"), (c, "South"), (d, "North")]);
+        let new = walls(&[
+            (a, "West wing"),
+            (changed_case, "South"),
+            (b, "East"),
+            (d, "North"),
+            (d, "North copy"),
+        ]);
+        assert_eq!(
+            global_id_overlap(&old, &new).unwrap(),
+            GlobalIdOverlap {
+                old_products: 4,
+                new_products: 5,
+                matched: vec![a.into(), b.into()],
+                old_only: vec![c.into()],
+                new_only: vec![changed_case.into()],
+                ambiguous: vec![d.into()],
+            }
+        );
+    }
+
+    #[test]
+    fn duplicate_ids_are_ambiguous_even_when_absent_from_the_other_export() {
+        let id = "0EbM7nB2r0vR5Pq8kJx3aD";
+        let row = (id, "Wall");
+        for (old_count, new_count) in [(2, 0), (0, 2), (2, 1), (1, 3), (2, 2)] {
+            let old = walls(&vec![row; old_count]);
+            let new = walls(&vec![row; new_count]);
+            assert_eq!(
+                global_id_overlap(&old, &new).unwrap(),
+                GlobalIdOverlap {
+                    old_products: old_count,
+                    new_products: new_count,
+                    ambiguous: vec![id.into()],
+                    ..Default::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn distinguishes_empty_exports_from_unreadable_inputs() {
+        let empty = walls(&[]);
+        assert_eq!(
+            global_id_overlap(&empty, &empty),
+            Ok(GlobalIdOverlap::default())
+        );
+        assert_eq!(global_id_overlap(b"", &empty), Err(IfcError::NotIfc));
+        assert_eq!(
+            global_id_overlap(&empty, &ifc("IFC9", "")),
+            Err(IfcError::UnsupportedSchema("IFC9".into()))
         );
     }
 }
