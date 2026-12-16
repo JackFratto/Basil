@@ -152,7 +152,7 @@ sets it to `Done`.
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |
 | [IFC-13](ifc.md) | Re-import a revised IFC, keeping the sequence | spec-change | M | IFC-11, IFC-12 | Todo |
 | [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) | Measure GlobalId overlap between exports | agent-ready | S | IFC-02 | Done (#9) |
-| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Todo |
+| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Done (#10) |
 | [SITE-01](site.md) | Choose the first terrain input | needs-decision | S | none | Todo |
 | [SITE-02](site.md) | Store the project's location | agent-ready | S | SAVE-02 | Todo |
 | [SITE-03](site.md) | Show survey coordinates on hover | agent-ready | S | SITE-02 | Todo |

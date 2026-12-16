@@ -1,5 +1,5 @@
-//! buildingSMART's sample house in the three schemas Basil reads (see `data/README.md` for its
-//! licence). The same tests run natively (`cargo xtask test --native`) and in headless Chrome
+//! Basil's two-storey model and buildingSMART's sample house in three schemas (see
+//! `data/README.md`). The same tests run natively (`cargo xtask test --native`) and in headless Chrome
 //! (`cargo xtask test --browser`), because the viewer reads IFC in the browser.
 //!
 //! The expected classes and counts were checked against the files' own text, not just copied
@@ -14,6 +14,28 @@ use std::collections::BTreeMap;
 const IFC2X3: &[u8] = include_bytes!("data/Building-Architecture-IFC2X3.ifc");
 const IFC4: &[u8] = include_bytes!("data/Building-Architecture-IFC4.ifc");
 const IFC4X3: &[u8] = include_bytes!("data/Building-Architecture-IFC4X3.ifc");
+const TWO_STOREYS: &[u8] = include_bytes!("data/TwoStoreys.ifc");
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn lists_both_storeys_and_walls_in_file_order() {
+    let expected = [
+        ("IFCSITE", "Courtyard", "0Basil0000000000000002"),
+        ("IFCBUILDING", "Studio", "0Basil0000000000000003"),
+        ("IFCBUILDINGSTOREY", "Upper", "0Basil0000000000000004"),
+        ("IFCBUILDINGSTOREY", "Ground", "0Basil0000000000000005"),
+        ("IFCWALL", "Lobby wall", "0Basil0000000000000009"),
+        ("IFCWALL", "Gallery wall", "0Basil0000000000000011"),
+    ];
+    assert_eq!(
+        products(TWO_STOREYS).expect("the two-storey sample is valid IFC"),
+        expected.map(|(class, name, global_id)| Product {
+            class: class.into(),
+            name: Some(name.into()),
+            global_id: global_id.into(),
+        })
+    );
+}
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
