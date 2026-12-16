@@ -1,6 +1,6 @@
 # IFC-14: Measure GlobalId overlap between exports
 
-- Status: Draft
+- Status: Approved by Nick
 - Owner: Codex with Nick
 - Epic: [IFC](../../backlog/ifc.md#ifc-14-measure-globalid-overlap-between-exports), [promise 6](../../roadmap.md#what-10-promises)
 - Links: [IFC reader decision](../../decisions/0009-read-ifc-with-ifc-lite.md), [revision risk](../../research/2026-12-architects-draft-to-construction.md#opportunities)
