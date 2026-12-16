@@ -24,7 +24,7 @@ checks where architects get stuck on their own exports.
 |---|---|---|
 | Interviews | [USR-01 and USR-02](users.md) · Ask about the last real project and request two permitted exports of it | Test whether people need phasing and whether revisions keep element IDs |
 | Design review | Draft [MESH-01](mesh.md) alongside [SAVE-01](save.md). Get a person to review mesh storage in both | Geometry that can survive a reload |
-| First coding task | [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model), then [IFC-04](ifc.md#ifc-04-build-groups-from-the-spatial-structure) | Test storey membership and order before mesh work lands |
+| Product metadata | [IFC-03](ifc.md#ifc-03-map-ifc-classes-to-element-types) and [IFC-05](ifc.md#ifc-05-carry-property-sets-and-materials-across) | Add types and properties to the products grouped by storey in #10 |
 | Revision check | [Compare two permitted exports](../../crates/basil-ifc/tests/data/README.md#compare-two-local-ifc-exports) from USR-02 | Measure revision risk before writing a merge algorithm |
 
 Check [open pull requests](https://github.com/JackFratto/Basil/pulls) before claiming work.
@@ -141,7 +141,7 @@ sets it to `Done`.
 | [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Done (#6) |
 | [IFC-02](ifc.md) | List the products in an IFC file | agent-ready | S | IFC-01, FAC-02 | Done (#7) |
 | [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Todo |
-| [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Todo |
+| [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
 | [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Todo |
 | [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |
 | [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
@@ -152,7 +152,7 @@ sets it to `Done`.
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |
 | [IFC-13](ifc.md) | Re-import a revised IFC, keeping the sequence | spec-change | M | IFC-11, IFC-12 | Todo |
 | [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) | Measure GlobalId overlap between exports | agent-ready | S | IFC-02 | Done (#9) |
-| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Todo |
+| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Done (#10) |
 | [SITE-01](site.md) | Choose the first terrain input | needs-decision | S | none | Todo |
 | [SITE-02](site.md) | Store the project's location | agent-ready | S | SAVE-02 | Todo |
 | [SITE-03](site.md) | Show survey coordinates on hover | agent-ready | S | SITE-02 | Todo |
