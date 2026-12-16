@@ -1,6 +1,6 @@
 # IFC-15 and IFC-04: Read a building by storey
 
-- Status: Approved scope and order requested by Nick, IFC-15 followed by IFC-04
+- Status: Done in [#10](https://github.com/JackFratto/Basil/pull/10), IFC-15 followed by IFC-04
 - Owner: Codex with Nick
 - Epic: [IFC](../../backlog/ifc.md), [roadmap promises 1 and 4](../../roadmap.md#what-10-promises)
 - Links: [IFC-15](../../backlog/ifc.md#ifc-15-add-a-two-storey-ifc4-test-model), [IFC-04](../../backlog/ifc.md#ifc-04-build-groups-from-the-spatial-structure), [ADR 0009](../../decisions/0009-read-ifc-with-ifc-lite.md)
