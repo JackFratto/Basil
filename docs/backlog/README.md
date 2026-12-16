@@ -12,65 +12,77 @@ the same fields. Each epic file opens with its own dependency diagram.
 
 ## The path to 1.0
 
-Thick arrows mark the longest chain. Yellow nodes are a person's decision or approval. Every
-other node is work an agent can do once the nodes before it are done.
+**Next demonstration — open, sequence, reopen.** Starting with a two-storey IFC4, select
+the building, apply a one-day lag, scrub from the lower floor to both floors, undo, redo,
+save and reopen. The same elements, dates and links must be there. [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome)
+checks this in Chrome. [USR-04](users.md#usr-04-observe-first-playback-on-an-architects-own-model)
+checks where architects get stuck on their own exports.
+
+### Pick up next
+
+| Work | Start here | What this unlocks |
+|---|---|---|
+| Interviews | [USR-01 and USR-02](users.md) · Ask about the last real project and request two permitted exports of it | Test whether people need phasing and whether revisions keep element IDs |
+| Design review | Draft [MESH-01](mesh.md) alongside [SAVE-01](save.md). Get a person to review mesh storage in both | Geometry that can survive a reload |
+| First coding task | [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model), then [IFC-04](ifc.md#ifc-04-build-groups-from-the-spatial-structure) | Test storey membership and order before mesh work lands |
+| Independent coding task | [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) using the product reader from #7 | Measure revision risk before writing a merge algorithm |
+
+Check [open pull requests](https://github.com/JackFratto/Basil/pulls) before claiming work.
+[Jack's viewer overhaul](https://github.com/JackFratto/Basil/pull/4) touches panels, selection,
+rendering and the sample site. Coordinate changes there and check the resulting UI before
+implementing panel tasks. Sample terrain alone cannot verify survey placement.
+
+The diagram shows the first demonstration and revision. The index below lists dependencies
+for every task. A label describes readiness once those dependencies are met.
 
 ```mermaid
 graph LR
-  subgraph Decide["Decide (people)"]
-    SAVE01["SAVE-01 File format"]:::person
-    MESH01["MESH-01 Mesh plan"]:::person
-    IFC01["IFC-01 IFC library"]:::person
-    AGENT01["AGENT-01 Agent plan"]:::person
-    SITE01["SITE-01 Terrain input"]:::person
-    USR01["USR-01 Interviews"]:::person
-  end
-  FAC03["FAC-03 cargo-deny"] ==> IFC01
-  IFC01 ==> IFC02["IFC-02 List products"]
-  MESH01 ==> MESH02["MESH-02 Mesh type"]
-  MESH02 ==> IFC06["IFC-06 IFC to meshes"]
-  IFC02 ==> IFC06
-  MESH02 --> MESH04["MESH-04 Render meshes"]
-  IFC06 --> IFC07["IFC-07 Open IFC in viewer"]
+  MESH01["MESH-01 Plan"] --> MESH02["MESH-02 Mesh type"]
+  MESH02 --> MESH03["MESH-03 Pick"]
+  MESH02 --> MESH04["MESH-04 Draw"]
+  IFC15["IFC-15 Two storeys"] --> IFC04["IFC-04 Storeys"]
+  IFC04 --> IFC06["IFC-06 Build scene"]
+  IFC03["IFC-03 Types"] --> IFC06
+  IFC05["IFC-05 Properties"] --> IFC06
+  MESH02 --> IFC06
+  IFC06 --> IFC07["IFC-07 Open"]
+  MESH03 --> IFC07
   MESH04 --> IFC07
-  IFC06 ==> IFC10["IFC-10 Revision report"]
-  IFC10 ==> IFC11["IFC-11 Re-import plan"]:::person
-  IFC11 ==> IFC13["IFC-13 Re-import keeps sequence"]
-  SAVE01 --> SAVE02["SAVE-02 Save and load"]
-  SAVE02 --> SAVE04["SAVE-04 Open and save in viewer"]
-  SAVE02 --> SITE02["SITE-02 Project location"]
-  SITE02 --> SITE04["SITE-04 Real sun"]
-  SITE01 --> SITE06["SITE-06 Terrain plan"]
-  MESH02 --> SITE06
-  PHASE03["PHASE-03 Sequence action"] --> PHASE04["PHASE-04 Sequence in panel"]
-  AGENT01 --> AGENT03["AGENT-03 CLI"]
-  SAVE02 --> AGENT04["AGENT-04 CLI outline"]
-  AGENT03 --> AGENT04
-  AGENT04 --> AGENT06["AGENT-05, 06 MCP"]
-  SHARE01["SHARE-01 Read-only"] --> SHARE03["SHARE-03 Open from a link"]
-  SAVE02 --> SHARE03
-  USR01 -.-> SITE01
-  IFC07 --> PILOT["USR-03 Pilot, then 1.0"]:::person
-  SAVE04 --> PILOT
-  PHASE04 --> PILOT
-  SHARE03 --> PILOT
-  IFC13 ==> PILOT
-  classDef person fill:#fff3c4,stroke:#b58900
+  PHASE07["PHASE-07 Link rules"] --> PHASE03["PHASE-03 Sequence"]
+  PHASE03 --> PHASE04["PHASE-04 Panel"]
+  SAVE01["SAVE-01 Format"] --> SAVE02["SAVE-02 Save and load"]
+  SAVE02 --> SAVE03["SAVE-03 Round trip"]
+  SAVE02 --> SAVE04["SAVE-04 File controls"]
+  IFC07 --> PHASE08["PHASE-08 Replay saved IFC"]
+  PHASE04 --> PHASE08
+  SAVE04 --> PHASE08
+  SAVE03 --> PHASE08
+  IFC14["IFC-14 Compare IDs"] --> IFC10["IFC-10 Revision report"]
+  IFC06 --> IFC10
+  IFC10 --> IFC11["IFC-11 Merge plan"]
+  SAVE03 --> IFC11
+  IFC10 --> IFC12["IFC-12 Preview"]
+  IFC07 --> IFC12
+  IFC11 --> IFC13["IFC-13 Keep sequence"]
+  IFC12 --> IFC13
 ```
-
-Mesh geometry (MESH) is the long pole: IFC geometry, terrain and the pilot all wait on it, so
-its plan comes first. Reading IFC without geometry (IFC-02 to IFC-05) can proceed in parallel.
 
 ## Waves
 
-| Wave | Starts when | Tasks |
-|---|---|---|
-| 1 | Now | Agents: FAC-02 to FAC-06, FAC-10, PHASE-01, PHASE-03, PHASE-05, SHARE-01, SHARE-06, SHARE-08, and drafts of MESH-01 and FAC-07. People: USR-01, USR-02, FAC-01, SAVE-01, AGENT-01, SITE-01, SHARE-09 |
-| 2 | SAVE-01, MESH-01, IFC-01 and AGENT-01 are decided | SAVE-02 to SAVE-07, MESH-02, MESH-03, MESH-06 to MESH-09, IFC-02 to IFC-05, AGENT-02, AGENT-03, PHASE-02, PHASE-04, SHARE-02, SHARE-07, FAC-08, FAC-09 |
-| 3 | MESH-02 and SAVE-02 are done | MESH-04, MESH-05, IFC-06 to IFC-08, SITE-02 to SITE-05, SHARE-03 to SHARE-05, AGENT-04 to AGENT-06 |
-| 4 | IFC-06 and IFC-07 are done | IFC-09 to IFC-13, MESH-10, SITE-06, AGENT-08, then the USR-03 pilot |
+Use the rows to prioritize work. Independent tasks can start when their own dependencies
+are met. A demonstration needs evidence from the whole workflow.
 
-PHASE-06, AGENT-07 and SITE-07 are decisions taken when their inputs arrive.
+| Goal | Work to prioritize | Evidence |
+|---|---|---|
+| 1. Open a real building | MESH-01 to MESH-04, IFC-15 and IFC-03 to IFC-07. Start SAVE-01 and PHASE-07 alongside them | Select a known wall, verify its storey, dimensions from bounds and properties, and account for skipped products. A failed open leaves the prior project usable |
+| 2. Keep a sequence | SAVE-02 to SAVE-04, PHASE-03, PHASE-04, PHASE-08, USR-04 | Chrome replays the saved sequence. Report unaided completions, time to playback and the first obstacle on real models |
+| 3. Survive a revision | IFC-14 and USR-02 start now. Follow with IFC-10 to IFC-13 | Compare two exports, review losses, apply, verify surviving dates and links, then undo |
+| 4. Complete the [seven promises](../roadmap.md#what-10-promises) | PHASE-01 and PHASE-02 for alternate groupings, SITE and IFC-08 for placement, AGENT for delegation, SHARE for phone review, USR-03 for the pilot | Show each promise on a real project. Record failures and follow-up tasks |
+
+**Keep the first demonstration small.** Use the file picker, imported storeys, existing
+timeline and local files. Defer drag-and-drop, autosave, phase palettes and saved views.
+Use IFC-07's measurements to decide on a worker (IFC-09). Keep [MESH-10](mesh.md#mesh-10-hold-30-fps-on-a-20000-element-mesh-model)
+as a separate performance check. A small test model cannot establish large-model performance.
 
 ## Labels
 
@@ -96,7 +108,8 @@ sets it to `Done`.
 |---|---|---|---|---|---|
 | [USR-01](users.md) | Interview five architects about their last project | person | M | none | Todo |
 | [USR-02](users.md) | Collect real IFC exports for testing | person | S | none | Todo |
-| [USR-03](users.md) | Pilot Basil with three architects for a week | person | M | IFC-07, SAVE-04, PHASE-04, SHARE-03 | Todo |
+| [USR-03](users.md) | Pilot Basil with three architects for a week | person | M | PHASE-08, SHARE-03, SHARE-09 | Todo |
+| [USR-04](users.md#usr-04-observe-first-playback-on-an-architects-own-model) | Observe first playback on an architect's own model | person | M | IFC-07, PHASE-04 | Todo |
 | [FAC-01](factory.md) | Create the backlog labels and require CI before merging | person | S | none | Todo |
 | [FAC-02](factory.md) | Enforce the crate dependency rules with `cargo xtask check-arch` | agent-ready | S | none | Done (#5) |
 | [FAC-03](factory.md) | Check licenses and advisories with cargo-deny | agent-ready | S | none | Done (#5) |
@@ -121,23 +134,25 @@ sets it to `Done`.
 | [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Todo |
 | [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Todo |
 | [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Todo |
-| [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | S | SAVE-02 | Todo |
+| [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Todo |
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-06](save.md) | Open a file by dropping it on the viewport | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-07](save.md) | Expose save and load in the JavaScript API | agent-ready | S | SAVE-02 | Todo |
 | [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Done (#6) |
 | [IFC-02](ifc.md) | List the products in an IFC file | agent-ready | S | IFC-01, FAC-02 | Done (#7) |
 | [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Todo |
-| [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-02 | Todo |
+| [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Todo |
 | [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Todo |
-| [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-02, MESH-02 | Todo |
-| [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-04 | Todo |
+| [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |
+| [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
 | [IFC-08](ifc.md) | Place the model at its georeferenced coordinates | agent-ready | S | IFC-06, SITE-02 | Todo |
 | [IFC-09](ifc.md) | Parse IFC off the main thread | agent-ready | M | IFC-07 | Todo |
-| [IFC-10](ifc.md) | Report what changed between two IFC exports | agent-ready | S | IFC-05, IFC-06 | Todo |
+| [IFC-10](ifc.md) | Report what changed between two IFC exports | agent-ready | S | IFC-06, IFC-14 | Todo |
 | [IFC-11](ifc.md) | Plan merging a revised IFC into a project | needs-plan | S | IFC-10, SAVE-03 | Todo |
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |
-| [IFC-13](ifc.md) | Re-import a revised IFC, keeping the sequence | spec-change | M | IFC-11 | Todo |
+| [IFC-13](ifc.md) | Re-import a revised IFC, keeping the sequence | spec-change | M | IFC-11, IFC-12 | Todo |
+| [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) | Measure GlobalId overlap between exports | agent-ready | S | IFC-02 | Todo |
+| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Todo |
 | [SITE-01](site.md) | Choose the first terrain input | needs-decision | S | none | Todo |
 | [SITE-02](site.md) | Store the project's location | agent-ready | S | SAVE-02 | Todo |
 | [SITE-03](site.md) | Show survey coordinates on hover | agent-ready | S | SITE-02 | Todo |
@@ -147,18 +162,20 @@ sets it to `Done`.
 | [SITE-07](site.md) | Decide how terrain changes over time | needs-decision | S | SITE-06 | Todo |
 | [PHASE-01](phase.md) | Group the model by a property in one undoable step | agent-ready | S | none | Todo |
 | [PHASE-02](phase.md) | Offer Group by in the entity panel | agent-ready | S | PHASE-01 | Todo |
-| [PHASE-03](phase.md) | Sequence a group's children by elevation | agent-ready | S | none | Todo |
+| [PHASE-03](phase.md) | Sequence a group's children by elevation | agent-ready | S | PHASE-07 | Todo |
 | [PHASE-04](phase.md) | Offer Sequence in the panel | agent-ready | S | PHASE-03 | Todo |
 | [PHASE-05](phase.md) | Color the model by phase | agent-ready | S | none | Todo |
 | [PHASE-06](phase.md) | Decide whether 1.0 needs durations and start-to-start links | needs-decision | S | USR-01 | Todo |
+| [PHASE-07](phase.md#phase-07-decide-how-to-link-storeys-at-building-scale) | Decide how to link storeys at building scale | needs-decision | S | none | Todo |
+| [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome) | Replay a saved IFC sequence in Chrome | agent-ready | S | IFC-07, PHASE-04, SAVE-03, SAVE-04 | Todo |
 | [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Todo |
 | [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Todo |
 | [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Todo |
 | [AGENT-04](agent.md) | Print a project's outline from the command line | agent-ready | S | AGENT-03, SAVE-02 | Todo |
 | [AGENT-05](agent.md) | Serve read-only MCP tools | agent-ready | M | AGENT-02, AGENT-04 | Todo |
-| [AGENT-06](agent.md) | Let MCP clients edit with undo | agent-ready | M | AGENT-05 | Todo |
+| [AGENT-06](agent.md) | Let MCP clients edit with undo | agent-ready | M | AGENT-05, PHASE-03 | Todo |
 | [AGENT-07](agent.md) | Decide how a change records that a model made it | needs-decision | S | AGENT-01 | Todo |
-| [AGENT-08](agent.md) | Measure whether a model can phase a real building | needs-plan | S | AGENT-06, PHASE-03, IFC-06 | Todo |
+| [AGENT-08](agent.md) | Measure whether a model can phase a real building | needs-plan | S | AGENT-06, IFC-06 | Todo |
 | [SHARE-01](share.md) | Refuse edits in a read-only session | agent-ready | S | none | Todo |
 | [SHARE-02](share.md) | Hide editing controls in read-only mode | agent-ready | S | SHARE-01 | Todo |
 | [SHARE-03](share.md) | Open a project from a link | agent-ready | S | SAVE-02, SHARE-02 | Todo |

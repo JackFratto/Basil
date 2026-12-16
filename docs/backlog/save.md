@@ -85,7 +85,8 @@ tests check it.
 **Acceptance criteria**
 - [ ] A new invariant in the registry: saving then loading reproduces every entity, group,
       system, lifespan and link exactly
-- [ ] A property test checks it against randomized scenes
+- [ ] A property test checks it against randomized scenes. Include indexed geometry
+      and IFC properties once available, with a nonzero world origin (ADR 0003)
 - [ ] `cargo xtask bless` regenerates `docs/invariants.md`
 - [ ] Must not: change other invariants
 
@@ -99,7 +100,7 @@ the invariant.
 ### SAVE-04: Open and save project files in the viewer
 
 - Labels: agent-ready
-- Size: S
+- Size: M
 - Depends on: SAVE-02
 - Why: promise 2, in the app architects use.
 
@@ -107,16 +108,22 @@ the invariant.
 sample** replaces the hard-coded startup project.
 
 **Acceptance criteria**
-- [ ] Three toolbar buttons: Open (file picker), Save (download) and New from sample
-- [ ] Opening a project clears undo history, and the viewer says so
+- [ ] Offer Open (file picker), Save (download) and New from sample. Share one Open
+      control with IFC-07 when both exist
+- [ ] Confirm before replacing unsaved edits. Only a successful replacement clears
+      history. Show that effect before confirmation
+- [ ] Restore the loaded project's timeline without inheriting the sample's fixed range
 - [ ] A WebDriver test saves the project, opens the downloaded file, and finds a known element
       with its dates
-- [ ] Must not: change the sample project's contents
+- [ ] Must not: lose the current project or its undo history on cancel, corrupt input or
+      an unsupported version. Test all three with an unsaved edit, check the error for
+      invalid files and retry successfully. Keep the sample contents unchanged
 
 **Out of scope.** Drag and drop (SAVE-06); autosave (SAVE-05).
 
 **Pointers.** `apps/viewer/src/app.rs` (`load_project`, `run`); the toolbar in
-`apps/viewer/index.html`; `crates/basil-web/src/viewer.rs`; `apps/viewer/tests/browser.rs`.
+`apps/viewer/index.html`, `apps/viewer/Cargo.toml`, `crates/basil-web/src/viewer.rs`,
+`crates/basil-session/src/lib.rs` (history and playback) and `apps/viewer/tests/browser.rs`.
 
 **Done when.** `cargo xtask lint`, `cargo xtask test --native` and `cargo xtask test --browser`
 pass, and the pull request shows a screenshot of the toolbar.
