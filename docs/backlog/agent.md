@@ -18,7 +18,7 @@ graph TD
   AGENT05 --> AGENT06["AGENT-06 MCP edits with undo"]
   AGENT01 --> AGENT07["AGENT-07 Who made a change (person)"]
   AGENT06 --> AGENT08["AGENT-08 Phasing eval"]
-  PHASE03["PHASE-03 Sequence action"]:::ext --> AGENT08
+  PHASE03["PHASE-03 Sequence action"]:::ext --> AGENT06
   IFC06["IFC-06 IFC meshes"]:::ext --> AGENT08
   classDef ext stroke-dasharray: 5 5
 ```
@@ -152,7 +152,7 @@ outline, one entity's details, and the list of commands.
 
 - Labels: agent-ready
 - Size: M
-- Depends on: AGENT-05
+- Depends on: AGENT-05, PHASE-03
 - Why: promise 5. The plan's goal is that "an MCP client can load the sample project, list its
   entities, move one and undo the move".
 
@@ -162,8 +162,9 @@ through the session, and undo what they did.
 **Acceptance criteria**
 - [ ] Edit tools go through `Session` like a person's edits, so invariants and undo apply
       (ADR 0007, point 1)
-- [ ] A scripted test loads the sample, moves an element, undoes the move, and checks the pose
-      is back where it started
+- [ ] A scripted test loads the sample, sequences a group's children, compares dates and
+      links with the same action in a session, then undoes it and verifies restoration
+- [ ] Retain the plan's move and undo check on an element's pose
 - [ ] A refused command (for example a link that would close a cycle, SCH-002) returns the
       engine's error to the client, and changes nothing
 - [ ] The server can save the project when asked, and never saves on its own
@@ -206,7 +207,7 @@ shows a transcript of a model phasing the sample.
 
 - Labels: needs-plan
 - Size: S
-- Depends on: AGENT-06, PHASE-03, IFC-06
+- Depends on: AGENT-06, IFC-06
 - Why: opportunity 3's riskiest assumption, that a model can propose a credible first sequence
   from storeys and types, is untested (graded Assumed).
 

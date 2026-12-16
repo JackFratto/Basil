@@ -56,12 +56,12 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | Epic | What the architect gets | Promise | First step |
 |---|---|---|---|
 | [USR](backlog/users.md) Talk to architects | Evidence from real users instead of desk research | All | Five interviews (a person) |
-| [FAC](backlog/factory.md) Factory groundwork | Nothing directly: agents can work faster and more safely | All | Architecture and license checks, before new dependencies arrive |
+| [FAC](backlog/factory.md) Factory groundwork | Agents can work faster and more safely | All | Require CI before merging (FAC-01). Architecture and license checks landed in #5 |
 | [MESH](backlog/mesh.md) Mesh geometry | Nothing yet, but it is the long pole: IFC and terrain draw through it | 1, 3 | Plan mesh geometry |
 | [SAVE](backlog/save.md) Projects that persist | Work that survives a reload | 2 | Decide the file format |
-| [IFC](backlog/ifc.md) Open the architect's model | Their own building, not boxes | 1, 6 | Decide the IFC library, then read products before geometry exists |
+| [IFC](backlog/ifc.md) Open the architect's model | Their own building | 1, 6 | Product listing landed in #7. Check identity across exports and read storeys |
 | [SITE](backlog/site.md) Put it on its site | The building on its land | 3 | Store the project's location, then light it with the real sun. Terrain waits on the first input (the [terrain plan](plans/active/terrain-and-survey.md)) |
-| [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Group by a property, and sequence by elevation, on the sample project today |
+| [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Decide how to link storeys, then test the action on the sample |
 | [AGENT](backlog/agent.md) Let a model do the work | Describe it; a model does it | 5 | Approve the [agent command surface plan](plans/active/agent-command-surface.md) |
 | [SHARE](backlog/share.md) Share a live link | A link instead of a video | 7 | Read-only mode, and touch input |
 
@@ -70,19 +70,21 @@ roadmap is missing one: add it here in a pull request.
 
 ## Order
 
-1. **Now, in parallel.** People run the interviews and make the first decisions: the file
-   format, the IFC library, and approving the mesh and agent plans. Agents take the
-   `agent-ready` tasks that wait on nothing: factory checks, grouping and sequencing on the
-   sample, color by phase, read-only mode and touch input.
-2. **Then MESH, SAVE and the first IFC slices.** Mesh geometry is the long pole: IFC geometry,
-   terrain and the pilot wait on it. Reading IFC products, storeys and properties needs no
-   geometry, so it runs alongside.
-3. **Then SITE, AGENT and SHARE**, which are independent of each other, while IFC reaches the
-   viewer and revisions. The interviews decide which goes first.
-4. **Pilot.** Three architects use Basil on a live project for a week, before 1.0 is called
-   done.
+**First demonstration.** An architect opens a two-storey IFC4 in the browser, selects the
+building, sequences its storeys, plays it, then saves and reopens the same sequence. Use the
+imported tree directly. Measure time to playback and where people need help. This tests the
+[first research opportunity](research/2026-12-architects-draft-to-construction.md#opportunities)
+before committing to more controls.
 
-The [backlog](backlog/README.md#waves) breaks these into waves of tasks.
+**First revision.** Test GlobalId overlap on paired exports as soon as they are available.
+Once the first demonstration works, show what changed on a revised export, apply it, check
+that the architect's work survived and undo it. A matching ID alone cannot prove this.
+
+**Complete 1.0.** Use the interviews and first sessions to order real site placement,
+delegated phasing and phone sharing. Run the week-long pilot with three architects once
+they can share their work. Record evidence for all seven promises before calling 1.0 done.
+
+The [backlog](backlog/README.md#waves) lists the next tasks and what to demonstrate at each step.
 
 After 1.0, the research points to: help with construction documents, model pre-checks before
 permit submittal, P6 export for the contractor, and clash detection.

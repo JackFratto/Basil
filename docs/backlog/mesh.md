@@ -268,12 +268,13 @@ shows a blackprint of a mesh group.
 unless it says otherwise) in Chrome.
 
 **Acceptance criteria**
-- [ ] A stress model generator (for example in `basil-sample`) builds 20,000 mesh elements of
-      realistic size
-- [ ] The pull request reports frame times before and after any optimization, on stated
-      hardware
-- [ ] The budget holds, or the pull request files the remaining work as tasks
-- [ ] Must not: lower visual quality without saying so
+- [ ] A deterministic generator builds 20,000 mesh elements. Record the triangle count,
+      viewport, mode, Chrome version and hardware so another person can repeat the run
+- [ ] Repeat the same 30-second orbit after warm-up three times. Report median and
+      95th percentile frame times for each run before and after any optimization
+- [ ] Meet MESH-01's budget on each run. For a 30 fps target use a 95th percentile
+      frame time of at most 33.34 ms. Keep this task open on a miss
+- [ ] Must not: lower visual quality, hide elements or count idle frames to pass
 
 **Out of scope.** Level-of-detail streaming.
 
