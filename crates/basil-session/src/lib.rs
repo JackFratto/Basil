@@ -9,6 +9,8 @@
 //!   arrow-key **nudges**,
 //! - the **Insert** tool: a ready-made element from the [`catalog`] (doorway, column, strut,
 //!   duct, ...) follows the pointer over surfaces, snapping, until a click places it,
+//! - the **Draw** tool ([`draw`]): shape a floor, roof, wall, column or mass in three clicks
+//!   (a corner, the opposite corner, the height) on a snapping grid,
 //! - **building systems**: adding and recoloring them, and coloring the model by them,
 //! - **editing** with **undo/redo**: gizmo drags (one whole drag per step), details, groups and
 //!   install logic, each recorded as the commands that revert and re-apply it,
@@ -27,6 +29,7 @@ pub mod annotate;
 pub mod blueprint;
 pub mod catalog;
 pub mod describe;
+pub mod draw;
 pub mod kind;
 pub mod select;
 pub mod sequence;
@@ -36,6 +39,7 @@ pub use action::{
 };
 pub use annotate::{Dimension, DimensionLabel};
 pub use basil_core::snap::SnapKind;
+pub use draw::{DrawState, DrawStep};
 pub use kind::Kind;
 pub use select::{Marquee, SelectMode};
 
@@ -73,6 +77,7 @@ pub const DEFAULT_PLAYBACK_RATE: f64 = 20.0 * 86_400.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub selection: bool,
+    /// The edit tool, the Insert or Draw tool starting or stopping, or the Draw tool's step.
     pub tool: bool,
     /// View mode, system colors, grid or background.
     pub view: bool,
@@ -336,10 +341,14 @@ pub struct Session {
     /// The object snap in use by a drag or placement.
     snap: Option<Snap>,
     placing: Option<Placement>,
+    /// The Draw tool, while it is on.
+    drawing: Option<draw::Drawing>,
     /// The elements the last undo step nudged (arrow keys), so held keys make one step.
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
     last_asset: &'static Asset,
+    /// What the Draw key draws (the last asset chosen).
+    last_draw: &'static Asset,
 }
 
 impl Default for Session {
@@ -380,8 +389,10 @@ impl Session {
             recording: false,
             snap: None,
             placing: None,
+            drawing: None,
             nudging: None,
             last_asset: catalog::block(),
+            last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
         }
     }
 
@@ -522,6 +533,12 @@ impl Session {
 
     // ------------------------------------------------------------------ interactive input
 
+    /// True while the Insert or Draw tool is on: clicks place or draw, and nothing is hovered,
+    /// box-selected or dragged by the gizmo.
+    fn building(&self) -> bool {
+        self.placing.is_some() || self.drawing.is_some()
+    }
+
     /// Route pointer and key input: gizmo handles first, then selecting (a click, or a box
     /// dragged out with the primary button) and hover, then camera navigation. Engine events go
     /// to the [`Outbox`].
@@ -530,7 +547,7 @@ impl Session {
         if let InputEvent::PointerDown { .. } = event {
             self.set_hover(None, None);
         }
-        if self.placing.is_none()
+        if !self.building()
             && let Some(result) = self.manipulate(event)
         {
             return result;
@@ -542,18 +559,20 @@ impl Session {
                 button,
                 modifiers,
             } => {
-                // Alt + the primary button orbits instead.
-                let selects = button == PointerButton::Primary && !modifiers.alt;
-                self.pointer.press = selects.then_some((x, y));
+                // Alt + the primary button orbits instead, except that a click still places or
+                // draws (freely, as Alt turns snapping off).
+                let clicks =
+                    button == PointerButton::Primary && (!modifiers.alt || self.building());
+                self.pointer.press = clicks.then_some((x, y));
                 self.pointer.press_shift = modifiers.shift;
             }
             InputEvent::PointerMove { x, y, .. }
-                if self.pointer.buttons == 0 && self.placing.is_none() =>
+                if self.pointer.buttons == 0 && !self.building() =>
             {
                 self.hover_at(x, y);
             }
             // Past the click slop, a primary press drags out a selection box.
-            InputEvent::PointerMove { x, y, .. } if self.placing.is_none() => {
+            InputEvent::PointerMove { x, y, .. } if !self.building() => {
                 if let Some(from) = self.pointer.press
                     && (self.marquee.is_some() || (x - from.0).hypot(y - from.1) > CLICK_SLOP)
                 {
@@ -588,6 +607,8 @@ impl Session {
             {
                 if self.placing.is_some() {
                     self.insert_at(x, y)?;
+                } else if self.drawing.is_some() {
+                    self.draw_click(x, y)?;
                 } else {
                     let hit = self.engine.pick_entity(x, y, ghosts);
                     match (hit, self.pointer.press_shift) {
@@ -604,15 +625,17 @@ impl Session {
         // pointer (so ⌥ right after a click shows that element's dimensions).
         if matches!(event, InputEvent::PointerUp { .. })
             && self.pointer.buttons == 0
-            && self.placing.is_none()
+            && !self.building()
             && self.drag.is_none()
             && let Some((x, y)) = self.pointer.at
         {
             self.hover_at(x, y);
         }
-        // The pointer, or the camera under it, moved: follow with the placement preview.
-        if self.placing.is_some() && self.pointer.buttons == 0 {
+        // The pointer, or the camera under it, moved: follow with the placement preview or the
+        // drawing.
+        if self.pointer.buttons == 0 {
             self.update_placement();
+            self.update_draw();
         }
         Ok(())
     }
@@ -659,9 +682,8 @@ impl Session {
     pub fn pointer_left(&mut self) {
         self.set_hover(None, None);
         self.pointer.at = None;
-        if self.placing.is_some() {
-            self.update_placement();
-        }
+        self.update_placement();
+        self.update_draw();
         if self.handle_hover.take().is_some() {
             self.outbox.changes.cursor = true;
             self.engine.request_redraw();
@@ -672,9 +694,8 @@ impl Session {
     pub fn tick(&mut self, dt: f64) -> Result<(), EngineError> {
         if self.engine.wants_ticks() {
             self.navigate(&InputEvent::Tick { dt })?;
-            if self.placing.is_some() {
-                self.update_placement();
-            }
+            self.update_placement();
+            self.update_draw();
         }
         if self.playback.playing {
             let Some((_, end)) = self.schedule_range() else {
@@ -920,7 +941,7 @@ impl Session {
     }
 
     pub fn cursor(&self) -> Cursor {
-        if self.placing.is_some() {
+        if self.building() {
             Cursor::Place
         } else if self.drag.is_some() {
             Cursor::Dragging
@@ -1661,6 +1682,8 @@ impl Session {
             Action::ClearSelection => {
                 if self.placing.is_some() {
                     self.cancel_insert();
+                } else if self.drawing.is_some() {
+                    self.cancel_draw();
                 } else {
                     self.select(None);
                     self.select_group(None);
@@ -1675,6 +1698,20 @@ impl Session {
             }
             Action::InsertAsset { asset } => {
                 if !self.begin_insert_asset(asset) {
+                    return Err(EngineError::InvalidEdit {
+                        reason: format!("no asset called {asset:?} in the catalog"),
+                    });
+                }
+            }
+            Action::Draw => {
+                if self.drawing.is_some() {
+                    self.cancel_draw();
+                } else {
+                    self.begin_draw();
+                }
+            }
+            Action::DrawAsset { asset } => {
+                if !self.begin_draw_asset(asset) {
                     return Err(EngineError::InvalidEdit {
                         reason: format!("no asset called {asset:?} in the catalog"),
                     });
@@ -1772,7 +1809,7 @@ impl Session {
         FrameData::from_engine(&self.engine, &self.view)
     }
 
-    /// Flat overlay layers: placement preview, drag guide, gizmo, snap marker.
+    /// Flat overlay layers: placement preview or drawing, drag guide, gizmo, snap marker.
     fn sketch(&self) -> Vec<Vec<FlatTri>> {
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let mut layers = Vec::new();
@@ -1786,7 +1823,8 @@ impl Session {
         if let Some(pose) = self.placing.and_then(|p| p.preview) {
             layer(&mut layers, &|s| preview_box(s, &pose));
         }
-        if self.placing.is_none()
+        layers.extend(self.draw_layers(&obs, &vp));
+        if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
             let mut pen = Inked::new(&obs, &vp);
@@ -1840,8 +1878,13 @@ impl Session {
 
     /// What the gizmo drag in progress has done so far, as text for a readout beside the
     /// pointer: "X +1.20 m" along an arrow, both axes for a plane square, "Z +30°" around a
-    /// ring, "W +450 mm" for a stretched face (W, D, H: the element's own X, Y, Z sizes).
+    /// ring, "W +450 mm" for a stretched face (W, D, H: the element's own X, Y, Z sizes). With
+    /// the Draw tool, its grid ("500 mm grid"), footprint ("6.00 m × 4.50 m") or height
+    /// ("H +3.00 m").
     pub fn gizmo_readout(&self) -> Option<GizmoReadout> {
+        if self.drawing.is_some() {
+            return self.draw_readout();
+        }
         let d = self.drag?;
         let now = self.selection_pose()?;
         let (x, y) = self.pointer.at?;
@@ -2010,6 +2053,7 @@ impl Session {
             return false;
         };
         self.last_asset = asset;
+        self.cancel_draw();
         self.finish_drag();
         self.set_hover(None, None);
         self.handle_hover = None;
@@ -2181,6 +2225,22 @@ impl Session {
         pose: Pose,
         host: Option<EntityId>,
     ) -> Result<EntityId, EngineError> {
+        let id = self.add_element(asset, pose, host, "Insert")?;
+        self.cancel_insert();
+        self.select(Some(id));
+        self.set_tool(Tool::Move);
+        Ok(id)
+    }
+
+    /// Add a new `asset` element with `pose` as one undoable step ("`verb` Doorway 3"): numbered
+    /// after the asset, installed on the current day, in the selected group or else `host`'s.
+    fn add_element(
+        &mut self,
+        asset: &Asset,
+        pose: Pose,
+        host: Option<EntityId>,
+        verb: &str,
+    ) -> Result<EntityId, EngineError> {
         let scene = self.engine.scene();
         let id = EntityId(
             scene
@@ -2205,12 +2265,9 @@ impl Session {
             end: None,
         };
         self.edit(
-            &format!("Insert {name}"),
+            &format!("{verb} {name}"),
             &[Command::UpsertEntities { entities: vec![e] }],
         )?;
-        self.cancel_insert();
-        self.select(Some(id));
-        self.set_tool(Tool::Move);
         Ok(id)
     }
 

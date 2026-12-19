@@ -31,3 +31,5 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   (approved; implemented, awaiting review)
 - [Fast group moves](active/fast-group-moves.md): dragging many elements costs only the move
   itself, proven with a benchmark (approved; implemented, awaiting review)
+- [Draw tool](active/draw-tool.md): shape floors, roofs and structure in three clicks on a
+  snapping grid, Esc to cancel (implemented at the user's request; plan awaiting approval)

@@ -342,7 +342,7 @@ impl Panel {
         } else {
             self.viewer.tool()
         };
-        let inserting = self.viewer.session().is_inserting();
+        let inserting = self.viewer.session().is_inserting() || self.viewer.session().is_drawing();
         for t in Tool::ALL {
             let b: HtmlButtonElement = el(tool_button(t));
             b.set_disabled(count == 0 || (count > 1 && t != Tool::Move));

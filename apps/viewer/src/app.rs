@@ -502,6 +502,9 @@ pub async fn run() -> Result<(), String> {
             if c.selection || c.tool {
                 panel.update_tools();
             }
+            if c.tool {
+                crate::draw::sync(&v.session());
+            }
             if c.history {
                 panel.update_history();
             }
@@ -620,6 +623,7 @@ pub async fn run() -> Result<(), String> {
     listeners.push(on_click("detail-zoom", perform(Action::FrameSelection)));
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));
     listeners.extend(crate::catalog::install(&viewer));
+    listeners.extend(crate::draw::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
         let v = viewer.clone();
@@ -819,6 +823,11 @@ fn hotkeys(
                     panel.clear_group();
                     if crate::catalog::is_open() {
                         crate::catalog::set_open(false);
+                        e.prevent_default();
+                        return;
+                    }
+                    if crate::draw::is_open() {
+                        crate::draw::set_open(false);
                         e.prevent_default();
                         return;
                     }
@@ -1208,6 +1217,35 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
     set(
         "inserting",
         Closure::<dyn Fn() -> bool>::new(move || v.session().is_inserting()).into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "drawing",
+        Closure::<dyn Fn() -> bool>::new(move || v.session().is_drawing()).into_js_value(),
+    );
+    // The Draw tool: { asset, step (1–3), grid, point, min, max } or null.
+    let v = viewer.clone();
+    set(
+        "drawState",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.session().draw_state().map_or(JsValue::NULL, |d| {
+                let o = js_sys::Object::new();
+                let put = |k: &str, val: JsValue| {
+                    let _ = js_sys::Reflect::set(&o, &k.into(), &val);
+                };
+                let xyz = |p: DVec3| -> JsValue {
+                    js_sys::Array::of3(&p.x.into(), &p.y.into(), &p.z.into()).into()
+                };
+                put("asset", d.asset.id.into());
+                put("step", (d.step.number() as f64).into());
+                put("grid", d.grid.into());
+                put("point", d.point.map_or(JsValue::NULL, xyz));
+                put("min", d.bounds.map_or(JsValue::NULL, |b| xyz(b.min)));
+                put("max", d.bounds.map_or(JsValue::NULL, |b| xyz(b.max)));
+                o.into()
+            })
+        })
+        .into_js_value(),
     );
     let v = viewer.clone();
     set(

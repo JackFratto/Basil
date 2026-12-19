@@ -129,10 +129,11 @@ cargo xtask dev     # http://localhost:5173 with live reload
 | (while dragging) | Snaps on: moves (and stretched faces) click onto other elements' corners, edge midpoints and face centers, else 0.1 m steps; rotations 15°, sizes 0.1 m. Hold **Alt** to drag freely |
 | ← → ↑ ↓ / Page Up, Page Down | Nudge the selection 0.1 m (Shift: 1 m) across the view / up and down |
 | I | Insert another of the last element chosen from the Insert catalog (a 1 m block at first); click to place it (Esc cancels) |
+| B | Draw another of the last element chosen from the Draw menu (a floor slab at first): click a corner, the opposite corner, then the height (Esc cancels at any step; hold Alt to draw freely) |
 | Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
-| Esc | Close the menu of panels, else cancel Insert, else clear the selection |
+| Esc | Close the menu of panels, else cancel Insert or Draw, else clear the selection |
 | L | Collapse / open the slot showing the Sequence |
 | ⌘/Ctrl + wheel over the sequence | Zoom its time axis |
 | ⌘G / Ctrl+G | New group, inside the selected one (opens the Entities slot to name it) |
@@ -307,6 +308,21 @@ numbered after its kind ("Doorway 2"), installs on the current date, joins the s
 the group of what it was placed on), and is selected with the move tool, so its size (W × D × H,
 which keeps it resting where it is), system, material, dates and group are right there in the
 editor.
+
+**Draw** (beside Insert, or **B**) shapes an element to size in three clicks, like a build mode:
+pick a floor, roof, wall, column, beam or plain mass from its menu, then click a corner on
+whatever is under the pointer (an element's top, the terrain or the ground), the opposite corner
+of its footprint on that level, and finally its height, measured up the vertical through that
+corner. A grid fades in around the pointer and every point snaps to it, or to other elements'
+corners, edge midpoints and face centers; the cell grows as you zoom out so it stays a
+comfortable size on screen (0.1 m to 10 m), and is fixed, lined up with the first corner, once
+you click. The outline always shows what the next click makes, and a readout beside the pointer
+gives the grid, then the footprint ("6.00 m × 4.50 m"), then the height. A footprint drawn as a
+line takes the element's standard thickness about it (a wall along its centerline), one drawn as
+a point its standard footprint (a column), and a third click without lifting the height its
+standard height (a slab's thickness). The new element is priced like an inserted one, selected,
+and one undo step; the tool stays on for the next. **Esc** cancels at any step; Alt draws freely
+(`basil_session::draw`, or `{ type: "drawAsset", asset: "wall" }` from scripts).
 
 **Scaling stretches one face** (SCL-001): the Scale tool has a grip on each of the six faces,
 along the element's own axes. Dragging one moves that face only; the opposite face stays exactly

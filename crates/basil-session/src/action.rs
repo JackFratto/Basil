@@ -51,6 +51,13 @@ pub enum Action {
     InsertAsset {
         asset: String,
     },
+    /// Start (or cancel) the Draw tool with the last element chosen (a floor slab at first):
+    /// click a corner, the opposite corner, then the height. Esc cancels.
+    Draw,
+    /// Start the Draw tool with a catalog asset (`"slab"`, `"roof"`, `"wall"`, ...).
+    DrawAsset {
+        asset: String,
+    },
     /// Move the selection one step (Shift: a large step).
     Nudge {
         direction: NudgeDirection,
@@ -125,6 +132,8 @@ impl Action {
                 | Action::Axonometric { .. }
                 | Action::Insert
                 | Action::InsertAsset { .. }
+                | Action::Draw
+                | Action::DrawAsset { .. }
                 | Action::DeleteSelection
                 | Action::DuplicateSelection
         )
@@ -239,7 +248,7 @@ pub struct Keymap {
 impl Default for Keymap {
     /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
     /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
-    /// G cycle edit tool · I insert · arrows / Page Up / Page Down nudge the selection (Shift:
+    /// G cycle edit tool · I insert · B draw · arrows / Page Up / Page Down nudge the selection (Shift:
     /// 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it · Esc deselect · H hide the
     /// selection · Shift+H
     /// show all · Ctrl/⌘+Z undo · Ctrl/⌘+Shift+Z or Ctrl/⌘+Y redo.
@@ -295,6 +304,7 @@ impl Default for Keymap {
                 bind(k("KeyH").shift(false), Action::HideSelection),
                 bind(k("KeyH").shift(true), Action::ShowAll),
                 bind(k("KeyI"), Action::Insert),
+                bind(k("KeyB"), Action::Draw),
                 bind(k("Delete"), Action::DeleteSelection),
                 bind(k("Backspace"), Action::DeleteSelection),
                 bind(k("KeyD").command(), Action::DuplicateSelection),
