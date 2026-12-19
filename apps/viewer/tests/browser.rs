@@ -3327,6 +3327,11 @@ async fn panels_swap_from_their_icon() {
             .await,
         json!(true)
     );
+    // Play from day 0. The reload put the viewer 40 schedule days (2 s of playback) before the
+    // end, and a busy CI runner can take that long between the two presses below: playback
+    // stops at the end, and the second Space starts it again from the beginning, before `t0`.
+    page.ruler().await.send_keys(Key::Home).await.unwrap();
+    page.frames(1).await;
     // L finds the sequence wherever it is; Space still plays with it collapsed.
     page.focus_canvas().await;
     page.press("l").await;
