@@ -2731,6 +2731,121 @@ async fn moves_snap_onto_other_elements_and_arrow_keys_nudge() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn draw_shapes_a_roof_in_three_clicks_and_esc_cancels() {
+    let page = open().await;
+    let count = page.hook("entityCount()").await.as_f64().unwrap();
+    let hidden = |id: &str| format!("return document.getElementById('{id}').hidden");
+    // Draw opens a menu of floors, roofs and structure.
+    page.click_css("#draw").await;
+    assert_eq!(page.js(&hidden("draw-menu")).await, json!(false));
+    let ids = page
+        .js("return [...document.querySelectorAll('#draw-menu [data-draw]')].map(b => b.dataset.draw)")
+        .await;
+    assert_eq!(
+        ids,
+        json!(["slab", "roof", "wall", "column", "beam", "block"])
+    );
+    page.click_css("#draw-menu [data-draw=roof]").await;
+    assert_eq!(page.js(&hidden("draw-menu")).await, json!(true));
+    assert_eq!(page.hook("drawing()").await, json!(true));
+    assert_eq!(
+        page.text("draw").await.trim(),
+        "Roof",
+        "the button names it"
+    );
+    assert_eq!(page.js(&hidden("draw-hint")).await, json!(false));
+    let now = "return document.querySelector('#draw-hint li.now').dataset.step";
+    assert_eq!(page.js(now).await, json!("1"));
+
+    // 1. A corner on the roof slab, on its level.
+    let slab = page.pose("Roof slab").await;
+    let top = slab.origin.z + slab.size.z / 2.0;
+    let spot = |fx: f64, fy: f64| {
+        DVec3::new(
+            slab.origin.x + slab.size.x * fx,
+            slab.origin.y + slab.size.y * fy,
+            top,
+        )
+    };
+    let a = page.screen_of_point(spot(-0.3, -0.3)).await;
+    page.move_canvas(a).await;
+    page.frames(2).await;
+    assert_eq!(
+        page.js("return document.getElementById('viewport').style.cursor")
+            .await,
+        json!("crosshair")
+    );
+    let state = page.hook("drawState()").await;
+    assert_eq!(state["step"], json!(1));
+    assert!(
+        page.text("gizmo-readout").await.ends_with("grid"),
+        "the grid size beside the pointer"
+    );
+    page.click_canvas(a.0, a.1).await;
+    assert_eq!(page.js(now).await, json!("2"));
+    // 2. The opposite corner: a flat footprint on that level.
+    let b = page.screen_of_point(spot(0.2, 0.15)).await;
+    page.move_canvas(b).await;
+    let state = page.hook("drawState()").await;
+    let level = state["min"][2].as_f64().unwrap();
+    assert_eq!(state["max"][2].as_f64().unwrap(), level, "flat: {state}");
+    assert!(state["max"][0].as_f64().unwrap() > state["min"][0].as_f64().unwrap() + 1.0);
+    page.click_canvas(b.0, b.1).await;
+    assert_eq!(page.js(now).await, json!("3"));
+    // 3. Up the screen for the height.
+    let c = (b.0, b.1 - 50.0);
+    page.move_canvas(c).await;
+    page.frames(2).await;
+    let state = page.hook("drawState()").await;
+    let height = state["max"][2].as_f64().unwrap() - level;
+    assert!(height > 0.3, "{state}");
+    assert!(page.text("gizmo-readout").await.starts_with("H +"));
+    page.save_screenshot("draw.png").await;
+    page.click_canvas(c.0, c.1).await;
+    assert_eq!(
+        page.hook("entityCount()").await.as_f64().unwrap(),
+        count + 1.0
+    );
+    assert_eq!(page.hook("selectionName()").await, json!("Roof 1"));
+    let roof = page.pose("Roof 1").await;
+    assert!((roof.origin.z - roof.size.z / 2.0 - level).abs() < 1e-6);
+    assert!((roof.size.z - height).abs() < 1e-6);
+    assert_eq!(
+        page.hook("property('Roof 1', 'system')").await,
+        json!("Structural")
+    );
+    // The tool starts over for the next one.
+    assert_eq!(page.hook("drawing()").await, json!(true));
+    assert_eq!(page.js(now).await, json!("1"));
+
+    // Esc cancels a draw part-way, and leaves the tool.
+    page.move_canvas(a).await;
+    page.click_canvas(a.0, a.1).await;
+    assert_eq!(page.hook("drawState()").await["step"], json!(2));
+    page.press(ESCAPE).await;
+    assert_eq!(page.hook("drawing()").await, json!(false));
+    assert_eq!(page.js(&hidden("draw-hint")).await, json!(true));
+    assert_eq!(page.text("draw").await.trim(), "Draw");
+    assert_eq!(
+        page.hook("entityCount()").await.as_f64().unwrap(),
+        count + 1.0,
+        "nothing more made"
+    );
+    assert_eq!(
+        page.hook("selectionName()").await,
+        json!("Roof 1"),
+        "Esc only cancelled the draw"
+    );
+    // B draws another of the last one chosen.
+    page.press("b").await;
+    assert_eq!(page.hook("drawState()").await["asset"], json!("roof"));
+    page.press(ESCAPE).await;
+    assert_eq!(page.hook("drawing()").await, json!(false));
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn insert_places_an_element_and_delete_removes_it() {
     let page = open().await;
     let count = page.hook("entityCount()").await.as_f64().unwrap();

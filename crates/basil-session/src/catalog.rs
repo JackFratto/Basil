@@ -82,6 +82,7 @@ const TIMBER: Appearance = Appearance::new([0.62, 0.42, 0.25], 0.7, 0.0);
 const GLAZING: Appearance = Appearance::glass([0.78, 0.88, 0.92], 0.1);
 const ENCLOSURE: Appearance = Appearance::new([0.52, 0.55, 0.58], 0.5, 0.6);
 const SAFETY: Appearance = Appearance::new([0.95, 0.74, 0.12], 0.45, 0.1);
+const ROOFING: Appearance = Appearance::new([0.40, 0.41, 0.44], 0.85, 0.0);
 const PLAIN: Appearance = Appearance::new([0.74, 0.73, 0.70], 0.8, 0.0);
 
 /// One catalog row.
@@ -205,6 +206,18 @@ pub const CATALOG: &[Asset] = &[
         2600.0,
         Volume,
         CONCRETE,
+    ),
+    asset(
+        "roof",
+        "Roof",
+        Structure,
+        Kind::Slab,
+        [6.0, 6.0, 0.3],
+        Some(systems::STRUCTURAL),
+        "C32/40 roof slab, 250 mm, insulation and membrane",
+        2900.0,
+        Volume,
+        ROOFING,
     ),
     asset(
         "footing",

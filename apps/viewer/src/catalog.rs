@@ -77,6 +77,7 @@ pub fn install(viewer: &WebViewer) -> Vec<Listener> {
                 report(v.perform(&Action::Insert));
                 set_open(false);
             } else {
+                crate::draw::set_open(false);
                 set_open(!is_open());
             }
         }));

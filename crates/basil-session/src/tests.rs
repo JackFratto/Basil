@@ -568,6 +568,259 @@ fn inserting_snaps_to_corners_and_joins_the_selected_group() {
     assert!((e.origin - DVec3::new(1.0, 1.0, 2.5)).length() < 1e-9);
 }
 
+// ------------------------------------------------------------------ draw
+
+/// Looking down at open ground around (-4, -3), away from A.
+fn draw_view(s: &mut Session) {
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(-4.0, -14.0, 9.0),
+            target: DVec3::new(-4.0, -3.0, 0.0),
+        },
+    })
+    .unwrap();
+}
+
+fn mv_at(s: &mut Session, p: DVec3, modifiers: Modifiers) {
+    let at = screen(s, p);
+    mv(s, at, modifiers);
+}
+
+fn click_at(s: &mut Session, p: DVec3) {
+    let at = screen(s, p);
+    click(s, at);
+}
+
+fn step(s: &Session) -> Option<DrawStep> {
+    s.draw_state().map(|d| d.step)
+}
+
+/// The grid point near (-4, -3, 0) for the grid the Draw tool shows there.
+fn draw_start(s: &mut Session) -> (DVec3, f64) {
+    let near = DVec3::new(-4.0, -3.0, 0.0);
+    mv_at(s, near, none());
+    let g = s.draw_state().unwrap().grid;
+    ((near / g).round() * g, g)
+}
+
+#[test]
+fn draw_shapes_an_element_in_three_clicks() {
+    let mut s = session();
+    draw_view(&mut s);
+    assert_eq!(s.key_action("KeyB", none(), false), Some(Action::Draw));
+    s.perform(&Action::Draw).unwrap();
+    assert!(s.is_drawing());
+    assert_eq!(s.cursor(), Cursor::Place);
+    assert_eq!(s.draw_state().unwrap().asset.id, "slab", "floors first");
+    assert_eq!(step(&s), Some(DrawStep::Corner));
+    // 1. The corner snaps onto the grid shown around the pointer.
+    let (start, g) = draw_start(&mut s);
+    assert!(draw::GRID_STEPS.contains(&g), "{g}");
+    let off = |p: DVec3, dx: f64, dy: f64, dz: f64| p + DVec3::new(dx, dy, dz) * g;
+    mv_at(&mut s, off(start, 0.3, -0.2, 0.0), none());
+    let d = s.draw_state().unwrap();
+    assert!(
+        (d.point.unwrap() - start).length() < 1e-9,
+        "{d:?} vs {start}"
+    );
+    assert_eq!(d.bounds, None);
+    assert!(
+        !s.frame().sketch.is_empty(),
+        "the grid and marker are drawn"
+    );
+    assert_eq!(s.hover(), None, "nothing is hovered while drawing");
+    assert_eq!(
+        s.gizmo_readout().unwrap().text,
+        format!("{} grid", annotate::format_length(g))
+    );
+    click_at(&mut s, off(start, 0.3, -0.2, 0.0));
+    assert_eq!(step(&s), Some(DrawStep::Footprint));
+    // 2. The opposite corner, on the same level and grid.
+    let corner = off(start, -6.0, 4.0, 0.0);
+    mv_at(&mut s, off(corner, 0.2, 0.3, 0.0), none());
+    let b = s
+        .draw_state()
+        .unwrap()
+        .bounds
+        .expect("the footprint so far");
+    assert!(
+        (b.min - DVec3::new(corner.x, start.y, 0.0)).length() < 1e-9,
+        "{b:?}"
+    );
+    assert!(
+        (b.max - DVec3::new(start.x, corner.y, 0.0)).length() < 1e-9,
+        "{b:?}"
+    );
+    assert!(s.gizmo_readout().unwrap().text.contains('\u{d7}'));
+    click_at(&mut s, off(corner, 0.2, 0.3, 0.0));
+    assert_eq!(step(&s), Some(DrawStep::Height));
+    // 3. The height, up the vertical through that corner, on a finer grid.
+    let h = s.draw_state().unwrap().grid;
+    assert!(h <= g);
+    let up = |k: f64| corner + DVec3::Z * (k * h);
+    mv_at(&mut s, up(4.2), none());
+    let b = s.draw_state().unwrap().bounds.unwrap();
+    assert!(
+        (b.max.z - 4.0 * h).abs() < 1e-9 && b.min.z.abs() < 1e-9,
+        "{b:?}"
+    );
+    assert!(s.gizmo_readout().unwrap().text.starts_with("H +"));
+    assert_eq!(s.engine().scene().len(), 2, "nothing made yet");
+    click_at(&mut s, up(4.2));
+    assert_eq!(s.engine().scene().len(), 3);
+    let e = s.engine().scene().get(EntityId(3)).unwrap().clone();
+    assert_eq!(e.name, "Slab panel 1");
+    assert_eq!(Kind::of(&e), Kind::Slab);
+    assert!((e.world_bounds().min - b.min).length() < 1e-9);
+    assert!((e.world_bounds().max - b.max).length() < 1e-9);
+    assert_eq!(e.lifespan.start, Some(Timestamp(0)), "installs today");
+    assert_eq!(s.selection(), Some(EntityId(3)));
+    // The tool starts over for the next one; one undo step takes it away.
+    assert!(s.is_drawing());
+    assert_eq!(step(&s), Some(DrawStep::Corner));
+    assert_eq!(s.undo_label(), Some("Draw Slab panel 1"));
+    s.undo().unwrap();
+    assert_eq!(s.engine().scene().len(), 2);
+    // B again stops drawing.
+    s.perform(&Action::Draw).unwrap();
+    assert!(!s.is_drawing());
+    assert_eq!(s.cursor(), Cursor::Default);
+}
+
+#[test]
+fn esc_cancels_the_draw_at_any_step() {
+    for clicks in 0..3 {
+        let mut s = session();
+        draw_view(&mut s);
+        s.select(Some(EntityId(1)));
+        s.perform(&Action::DrawAsset {
+            asset: "wall".into(),
+        })
+        .unwrap();
+        let (start, g) = draw_start(&mut s);
+        let at = [
+            start,
+            start + DVec3::X * 4.0 * g,
+            start + DVec3::X * 4.0 * g,
+        ];
+        for p in &at[..clicks] {
+            click_at(&mut s, *p);
+        }
+        assert_eq!(step(&s), Some(DrawStep::ALL[clicks]));
+        s.take_outbox();
+        let esc = s.key_action("Escape", none(), false).unwrap();
+        s.perform(&esc).unwrap();
+        assert!(!s.is_drawing(), "after {clicks} clicks");
+        assert!(s.take_outbox().changes.tool);
+        assert_eq!(s.engine().scene().len(), 2, "nothing made");
+        assert!(!s.can_undo());
+        assert_eq!(
+            s.selection(),
+            Some(EntityId(1)),
+            "Esc only cancelled the draw"
+        );
+        assert_eq!(s.snap_indicator(), None);
+        assert_eq!(s.gizmo_readout(), None);
+        // The next click selects again.
+        click_at(&mut s, start);
+        assert_eq!(s.selection(), None);
+        assert_eq!(s.engine().scene().len(), 2);
+    }
+}
+
+#[test]
+fn lines_and_points_draw_standard_walls_and_columns() {
+    let mut s = session();
+    draw_view(&mut s);
+    s.perform(&Action::DrawAsset {
+        asset: "wall".into(),
+    })
+    .unwrap();
+    let (start, g) = draw_start(&mut s);
+    let end = start + DVec3::X * 8.0 * g;
+    // A line, then a third click without moving: 200 mm thick about it, 3 m tall.
+    click_at(&mut s, start);
+    click_at(&mut s, end);
+    let b = s.draw_state().unwrap().bounds.unwrap();
+    assert!(
+        (b.size() - DVec3::new(8.0 * g, 0.2, 3.0)).length() < 1e-9,
+        "{b:?}"
+    );
+    click_at(&mut s, end);
+    let wall = s.engine().scene().get(EntityId(3)).unwrap().world_bounds();
+    assert!((wall.center() - (start + end) * 0.5 - DVec3::Z * 1.5).length() < 1e-9);
+    assert_eq!(
+        Kind::of(s.engine().scene().get(EntityId(3)).unwrap()),
+        Kind::Wall
+    );
+    // Switching to Insert stops drawing, and back.
+    s.perform(&Action::Insert).unwrap();
+    assert!(s.is_inserting() && !s.is_drawing());
+    s.perform(&Action::DrawAsset {
+        asset: "column".into(),
+    })
+    .unwrap();
+    assert!(s.is_drawing() && !s.is_inserting());
+    // A point: a 400 × 400 column on it.
+    // In front of the wall (between it and the camera).
+    let p = start - DVec3::Y * 4.0 * g;
+    for _ in 0..3 {
+        click_at(&mut s, p);
+    }
+    let col = s.engine().scene().get(EntityId(4)).unwrap().world_bounds();
+    assert!(
+        (col.size() - DVec3::new(0.4, 0.4, 3.0)).length() < 1e-9,
+        "{col:?}"
+    );
+    assert!((col.min - DVec3::new(p.x - 0.2, p.y - 0.2, 0.0)).length() < 1e-9);
+    // Unknown assets are refused.
+    assert!(
+        s.perform(&Action::DrawAsset {
+            asset: "nope".into()
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn draw_corners_snap_to_elements_and_alt_draws_freely() {
+    let mut s = session();
+    s.perform(&Action::Draw).unwrap();
+    // Near A's top corner (1, 1, 2): the draw starts on it, at its level.
+    let near = screen(&s, DVec3::new(0.97, 0.98, 2.0));
+    mv(&mut s, near, none());
+    assert_eq!(s.snap_indicator().map(|i| i.kind), Some(SnapKind::Corner));
+    assert_eq!(
+        s.draw_state().unwrap().point,
+        Some(DVec3::new(1.0, 1.0, 2.0))
+    );
+    // Alt: no snapping, and a click with Alt held still counts.
+    mv(&mut s, near, alt());
+    assert_eq!(s.snap_indicator(), None);
+    let free = s.draw_state().unwrap().point.unwrap();
+    assert!((free - DVec3::new(1.0, 1.0, 2.0)).length() > 1e-3, "{free}");
+    down(&mut s, near, alt());
+    up(&mut s);
+    assert_eq!(step(&s), Some(DrawStep::Footprint));
+    s.perform(&Action::ClearSelection).unwrap();
+    // Without Alt, the corner on A it is.
+    s.perform(&Action::Draw).unwrap();
+    click(&mut s, near);
+    let far = screen(&s, DVec3::new(4.0, 3.0, 2.0));
+    mv(&mut s, far, none());
+    let b = s.draw_state().unwrap().bounds.unwrap();
+    assert_eq!(b.min, DVec3::new(1.0, 1.0, 2.0), "drawn on A's level");
+    // A's group is the new element's.
+    let g = s.create_group("Roof", None).unwrap();
+    s.move_to_group(&[EntityId(1)], Some(g)).unwrap();
+    s.select_group(None);
+    click(&mut s, far);
+    click(&mut s, far);
+    let e = s.engine().scene().get(EntityId(3)).unwrap();
+    assert_eq!(e.group, Some(g));
+    assert!((e.world_bounds().min.z - 2.0).abs() < 1e-9);
+}
+
 #[test]
 fn deleting_removes_links_and_undo_restores_them() {
     let mut s = session();
