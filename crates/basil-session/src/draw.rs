@@ -520,7 +520,7 @@ impl Session {
         };
         let mut grid = Sketch::new(obs, vp);
         let mut fill = Sketch::new(obs, vp);
-        let mut pen = Inked::new(obs, vp);
+        let mut pen = Inked::on(obs, vp, self.view.palette.paper);
         let color = |a: f32| rgba(DRAW_COLOR, a);
         match d.stage {
             Stage::Corner { at } => {

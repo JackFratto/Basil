@@ -16,6 +16,8 @@ mod panel;
 #[cfg(target_arch = "wasm32")]
 mod sequence;
 #[cfg(target_arch = "wasm32")]
+mod theme;
+#[cfg(target_arch = "wasm32")]
 mod ui;
 #[cfg(target_arch = "wasm32")]
 mod wheel;

@@ -16,8 +16,8 @@
 use basil_core::sketch::FlatTri;
 use basil_core::{CameraCommand, Command, Engine, Entity, EntityId, Lifespan, Terrain, Timestamp};
 use basil_render::{
-    ANNOTATION_COLOR, AnnotationLine, ColorBy, FrameData, FrameOptions, OverlayBox, PixelLayout,
-    Renderer, TerrainMesh, ViewMode, WgpuRenderer, hull_outline,
+    AnnotationLine, ColorBy, FrameData, FrameOptions, OverlayBox, Palette, PixelLayout, Renderer,
+    TerrainMesh, Theme, ViewMode, WgpuRenderer, hull_outline,
 };
 use glam::DVec3;
 use std::cell::Cell;
@@ -26,7 +26,9 @@ use std::sync::{Mutex, MutexGuard};
 
 const W: u32 = 320;
 const H: u32 = 200;
-const BG: [f32; 3] = basil_render::PAPER_COLOR;
+/// The invariants are checked on drawing paper, the theme with grain (the others are flat).
+const PAPER: Palette = Theme::Paper.palette();
+const BG: [f32; 3] = PAPER.paper;
 
 /// One test on the GPU at a time. Cargo runs tests on parallel threads, each with its own
 /// device, and the Vulkan loader in Ubuntu 26.04 (1.4.341, as on CI's runner) segfaults in
@@ -155,7 +157,7 @@ fn draw_mode(r: &mut WgpuRenderer, engine: &Engine, mode: ViewMode, grid: bool) 
     let opts = FrameOptions {
         mode,
         show_grid: grid,
-        background: BG,
+        palette: PAPER,
         ..FrameOptions::default()
     };
     draw_with(r, engine, &opts)
@@ -194,31 +196,98 @@ fn save(name: &str, img: &[u8], w: u32, h: u32) {
     enc.write_header().unwrap().write_image_data(img).unwrap();
 }
 
+fn rgb8(c: [f32; 3]) -> [u8; 3] {
+    c.map(|v| (v * 255.0).round() as u8)
+}
+
+/// Every theme's sheet: drawing paper within its grain, the flat themes exactly.
 #[test]
 fn ren_001_empty_frame_is_blank_paper() {
     let Some(mut r) = renderer(W, H) else { return };
-    for mode in ViewMode::ALL {
-        let img = draw_mode(&mut r, &engine(DVec3::ZERO, vec![]), mode, false);
-        save(&format!("ren_001_{mode:?}"), &img, W, H);
-        let mut sum = [0u64; 3];
-        for y in 0..H {
-            for x in 0..W {
-                let p = pixel(&img, W, x, y);
-                assert!(
-                    diff(p, bg8()) <= 12,
-                    "{mode:?}: pixel ({x},{y}) = {p:?} is not paper {:?}",
-                    bg8()
-                );
-                for i in 0..3 {
-                    sum[i] += p[i] as u64;
+    for theme in Theme::ALL {
+        let palette = theme.palette();
+        let paper = rgb8(palette.paper);
+        let tolerance = if palette.grain > 0.0 { 12 } else { 0 };
+        for mode in ViewMode::ALL {
+            let opts = FrameOptions {
+                mode,
+                palette,
+                ..FrameOptions::default()
+            };
+            let img = draw_with(&mut r, &engine(DVec3::ZERO, vec![]), &opts);
+            save(&format!("ren_001_{}_{mode:?}", theme.id()), &img, W, H);
+            let mut sum = [0u64; 3];
+            for y in 0..H {
+                for x in 0..W {
+                    let p = pixel(&img, W, x, y);
+                    assert!(
+                        diff(p, paper) <= tolerance,
+                        "{theme:?} {mode:?}: pixel ({x},{y}) = {p:?} is not paper {paper:?}"
+                    );
+                    for i in 0..3 {
+                        sum[i] += p[i] as u64;
+                    }
                 }
             }
+            let mean = sum.map(|v| (v / (W * H) as u64) as u8);
+            assert!(
+                diff(mean, paper) <= 2,
+                "{theme:?} {mode:?}: the grain averages to {mean:?}, not the paper color {paper:?}"
+            );
         }
-        let mean = sum.map(|v| (v / (W * H) as u64) as u8);
+    }
+}
+
+/// Each theme draws the reference scene on its own sheet, in ink that reads on it, with faces
+/// that keep their colors (on a dark sheet too).
+#[test]
+fn themes_draw_on_their_own_sheet() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = engine(DVec3::ZERO, scene(DVec3::ZERO));
+    for theme in Theme::ALL {
+        let palette = theme.palette();
+        let paper = rgb8(palette.paper);
+        for mode in ViewMode::ALL {
+            let opts = FrameOptions {
+                mode,
+                palette,
+                ..FrameOptions::default()
+            };
+            let img = draw_with(&mut r, &e, &opts);
+            save(&format!("theme_{}_{mode:?}", theme.id()), &img, W, H);
+            if palette.grain == 0.0 && mode != ViewMode::Render {
+                // Away from the model (render mode has a ground with shadows): the sheet itself.
+                assert_eq!(
+                    pixel(&img, W, 2, 2),
+                    paper,
+                    "{theme:?} {mode:?}: the corner"
+                );
+            }
+            // Ink: pixels far from the paper toward the ink's side.
+            let (lp, li) = (luminance(paper), luminance(rgb8(palette.ink)));
+            let inked = (0..H)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let l = luminance(pixel(&img, W, x, y));
+                    (l - lp).abs() > 60.0 && (l - lp).signum() == (li - lp).signum()
+                })
+                .count();
+            assert!(inked > 200, "{theme:?} {mode:?}: only {inked} inked pixels");
+        }
+        // Inspect mode: the red box at the center is still red, and clearly off the sheet.
+        let opts = FrameOptions {
+            palette,
+            ..FrameOptions::default()
+        };
+        let img = draw_with(&mut r, &e, &opts);
+        let c = pixel(&img, W, W / 2, H / 2);
         assert!(
-            diff(mean, bg8()) <= 2,
-            "{mode:?}: the grain averages to {mean:?}, not the paper color {:?}",
-            bg8()
+            diff(c, paper) > 40,
+            "{theme:?}: center {c:?} looks like paper"
+        );
+        assert!(
+            c[0] as f32 > c[1] as f32 * 1.3 && c[0] > c[2],
+            "{theme:?}: center {c:?} should be the red box"
         );
     }
 }
@@ -358,7 +427,7 @@ fn ren_006_highlight_changes_only_that_entity() {
     for ids in [vec![EntityId(1)], vec![EntityId(1), EntityId(2)]] {
         let opts = FrameOptions {
             show_grid: false,
-            background: BG,
+            palette: PAPER,
             highlight: ids.clone(), // the red box at the center (and the blue one)
             ..FrameOptions::default()
         };
@@ -469,7 +538,7 @@ fn ren_008_wireframe_fill_colors_by_property() {
     let opts = FrameOptions {
         mode: ViewMode::Wireframe,
         show_grid: false,
-        background: BG,
+        palette: PAPER,
         color_by: Some(ColorBy::systems()),
         ..FrameOptions::default()
     };
@@ -613,7 +682,7 @@ fn ren_012_overlay_draws_on_top() {
         let opts = FrameOptions {
             mode,
             show_grid: false,
-            background: BG,
+            palette: PAPER,
             overlay: vec![OverlayBox {
                 center: behind,
                 size: DVec3::splat(1.5),
@@ -652,7 +721,7 @@ fn ren_012_overlay_draws_on_top() {
         let opts = FrameOptions {
             mode,
             show_grid: false,
-            background: BG,
+            palette: PAPER,
             sketch: vec![layer],
             ..FrameOptions::default()
         };
@@ -719,10 +788,10 @@ fn ren_014_annotations_draw_on_top() {
     let line = AnnotationLine {
         a: o.pivot - o.right * 3.0,
         b: o.pivot + o.right * 3.0,
-        color: ANNOTATION_COLOR,
+        color: PAPER.annotation,
         width: 3.0,
     };
-    let ink = ANNOTATION_COLOR.map(|c| (c * 255.0).round() as u8);
+    let ink = PAPER.annotation.map(|c| (c * 255.0).round() as u8);
     for mode in ViewMode::ALL {
         let opts = FrameOptions {
             mode,
@@ -945,7 +1014,7 @@ fn ren_018_colorings_apply_in_every_mode() {
             let opts = FrameOptions {
                 mode,
                 show_grid: false,
-                background: BG,
+                palette: PAPER,
                 color_by,
                 ..FrameOptions::default()
             };
@@ -991,7 +1060,7 @@ fn ren_019_terrain_draws_contours_at_their_elevations() {
     };
     let drawn = |r: &mut WgpuRenderer, e: &Engine| {
         let opts = FrameOptions {
-            background: BG,
+            palette: PAPER,
             terrain: e
                 .scene()
                 .terrain()

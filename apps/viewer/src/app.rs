@@ -624,6 +624,7 @@ pub async fn run() -> Result<(), String> {
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
+    listeners.extend(crate::theme::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
         let v = viewer.clone();
@@ -828,6 +829,11 @@ fn hotkeys(
                     }
                     if crate::draw::is_open() {
                         crate::draw::set_open(false);
+                        e.prevent_default();
+                        return;
+                    }
+                    if crate::theme::is_open() {
+                        crate::theme::set_open(false);
                         e.prevent_default();
                         return;
                     }
@@ -1217,6 +1223,17 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
     set(
         "inserting",
         Closure::<dyn Fn() -> bool>::new(move || v.session().is_inserting()).into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "theme",
+        Closure::<dyn Fn() -> String>::new(move || v.session().theme().id().to_string())
+            .into_js_value(),
+    );
+    set(
+        "themePreference",
+        Closure::<dyn Fn() -> String>::new(|| crate::theme::preference().id().to_string())
+            .into_js_value(),
     );
     let v = viewer.clone();
     set(

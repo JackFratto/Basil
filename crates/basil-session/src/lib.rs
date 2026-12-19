@@ -15,7 +15,8 @@
 //! - **editing** with **undo/redo**: gizmo drags (one whole drag per step), details, groups and
 //!   install logic, each recorded as the commands that revert and re-apply it,
 //! - **4D playback** of the schedule,
-//! - **view state**: mode, system colors, grid, hover highlighting,
+//! - **view state**: mode, system colors, grid, the [`Theme`] (light, dark or paper), hover
+//!   highlighting,
 //! - **dimensions** of the hovered entity (and of the selection while dragging the gizmo),
 //! - **app actions** as data, and the [`Keymap`] that binds keys to them.
 //!
@@ -52,7 +53,7 @@ use basil_core::{
     Event, Group, GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, PropertyValue,
     Scene, System, Timestamp, Tool, props,
 };
-use basil_render::{ColorBy, FrameData, FrameOptions, ViewMode};
+use basil_render::{ColorBy, FrameData, FrameOptions, Theme, ViewMode};
 use catalog::Asset;
 
 /// Pointer travel (CSS px) under which a press and release counts as a click, not a drag.
@@ -79,7 +80,7 @@ pub struct Changes {
     pub selection: bool,
     /// The edit tool, the Insert or Draw tool starting or stopping, or the Draw tool's step.
     pub tool: bool,
-    /// View mode, system colors, grid or background.
+    /// View mode, system colors, grid, theme or background.
     pub view: bool,
     /// Hovered entity or its pointer position (tooltips follow the pointer), and with it the
     /// dimensions shown.
@@ -313,6 +314,8 @@ struct Playback {
 pub struct Session {
     engine: Engine,
     view: FrameOptions,
+    /// The theme `view.palette` came from (its paper may since have been changed).
+    theme: Theme,
     /// The selected elements, in the order they were picked.
     selected: Vec<EntityId>,
     /// The selection box being dragged out.
@@ -366,6 +369,7 @@ impl Session {
         Session {
             engine,
             view: FrameOptions::default(),
+            theme: Theme::default(),
             selected: Vec::new(),
             marquee: None,
             dragging: Vec::new(),
@@ -1518,9 +1522,26 @@ impl Session {
     }
 
     /// Background color, sRGB components in 0..1.
+    /// The theme the view is drawn in ([`Theme::Light`] at first).
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    /// Draw in `theme`'s colors (replacing any paper set with [`Session::set_background`]).
+    /// Hosts style their own UI from [`Theme::id`] to match.
+    pub fn set_theme(&mut self, theme: Theme) {
+        let palette = theme.palette();
+        if theme != self.theme || palette != self.view.palette {
+            self.theme = theme;
+            self.view.palette = palette;
+            self.view_changed();
+        }
+    }
+
+    /// Change the paper (sRGB) of the current theme.
     pub fn set_background(&mut self, rgb: [f32; 3]) {
-        if rgb != self.view.background {
-            self.view.background = rgb;
+        if rgb != self.view.palette.paper {
+            self.view.palette.paper = rgb;
             self.view_changed();
         }
     }
@@ -1629,7 +1650,7 @@ impl Session {
         // Its dimension strings, when they are shown (⌥ held over it).
         let measured = self.dimension_target() == Some(e.id);
         for d in self.dimensions().iter().filter(|_| measured) {
-            for stroke in d.strokes() {
+            for stroke in d.strokes(self.view.palette.annotation) {
                 points.extend(obs.project_to_screen(stroke.a, &vp));
                 points.extend(obs.project_to_screen(stroke.b, &vp));
             }
@@ -1671,6 +1692,7 @@ impl Session {
             Action::ToggleSystemColors => self.toggle_system_colors(),
             Action::SetColoring { coloring } => self.set_coloring(*coloring),
             Action::ToggleGrid => self.set_show_grid(!self.view.show_grid),
+            Action::SetTheme { theme } => self.set_theme(*theme),
             Action::NextTool => {
                 // Rotating and scaling are for one element at a time.
                 if self.selection().is_some() {
@@ -1804,7 +1826,7 @@ impl Session {
         self.view.annotations = self
             .dimensions()
             .iter()
-            .flat_map(Dimension::strokes)
+            .flat_map(|d| d.strokes(self.view.palette.annotation))
             .collect();
         FrameData::from_engine(&self.engine, &self.view)
     }
@@ -1821,13 +1843,14 @@ impl Session {
             }
         };
         if let Some(pose) = self.placing.and_then(|p| p.preview) {
-            layer(&mut layers, &|s| preview_box(s, &pose));
+            let ink = self.view.palette.annotation;
+            layer(&mut layers, &|s| preview_box(s, &pose, ink));
         }
         layers.extend(self.draw_layers(&obs, &vp));
         if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
-            let mut pen = Inked::new(&obs, &vp);
+            let mut pen = Inked::on(&obs, &vp, self.view.palette.paper);
             let focus = match (self.drag, self.handle_hover) {
                 (Some(d), _) => Focus::Drag(d.handle),
                 (None, Some(h)) => Focus::Hover(h),
@@ -1842,7 +1865,7 @@ impl Session {
         }
         if let Some(snap) = self.snap {
             // A paper halo under the marker so it reads over any drawing.
-            let paper = rgba(basil_render::PAPER_COLOR, 0.9);
+            let paper = rgba(self.view.palette.paper, 0.9);
             layer(&mut layers, &|s| snap_marker(s, &snap.target, paper, 4.5));
             layer(&mut layers, &|s| {
                 snap_marker(s, &snap.target, rgba(SNAP_COLOR, 1.0), 2.0);
@@ -2488,8 +2511,8 @@ fn face_normal(pose: &Pose, p: basil_core::Vec3) -> basil_core::Vec3 {
     pose.rotation * n
 }
 
-/// A new element about to be placed: a light wash with crisp drafting edges.
-fn preview_box(s: &mut Sketch<'_>, pose: &Pose) {
+/// A new element about to be placed: a light wash with crisp drafting edges, in `ink`.
+fn preview_box(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3]) {
     use basil_core::Vec3;
     let h = pose.size * 0.5;
     let corner = |i: usize| {
@@ -2497,7 +2520,6 @@ fn preview_box(s: &mut Sketch<'_>, pose: &Pose) {
         pose.origin + pose.rotation * (Vec3::new(sign(1), sign(2), sign(4)) * h)
     };
     let c: Vec<Vec3> = (0..8).map(corner).collect();
-    let ink = basil_render::ANNOTATION_COLOR;
     for q in [
         [0, 1, 3, 2],
         [4, 5, 7, 6],

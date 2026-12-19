@@ -284,48 +284,59 @@ pub const HALO_PX: f64 = 1.5;
 pub struct Inked<'a> {
     pub halo: Sketch<'a>,
     pub ink: Sketch<'a>,
+    /// The halo's color: the sheet the drawing is on.
+    paper: [f32; 3],
 }
 
 impl<'a> Inked<'a> {
+    /// A pen with [`PAPER`] halos.
     pub fn new(obs: &'a CameraObservation, vp: &'a Viewport) -> Self {
+        Self::on(obs, vp, PAPER)
+    }
+
+    /// A pen whose halos are `paper` (sRGB), the sheet the drawing is on (the theme's).
+    pub fn on(obs: &'a CameraObservation, vp: &'a Viewport, paper: [f32; 3]) -> Self {
         Inked {
             halo: Sketch::new(obs, vp),
             ink: Sketch::new(obs, vp),
+            paper,
         }
     }
 
-    fn paper(color: [f32; 4]) -> [f32; 4] {
-        rgba(PAPER, color[3] * 0.9)
+    fn paper(&self, color: [f32; 4]) -> [f32; 4] {
+        rgba(self.paper, color[3] * 0.9)
     }
 
     pub fn line(&mut self, a: Vec3, b: Vec3, width: f64, color: [f32; 4]) {
-        self.halo
-            .line(a, b, width + 2.0 * HALO_PX, Self::paper(color));
+        let paper = self.paper(color);
+        self.halo.line(a, b, width + 2.0 * HALO_PX, paper);
         self.ink.line(a, b, width, color);
     }
 
     pub fn polyline(&mut self, points: &[Vec3], closed: bool, width: f64, color: [f32; 4]) {
+        let paper = self.paper(color);
         self.halo
-            .polyline(points, closed, width + 2.0 * HALO_PX, Self::paper(color));
+            .polyline(points, closed, width + 2.0 * HALO_PX, paper);
         self.ink.polyline(points, closed, width, color);
     }
 
     pub fn disc(&mut self, c: Vec3, radius: f64, color: [f32; 4]) {
-        self.halo.disc(c, radius + HALO_PX, Self::paper(color));
+        let paper = self.paper(color);
+        self.halo.disc(c, radius + HALO_PX, paper);
         self.ink.disc(c, radius, color);
     }
 
     /// A filled regular polygon (see [`Sketch::polygon`]) on a halo of the same shape.
     pub fn polygon(&mut self, c: Vec3, radius: f64, n: usize, phase: f64, color: [f32; 4]) {
         let grow = HALO_PX / (std::f64::consts::PI / n as f64).cos();
-        self.halo
-            .polygon(c, radius + grow, n, phase, Self::paper(color));
+        let paper = self.paper(color);
+        self.halo.polygon(c, radius + grow, n, phase, paper);
         self.ink.polygon(c, radius, n, phase, color);
     }
 
     pub fn cone(&mut self, base: Vec3, tip: Vec3, radius: f64, color: [f32; 4]) {
-        self.halo
-            .cone_halo(base, tip, radius, HALO_PX, Self::paper(color));
+        let paper = self.paper(color);
+        self.halo.cone_halo(base, tip, radius, HALO_PX, paper);
         self.ink.cone(base, tip, radius, color);
     }
 

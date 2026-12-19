@@ -63,6 +63,8 @@ struct Globals {
     terrain_a: [f32; 4],
     terrain_b: [f32; 4],
     terrain_c: [f32; 4],
+    ink: [f32; 4],
+    pigment_base: [f32; 4],
 }
 
 #[repr(C)]
@@ -888,12 +890,10 @@ impl WgpuRenderer {
                 if frame.wire_fill { 1.0 } else { 0.0 },
                 0.0,
             ],
-            paper: [
-                frame.background[0],
-                frame.background[1],
-                frame.background[2],
-                1.0,
-            ],
+            paper: {
+                let [r, g, b] = frame.palette.paper;
+                [r, g, b, frame.palette.grain]
+            },
             hull: frame.hull_color,
             terrain_a: frame
                 .terrain
@@ -905,6 +905,14 @@ impl WgpuRenderer {
                 let fade = (t.size[0].min(t.size[1]) * 0.05).max(1e-3);
                 [t.size[0], t.size[1], fade, 0.0]
             }),
+            ink: {
+                let [r, g, b] = frame.palette.ink;
+                [r, g, b, 1.0]
+            },
+            pigment_base: frame
+                .palette
+                .pigment_base
+                .map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
         }
     }
 
@@ -1083,7 +1091,7 @@ impl WgpuRenderer {
                     depth_slice: None,
                     resolve_target,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear_color(frame.background)),
+                        load: wgpu::LoadOp::Clear(self.clear_color(frame.palette.paper)),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

@@ -6,7 +6,7 @@
 //! so they never cover it. Spacing is constant on screen (in logical pixels) at any zoom.
 
 use basil_core::{CameraObservation, Entity, Geometry, Viewport};
-use basil_render::{ANNOTATION_COLOR, AnnotationLine};
+use basil_render::AnnotationLine;
 use glam::DVec3;
 
 /// Edge → dimension line, logical px.
@@ -78,9 +78,10 @@ impl Dimension {
         (a + b) * 0.5 + self.outward * LABEL_PX * self.pixel
     }
 
-    /// The strokes: two extension lines, the dimension line between them, and an arrowhead at
-    /// each end pointing out to its extension line. All solid, one weight.
-    pub fn strokes(&self) -> Vec<AnnotationLine> {
+    /// The strokes, in `color` (the palette's annotation ink): two extension lines, the
+    /// dimension line between them, and an arrowhead at each end pointing out to its extension
+    /// line. All solid, one weight.
+    pub fn strokes(&self, color: [f32; 3]) -> Vec<AnnotationLine> {
         let px = self.pixel;
         let (a, b) = self.line();
         let along = (self.to - self.from).normalize_or_zero();
@@ -90,7 +91,7 @@ impl Dimension {
         let pen = |a, b| AnnotationLine {
             a,
             b,
-            color: ANNOTATION_COLOR,
+            color,
             width: STROKE_PX,
         };
         vec![

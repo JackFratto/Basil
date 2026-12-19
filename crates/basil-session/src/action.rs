@@ -5,7 +5,7 @@
 //! directly ([`Session::perform`](crate::Session::perform)).
 
 use basil_core::{Modifiers, Tool};
-use basil_render::ViewMode;
+use basil_render::{Theme, ViewMode};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -27,6 +27,11 @@ pub enum Action {
         coloring: Coloring,
     },
     ToggleGrid,
+    /// Draw in a theme's colors: light (pure white), dark, or drawing paper. Hosts restyle
+    /// their UI to match (see [`Theme::id`]).
+    SetTheme {
+        theme: Theme,
+    },
     /// Move → Rotate → Scale (only with a selection).
     NextTool,
     SetTool {

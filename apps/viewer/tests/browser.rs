@@ -1435,6 +1435,79 @@ async fn render_mode_is_a_shaded_drawing_on_paper() {
     page.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn settings_switch_the_theme_and_remember_it() {
+    let page = open().await;
+    let data_theme = "return document.documentElement.dataset.theme";
+    // The stage fills the page behind the floating windows.
+    let page_bg = "return getComputedStyle(document.querySelector('.stage')).backgroundColor";
+    let menu_hidden = "return document.getElementById('settings-menu').hidden";
+    let checked = |id: &str| {
+        format!(
+            "return document.querySelector('[data-theme-choice={id}]').getAttribute('aria-checked')"
+        )
+    };
+    // The share of the uncovered view that is exactly `c`.
+    let share = |img: &[u8], c: [u8; 3]| {
+        let n = img.chunks(4).filter(|p| p[..3] == c).count();
+        n as f64 / (img.len() / 4) as f64
+    };
+
+    // Pure white at first: the drawing's paper and the page behind the windows.
+    assert_eq!(page.hook("theme()").await, json!("light"));
+    assert_eq!(page.js(data_theme).await, json!("light"));
+    assert_eq!(page.js(page_bg).await, json!("rgb(255, 255, 255)"));
+    let (_, _, img) = page.canvas_rgba().await;
+    let white = share(&img, [255, 255, 255]);
+    assert!(white > 0.2, "only {white:.2} of the view is pure white");
+
+    // Settings → Dark: the drawing and the panels both.
+    page.click_css("#settings").await;
+    assert_eq!(page.js(menu_hidden).await, json!(false));
+    assert_eq!(page.js(&checked("light")).await, json!("true"));
+    page.click_css("[data-theme-choice=dark]").await;
+    assert_eq!(page.hook("theme()").await, json!("dark"));
+    assert_eq!(page.js(data_theme).await, json!("dark"));
+    assert_eq!(page.js(page_bg).await, json!("rgb(22, 24, 28)"));
+    assert_eq!(page.js(&checked("dark")).await, json!("true"));
+    assert_eq!(page.js(&checked("light")).await, json!("false"));
+    page.frames(3).await;
+    let (_, _, img) = page.canvas_rgba().await;
+    let dark = share(&img, [22, 24, 28]);
+    assert!(dark > 0.2, "only {dark:.2} of the view is the dark sheet");
+    assert!(
+        share(&img, [255, 255, 255]) < 0.01,
+        "white left on the dark sheet"
+    );
+    page.save_screenshot("theme-dark.png").await;
+
+    // Remembered across a reload.
+    page.driver.refresh().await.unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.hook("theme()").await, json!("dark"));
+    assert_eq!(page.hook("themePreference()").await, json!("dark"));
+    assert_eq!(page.js(data_theme).await, json!("dark"));
+
+    // Paper is the natural sheet; System follows the computer (light in headless Chrome).
+    page.click_css("#settings").await;
+    page.click_css("[data-theme-choice=paper]").await;
+    assert_eq!(page.hook("theme()").await, json!("paper"));
+    assert_eq!(page.js(page_bg).await, json!("rgb(247, 247, 244)"));
+    page.click_css("[data-theme-choice=system]").await;
+    assert_eq!(page.hook("themePreference()").await, json!("system"));
+    let system = page
+        .js("return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
+        .await;
+    assert_eq!(page.hook("theme()").await, system);
+    page.click_css("[data-theme-choice=light]").await;
+    assert_eq!(page.hook("theme()").await, json!("light"));
+    // Esc closes the menu.
+    page.press(ESCAPE).await;
+    assert_eq!(page.js(menu_hidden).await, json!(true));
+    page.close().await;
+}
+
 // ------------------------------------------------------------------ edit tools
 
 const CONTROL: &str = "\u{E009}";

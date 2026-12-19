@@ -1236,6 +1236,51 @@ fn keys_map_to_actions() {
 }
 
 #[test]
+fn themes_switch_every_color_the_session_draws() {
+    use basil_render::Theme;
+    let mut s = session();
+    assert_eq!(s.theme(), Theme::Light, "pure white first");
+    assert_eq!(s.frame().palette.paper, [1.0, 1.0, 1.0]);
+    s.perform(&Action::SetTheme { theme: Theme::Dark }).unwrap();
+    assert_eq!(s.theme(), Theme::Dark);
+    assert!(s.take_outbox().changes.view);
+    let dark = Theme::Dark.palette();
+    assert_eq!(s.frame().palette, dark);
+    // Dimensions (⌥ over A) are drawn in the theme's annotation ink.
+    let a = center(&s, 1);
+    mv_at(&mut s, a, alt());
+    s.frame();
+    assert!(!s.view().annotations.is_empty());
+    assert!(
+        s.view()
+            .annotations
+            .iter()
+            .all(|l| l.color == dark.annotation)
+    );
+    // Setting the same theme again changes nothing; a custom paper keeps the rest.
+    s.take_outbox();
+    s.set_theme(Theme::Dark);
+    assert!(!s.take_outbox().changes.view);
+    s.set_background([0.2, 0.0, 0.0]);
+    assert_eq!(s.frame().palette.paper, [0.2, 0.0, 0.0]);
+    assert_eq!(s.frame().palette.ink, dark.ink);
+    s.set_theme(Theme::Dark);
+    assert_eq!(
+        s.frame().palette,
+        dark,
+        "choosing the theme again restores its paper"
+    );
+    // Actions are data.
+    assert_eq!(
+        serde_json::to_string(&Action::SetTheme {
+            theme: Theme::Paper
+        })
+        .unwrap(),
+        r#"{"type":"setTheme","theme":"paper"}"#
+    );
+}
+
+#[test]
 fn changes_that_change_nothing_are_not_reported() {
     let mut s = session();
     s.set_view_mode(ViewMode::Inspect);

@@ -33,3 +33,5 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   itself, proven with a benchmark (approved; implemented, awaiting review)
 - [Draw tool](active/draw-tool.md): shape floors, roofs and structure in three clicks on a
   snapping grid, Esc to cancel (implemented at the user's request; plan awaiting approval)
+- [Themes](active/themes.md): Light (pure white, the default), Dark and Paper, chosen in
+  Settings or following the system, for the drawing and the panels (draft; implemented)

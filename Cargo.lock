@@ -588,6 +588,7 @@ dependencies = [
  "png 0.18.1",
  "pollster 1.0.3",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "ts-rs",
  "wgpu",

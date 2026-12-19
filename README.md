@@ -139,12 +139,23 @@ cargo xtask dev     # http://localhost:5173 with live reload
 | ⌘G / Ctrl+G | New group, inside the selected one (opens the Entities slot to name it) |
 | H / Shift+H | Hide the selection (element or group) / show everything |
 
-**The viewport is a drawing on paper** in every mode: natural white paper (no drafting grid by
-default; the site's terrain is the ground, see the [terrain plan](docs/plans/active/terrain-and-survey.md);
-hosts can still turn the grid on with `FrameOptions::show_grid` or `Action::ToggleGrid`),
-ink outlines that are heavier on the silhouette, vary slightly in weight and overshoot the
-corners, and washes of color like marker or watercolor. All hand-drawn variation is seeded per
-element and lives in object space, so nothing shimmers as the camera moves.
+**The viewport is a drawing** in every mode: a sheet with no drafting grid by default (the site's
+terrain is the ground, see the [terrain plan](docs/plans/active/terrain-and-survey.md); hosts can
+still turn the grid on with `FrameOptions::show_grid` or `Action::ToggleGrid`), ink outlines
+that are heavier on the silhouette, vary slightly in weight and overshoot the corners, and
+washes of color like marker or watercolor. All hand-drawn variation is seeded per element and
+lives in object space, so nothing shimmers as the camera moves.
+
+**Themes.** The sheet, the ink and the panels follow one theme: **Light**, pure white (the
+default); **Dark**, light ink on a dark sheet with colors laid on a light base so they still
+read; or **Paper**, natural drawing paper with its tooth and tone. **Settings** (the gear at the
+end of the display bar) picks one, or **System** to follow the computer's light or dark setting
+as it changes, and the choice is remembered in the browser. A theme is a `basil_render::Theme`,
+whose `Palette` (paper, grain, ink, wireframe, selection and annotation colors) is the only
+source of color for a frame; set it with `Session::set_theme` or
+`{ type: "setTheme", theme: "dark" }`. Hosts style their own UI from `Theme::id`: the viewer
+sets it as `data-theme` on the page, and `style.css` takes every color from that theme's
+variables.
 
 **The site comes first** (contextualism, [vision](docs/vision.md)). The project stands on its
 terrain, drawn the way a site plan draws it: the paper in a faint neutral tone with a little

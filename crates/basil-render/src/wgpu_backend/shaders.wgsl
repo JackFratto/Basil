@@ -1,10 +1,12 @@
 // Basil scene shaders: every view mode is a drawing on paper. Every position is
 // camera-relative (the eye is at the origin), in meters, with a Z-up world orientation.
 //
-// - Paper: natural white, with fine tooth, fibers and soft tone variation, fixed to the screen (the sheet
-//   doesn't move; the drawing does).
-// - Faces: washes of pigment multiplied into the paper, blotchy like marker or watercolor, with
-//   pigment pooling at the borders. Variation lives in object space, so it doesn't swim.
+// - Paper: the theme's sheet (pure white, natural paper, or dark), with as much fine tooth,
+//   fibers and soft tone variation as the theme gives it, fixed to the screen (the sheet doesn't
+//   move; the drawing does).
+// - Faces: washes of pigment multiplied into the paper (or, on a dark sheet, laid on a light
+//   base), blotchy like marker or watercolor, with pigment pooling at the borders. Variation lives
+//   in object space, so it doesn't swim.
 // - Outlines: screen-space ink strokes (see `vs_line`) that vary in weight, drift slightly, and
 //   overshoot the corners.
 // - Shade and shadow (render mode): pencil hatching.
@@ -32,7 +34,7 @@ struct Globals {
     // x: ground/eye height (render mode); y: ground quad half-extent; z: 1 = wireframe washes
     // every face (color by property)
     scene: vec4<f32>,
-    // rgb: paper color (sRGB)
+    // rgb: paper color (sRGB); a: how much grain it shows (1 drawing paper, 0 flat)
     paper: vec4<f32>,
     // rgb: hull wash color (sRGB); a: opacity
     hull: vec4<f32>,
@@ -43,14 +45,16 @@ struct Globals {
     terrain_b: vec4<f32>,
     // xy: the mesh's extent east and north; z: how far in from its edges it fades to paper
     terrain_c: vec4<f32>,
+    // rgb: ink for hatching, contours and the marker (sRGB)
+    ink: vec4<f32>,
+    // rgb: what face colors are laid on (sRGB); a: 1 to use it, 0 to multiply into the paper
+    pigment_base: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 // Render mode only.
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
-
-const INK: vec3<f32> = vec3(0.16, 0.16, 0.19);
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
@@ -144,7 +148,7 @@ fn paper_grain(frag: vec2<f32>) -> f32 {
     let tooth = noise2(p * 0.9) - 0.5;
     let fiber = noise2(vec2(p.x * 0.09 + p.y * 0.03, p.y * 0.6)) - 0.5;
     let cloud = noise2(p * 0.008) * 0.6 + noise2(p * 0.021) * 0.4 - 0.5;
-    return 1.0 + tooth * 0.05 + fiber * 0.03 + cloud * 0.05;
+    return 1.0 + (tooth * 0.05 + fiber * 0.03 + cloud * 0.05) * g.paper.a;
 }
 
 fn paper(frag: vec2<f32>) -> vec3<f32> {
@@ -162,7 +166,9 @@ fn wash(frag: vec2<f32>, local: vec3<f32>, size: vec3<f32>, lnormal: vec3<f32>, 
     let border = min(min(dpx.x, dpx.y), dpx.z);
     let pool = 1.0 - smoothstep(0.0, 7.0 * g.target_info.w, border);
     let s = clamp(strength * (0.78 + 0.44 * blot) + pool * 0.12, 0.0, 1.0);
-    return paper(frag) * mix(vec3(1.0), srgb_to_linear(pigment), s);
+    let sheet = paper(frag);
+    let base = mix(sheet, srgb_to_linear(g.pigment_base.rgb), g.pigment_base.a);
+    return mix(sheet, base * srgb_to_linear(pigment), s);
 }
 
 /// Marker-style shading by face orientation: tops light, sides in two darker tones.
@@ -325,7 +331,7 @@ fn fs_box_lit(in: BoxOut) -> @location(0) vec4<f32> {
     let sky = 0.5 + 0.5 * n.z;
     c = c * clamp(0.58 + 0.42 * smoothstep(0.0, 0.85, light) + 0.06 * sky, 0.0, 1.0);
     let dark = (1.0 - smoothstep(0.05, 0.5, light)) * 0.85;
-    c = mix(c, srgb_to_linear(INK), hatch(in.clip.xy, dark) * 0.45);
+    c = mix(c, srgb_to_linear(g.ink.rgb), hatch(in.clip.xy, dark) * 0.45);
     return emit(c, 1.0);
 }
 
@@ -382,7 +388,7 @@ fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
     let fade = 1.0 - smoothstep(0.08, 0.5, length(in.rel.xy) / g.scene.y);
     let dark = (1.0 - visibility) * fade;
     var c = paper(in.clip.xy) * (1.0 - 0.2 * dark);
-    c = mix(c, srgb_to_linear(INK), hatch(in.clip.xy, dark * 0.75) * 0.42);
+    c = mix(c, srgb_to_linear(g.ink.rgb), hatch(in.clip.xy, dark * 0.75) * 0.42);
     return emit(c, 1.0);
 }
 
@@ -448,7 +454,7 @@ fn terrain_drawing(in: TerrainOut, ink_strength: f32) -> vec3<f32> {
     // (Below about 1:150 they'd be more than 75 m apart and wander across the facets.)
     let sloped = smoothstep(0.003, 0.009, grade);
     let ink = max(minor, index) * edge * sloped * ink_strength;
-    return mix(paper(in.clip.xy) * tone, srgb_to_linear(INK), ink);
+    return mix(paper(in.clip.xy) * tone, srgb_to_linear(g.ink.rgb), ink);
 }
 
 @fragment
@@ -464,7 +470,7 @@ fn fs_terrain_lit(in: TerrainOut) -> @location(0) vec4<f32> {
     let visibility = sun_visibility(in.rel, n);
     let dark = (1.0 - visibility) * site_edge(in.site);
     var c = terrain_drawing(in, 0.7) * mix(0.86, 1.0, sun) * (1.0 - 0.2 * dark);
-    c = mix(c, srgb_to_linear(INK), hatch(in.clip.xy, dark * 0.75) * 0.42);
+    c = mix(c, srgb_to_linear(g.ink.rgb), hatch(in.clip.xy, dark * 0.75) * 0.42);
     return emit(c, 1.0);
 }
 
@@ -732,7 +738,7 @@ fn fs_marker(in: MarkerOut) -> @location(0) vec4<f32> {
         c = srgb_to_linear(vec3(0.82, 0.24, 0.18));
     }
     if ring_a > dot_a && ring_a > halo_a {
-        c = srgb_to_linear(INK);
+        c = srgb_to_linear(g.ink.rgb);
     }
     return emit(c, a);
 }

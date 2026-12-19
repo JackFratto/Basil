@@ -8,7 +8,7 @@ use basil_core::camera::{CameraError, CameraLimits, CameraObservation, Projectio
 use basil_core::input::{DragMode, KeyBindings};
 use basil_core::manipulator::Edit;
 use basil_core::*;
-use basil_render::{ColorBy, ViewMode};
+use basil_render::{ColorBy, Theme, ViewMode};
 use basil_session::{
     Action, AxonometricPreset, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection, SelectMode,
 };
@@ -59,6 +59,7 @@ fn render() -> String {
         SelectMode::decl(&cfg),
         System::decl(&cfg),
         Terrain::decl(&cfg),
+        Theme::decl(&cfg),
         Timestamp::decl(&cfg),
         Tool::decl(&cfg),
         ViewMode::decl(&cfg),
