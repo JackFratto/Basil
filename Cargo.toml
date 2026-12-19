@@ -28,6 +28,9 @@ bytemuck = { version = "1.25", features = ["derive"] }
 wgpu = { version = "30", default-features = false }
 pollster = "1"
 log = "0.4"
+# IFC parsing (ADR 0009). The major version is pinned: ifc-lite breaks its API often, and only
+# basil-ifc uses it, so an upgrade is one deliberate change there.
+ifc-lite-core = "33"
 
 # wasm-bindgen is pinned exactly: the wasm-bindgen CLI must match it (`cargo xtask setup` installs
 # the matching CLI; CI pins it in .github/workflows/ci.yml).

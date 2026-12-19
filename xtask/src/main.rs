@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+mod arch;
+
 type Result<T = ()> = std::result::Result<T, String>;
 
 const HELP: &str = "\
@@ -23,10 +25,11 @@ cargo xtask <command>
              and a chromedriver matching the local Chrome (cached in target/webdriver);
              install the git hooks
   hooks      Install the git hooks only (git config core.hooksPath .githooks)
-  lint       docs-check + fmt check + clippy on native and wasm32, every warning denied. CI, the
-             pre-commit hook and agents all run this
+  lint       docs-check + check-arch + fmt check + clippy on native and wasm32, every warning
+             denied. CI, the pre-commit hook and agents all run this
   docs-check Links in AGENTS.md, README.md and docs/ resolve, invariant IDs exist, every ADR is
              indexed and has a status, every plan has a status
+  check-arch Each crate depends only on what its row in the AGENTS.md map allows
   precommit  What the git pre-commit hook runs: `lint` if the commit touches Rust or Cargo files,
              `docs-check` if it touches only Markdown
   agent-hook post-edit | stop: what coding agents' hooks run (Claude Code: .claude/settings.json).
@@ -72,6 +75,7 @@ fn main() -> ExitCode {
         Some("hooks") => hooks(),
         Some("lint") => lint(),
         Some("docs-check") => docs_check(),
+        Some("check-arch") => arch::run(),
         Some("precommit") => precommit(),
         Some("agent-hook") => return agent_hook(&rest),
         Some("dev") => dev(&rest),
@@ -420,6 +424,8 @@ fn test(flags: &[&str]) -> Result {
             "test",
             "-p",
             "basil-wasm",
+            "-p",
+            "basil-ifc",
             "--target",
             "wasm32-unknown-unknown",
         ])
@@ -481,7 +487,8 @@ fn ci() -> Result {
 // ---------------------------------------------------------------------------------- lint
 
 /// The packages that build for wasm32.
-const WASM_PACKAGES: [&str; 6] = [
+const WASM_PACKAGES: [&str; 7] = [
+    "basil-ifc",
     "basil-render",
     "basil-session",
     "basil-sample",
@@ -498,9 +505,10 @@ in Cargo.toml. If a lint is wrong for one spot, put #[expect(clippy::<lint>, rea
 on the smallest item that needs it. Changing the policy is a decision for its own PR, not a way
 to get a change through.";
 
-/// docs-check, fmt check, then clippy on native and wasm32 with every warning denied.
+/// docs-check, check-arch, fmt check, then clippy on native and wasm32 with every warning denied.
 fn lint() -> Result {
     docs_check()?;
+    arch::run()?;
     let mut c = cargo();
     c.args(["fmt", "--all", "--check"]);
     run(c).map_err(|e| format!("{e}\nHow to fix: run `cargo fmt --all`."))?;
