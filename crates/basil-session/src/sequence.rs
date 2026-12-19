@@ -4,9 +4,11 @@
 //! map pointer positions back to dates with [`Layout::date_at`].
 //!
 //! It is laid out on a grid: every day is a column of whole pixels ([`Layout::days`], weekends
-//! marked), every lane a stack of rows [`ROW`] px apart, and every node starts on its install
-//! day's cell and spans whole days ([`Layout::node_w`]). Each node carries its building
-//! system's color ([`Node::color`]; [`Layout::systems`] is the legend).
+//! marked), every lane a stack of rows [`ROW`] px apart with no gap, and every node starts on
+//! its install day's cell and spans whole days ([`Layout::node_w`]), so work installed back to
+//! back sits flush. Each node carries its building system's color ([`Node::color`];
+//! [`Layout::systems`] is the legend), and a link between two elements of one system carries
+//! that system's color ([`Link::color`]); other links are neutral.
 
 use crate::describe::{self, Status, civil, days_from_civil};
 use basil_core::schedule::DAY;
@@ -16,14 +18,15 @@ use std::collections::HashMap;
 /// Narrowest a node gets (px); it is widened to a whole number of days ([`Layout::node_w`]).
 pub const NODE_W: f64 = 156.0;
 pub const NODE_H: f64 = 24.0;
-/// Row pitch within a lane: one node, with half a gap above and below it.
-pub const ROW: f64 = NODE_H + ROW_GAP;
+/// Row pitch within a lane: rows are flush, one node tall.
+pub const ROW: f64 = NODE_H;
+/// Where links leave a node: its one connection dot, this far in from its right edge.
+pub const DOT_INSET: f64 = 8.0;
 /// Height of the date ruler above the lanes: months over days.
 pub const RULER_H: f64 = 38.0;
 /// Room for the lane title above its rows.
 pub const LANE_TOP: f64 = 22.0;
 const LANE_BOTTOM: f64 = 6.0;
-const ROW_GAP: f64 = 6.0;
 /// Left margin before the earliest date.
 pub const LEFT: f64 = 24.0;
 /// Default zoom (whole pixels per day, so day cells stay crisp).
@@ -72,9 +75,9 @@ pub struct Node {
 }
 
 impl Node {
-    /// Where links leave this node (right edge).
+    /// Where links leave this node: its connection dot, just inside the right edge.
     pub fn out_port(&self) -> (f64, f64) {
-        (self.x + self.w, self.y + NODE_H * 0.5)
+        (self.x + self.w - DOT_INSET, self.y + NODE_H * 0.5)
     }
 
     /// Where links arrive (left edge).
@@ -94,6 +97,9 @@ pub struct Link {
     pub path: String,
     /// The curve's midpoint (for a delete handle or label).
     pub mid: (f64, f64),
+    /// The system both ends belong to, as its color (sRGB 0..1); `None` across systems (or
+    /// without one), drawn neutral.
+    pub color: Option<[f32; 3]>,
 }
 
 /// A ruler mark: a month's start.
@@ -288,7 +294,7 @@ pub fn layout(engine: &Engine, px_per_day: f64) -> Layout {
             out.nodes.push(Node {
                 id: e.id,
                 x,
-                y: y + LANE_TOP + row as f64 * ROW + ROW_GAP * 0.5,
+                y: y + LANE_TOP + row as f64 * ROW,
                 w: node_w,
                 name: e.name.clone(),
                 date: e.lifespan.start.map_or(String::new(), describe::date),
@@ -322,13 +328,20 @@ pub fn layout(engine: &Engine, px_per_day: f64) -> Layout {
     for e in scene.entities() {
         for p in &e.predecessors {
             if let (Some(&a), Some(&b)) = (positions.get(&p.id), positions.get(&e.id)) {
-                let (path, mid) = curve(out.nodes[a].out_port(), out.nodes[b].in_port());
+                let (from, to) = (&out.nodes[a], &out.nodes[b]);
+                let (path, mid) = curve(from.out_port(), to.in_port());
+                let same = |x: &Node, y: &Node| match (&x.system, &y.system) {
+                    (Some(p), Some(q)) => p.trim().eq_ignore_ascii_case(q.trim()),
+                    _ => false,
+                };
+                let color = (same(from, to) && from.color != NO_SYSTEM_COLOR).then_some(from.color);
                 out.links.push(Link {
                     from: p.id,
                     to: e.id,
                     lag: p.lag,
                     path,
                     mid,
+                    color,
                 });
             }
         }
@@ -485,6 +498,33 @@ mod tests {
                 .map_or(NO_SYSTEM_COLOR, |s| s.color);
             assert_eq!(n.color, want, "{}", n.name);
         }
+        // Rows are flush: a lane's nodes sit exactly on its row lines.
+        assert_eq!(ROW, NODE_H);
+        // Links within one system carry its color; links across systems are neutral.
+        let node = |id| l.node(id).unwrap();
+        let mut within = 0;
+        for k in &l.links {
+            let (a, b) = (node(k.from), node(k.to));
+            let shared = a.system.is_some() && a.system == b.system && a.color != NO_SYSTEM_COLOR;
+            assert_eq!(
+                k.color,
+                shared.then_some(a.color),
+                "{} → {}",
+                a.name,
+                b.name
+            );
+            within += shared as usize;
+            assert_eq!(
+                k.path.split(' ').next().unwrap(),
+                format!("M{:.1},{:.1}", a.out_port().0, a.out_port().1),
+                "links leave from the dot"
+            );
+        }
+        assert!(
+            within > 0 && within < l.links.len(),
+            "{within} of {}",
+            l.links.len()
+        );
         // The legend lists the systems in use, in project order.
         let names: Vec<&str> = l.systems.iter().map(|(n, _)| n.as_str()).collect();
         assert!(

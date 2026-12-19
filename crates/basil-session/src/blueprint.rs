@@ -144,7 +144,7 @@ text { fill: #eceef1; }
 
 /// The blueprint of everything in `group` (nested groups included), or `None` if it holds
 /// nothing. `selected` is drawn highlighted.
-pub fn sheet(engine: &Engine, group: GroupId, selected: Option<EntityId>) -> Option<Sheet> {
+pub fn sheet(engine: &Engine, group: GroupId, selected: &[EntityId]) -> Option<Sheet> {
     let scene = engine.scene();
     let label = scene.group_label(group)?;
     let order: Vec<EntityId> = scene.installation_order().iter().map(|e| e.id).collect();
@@ -248,7 +248,7 @@ pub fn sheet(engine: &Engine, group: GroupId, selected: Option<EntityId>) -> Opt
                 .map(|p| format!("{:.1},{:.1}", p.x, p.y))
                 .collect();
             let status = Status::of(e, t).id();
-            let sel = if selected == Some(e.id) {
+            let sel = if selected.contains(&e.id) {
                 " selected"
             } else {
                 ""
@@ -436,7 +436,7 @@ pub fn sheet(engine: &Engine, group: GroupId, selected: Option<EntityId>) -> Opt
             .unwrap_or("—")
             .to_string();
         let cost = describe::cost(e).map_or("—".into(), |(a, c)| describe::money_short(a, c));
-        let sel = if selected == Some(e.id) {
+        let sel = if selected.contains(&e.id) {
             " selected"
         } else {
             ""

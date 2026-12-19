@@ -22,3 +22,7 @@ basil-sample.workspace = true
 serde_json.workspace = true
 pollster.workspace = true
 png.workspace = true
+
+# Property tests run natively (proptest's random sources don't build for wasm32).
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true

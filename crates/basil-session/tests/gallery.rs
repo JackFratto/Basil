@@ -53,6 +53,9 @@ fn gallery() {
         Command::UpsertEntities {
             entities: reference_scene(DVec3::ZERO),
         },
+        Command::SetTerrain {
+            terrain: Some(project.terrain.clone()),
+        },
         Command::FrameAll,
     ] {
         s.dispatch(&c).unwrap();
@@ -70,12 +73,25 @@ fn gallery() {
             .project_to_screen(entity.world_bounds().center(), &e.viewport())
             .unwrap()
     };
+    // Clicked: its hull outline and gizmo; held ⌥ over it: its dimensions.
+    let picked = s
+        .engine()
+        .scene()
+        .entities()
+        .iter()
+        .find(|x| x.name == hovered)
+        .unwrap()
+        .id;
+    s.select(Some(picked));
     for mode in ViewMode::ALL {
         s.set_view_mode(mode);
         s.input(&InputEvent::PointerMove {
             x: target.0,
             y: target.1,
-            modifiers: Modifiers::default(),
+            modifiers: Modifiers {
+                alt: true,
+                ..Modifiers::default()
+            },
         })
         .unwrap();
         r.render(&s.frame()).unwrap();
@@ -86,6 +102,19 @@ fn gallery() {
         }
         assert!(!s.dimension_labels().is_empty());
     }
+    // The same in an isometric (axonometric) view, then back to perspective.
+    s.perform(&basil_session::Action::Axonometric {
+        preset: basil_session::AxonometricPreset::Isometric,
+    })
+    .unwrap();
+    s.dispatch(&Command::FrameAll).unwrap();
+    for mode in [ViewMode::Inspect, ViewMode::Render] {
+        s.set_view_mode(mode);
+        r.render(&s.frame()).unwrap();
+        save(&format!("Axonometric{mode:?}"), &r.read_pixels().unwrap());
+    }
+    s.perform(&basil_session::Action::ToggleAxonometric)
+        .unwrap();
     // Close-up of the hovered element.
     s.set_view_mode(ViewMode::Inspect);
     let bounds = s

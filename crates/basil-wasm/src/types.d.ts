@@ -14,7 +14,7 @@ export interface ViewerOptions {
 
 export type Aabb = { min: [number, number, number], max: [number, number, number], };
 
-export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" };
+export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
 
 export type Appearance = { 
 /**
@@ -35,7 +35,9 @@ metallic: number,
  */
 opacity?: number, };
 
-export type CameraCommand = { "type": "orbit", yaw: number, pitch: number, } | { "type": "turn", yaw: number, pitch: number, } | { "type": "pan", dx: number, dy: number, } | { "type": "dolly", factor: number, } | { "type": "translate", delta: [number, number, number], frame: MoveFrame, } | { "type": "setPivot", point: [number, number, number], } | { "type": "frame", bounds: Aabb, } | { "type": "lookAt", eye: [number, number, number], target: [number, number, number], } | { "type": "setFov", fov: number, };
+export type AxonometricPreset = "isometric" | "thirtySixty" | "fortyFive";
+
+export type CameraCommand = { "type": "orbit", yaw: number, pitch: number, } | { "type": "turn", yaw: number, pitch: number, } | { "type": "pan", dx: number, dy: number, } | { "type": "dolly", factor: number, } | { "type": "translate", delta: [number, number, number], frame: MoveFrame, } | { "type": "setPivot", point: [number, number, number], } | { "type": "frame", bounds: Aabb, } | { "type": "lookAt", eye: [number, number, number], target: [number, number, number], } | { "type": "setFov", fov: number, } | { "type": "setProjection", parallel: boolean, };
 
 export type CameraError = { "type": "nonFinite" } | { "type": "invalidFactor", factor: number, } | { "type": "invalidFov", fov: number, } | { "type": "invalidViewport" } | { "type": "invalidBounds" } | { "type": "degenerateLookAt" };
 
@@ -71,9 +73,19 @@ right: [number, number, number],
  */
 up: [number, number, number], 
 /**
- * Vertical field of view, radians.
+ * Vertical field of view, radians (of the perspective view, which sets a parallel view's
+ * scale too).
  */
-fovY: number, near: number, far: number, 
+fovY: number, 
+/**
+ * Perspective or parallel, and a parallel view's scale.
+ */
+projection: Projection, 
+/**
+ * Near and far clip planes along the view direction from the eye (meters). In a parallel
+ * view the near plane may be behind the eye.
+ */
+near: number, far: number, 
 /**
  * Column-major 4×4.
  */
@@ -99,13 +111,13 @@ fallback: [number, number, number], };
 
 export type Coloring = "element" | "systems" | "status";
 
-export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
+export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
 
-export type DragMode = "orbit" | "pan";
+export type DragMode = "look" | "orbit" | "pan";
 
 export type Edit = { id: EntityId, before: Pose, after: Pose, };
 
-export type EngineError = { "type": "camera", error: CameraError, } | { "type": "invalidViewport" } | { "type": "invalidEntity", id: EntityId, } | { "type": "unknownEntity", id: EntityId, } | { "type": "invalidEdit", reason: string, };
+export type EngineError = { "type": "camera", error: CameraError, } | { "type": "invalidViewport" } | { "type": "invalidInsets" } | { "type": "invalidTerrain" } | { "type": "invalidEntity", id: EntityId, } | { "type": "unknownEntity", id: EntityId, } | { "type": "invalidEdit", reason: string, };
 
 export type Entity = { id: EntityId, name: string, 
 /**
@@ -150,7 +162,9 @@ lifespan?: Lifespan,
  */
 properties?: { [key in string]: PropertyValue | null }, };
 
-export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, };
+export type EntityPose = { id: EntityId, pose: Pose, };
+
+export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "entitiesMoved", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, } | { "type": "terrainChanged", present: boolean, };
 
 export type Geometry = { "type": "box", size: [number, number, number], };
 
@@ -158,7 +172,18 @@ export type Group = { id: GroupId, name: string, parent?: GroupId, };
 
 export type GroupId = number;
 
-export type InputBindings = { orbitButton: PointerButton, panButtons: Array<PointerButton>, 
+export type InputBindings = { 
+/**
+ * The button that rotates the view: in place ([`DragMode::Look`]) or, with Alt, orbiting
+ * the point pressed ([`DragMode::Orbit`]); see `rotate_in_place`. The secondary (right)
+ * button by default: the primary one selects (a click, or a box dragged out).
+ */
+orbitButton: PointerButton, 
+/**
+ * With Alt held, this button orbits too (the primary one by default, for one-button mice
+ * and trackpads).
+ */
+orbitWithAlt: PointerButton | null, panButtons: Array<PointerButton>, 
 /**
  * Shift + orbit button pans instead of orbiting.
  */
@@ -176,6 +201,17 @@ wheelSpeed: number,
  */
 zoomToCursor: boolean, 
 /**
+ * An orbit drag turns about the point under the press ([`orbit_pivot`]), not wherever the
+ * pivot was last left.
+ */
+orbitAroundCursor: boolean, 
+/**
+ * Dragging with the rotate button turns the camera in place (it stays where it is and
+ * looks around, what you grabbed staying under the pointer); with Alt it orbits instead.
+ * `false` swaps the two.
+ */
+rotateInPlace: boolean, 
+/**
  * Keyboard speed in pivot-distances per second, so speed scales with zoom level.
  */
 moveSpeed: number, 
@@ -191,6 +227,8 @@ fastMultiplier: number,
  * Keyboard turn rate in radians per second.
  */
 turnSpeed: number, keys: KeyBindings, };
+
+export type Insets = { left: number, top: number, right: number, bottom: number, };
 
 export type InputEvent = { "type": "pointerDown", x: number, y: number, button: PointerButton, modifiers: Modifiers, } | { "type": "pointerMove", x: number, y: number, 
 /**
@@ -242,13 +280,36 @@ export type Predecessor = { id: EntityId,
  */
 lag: number, };
 
+export type Projection = { "type": "perspective" } | { "type": "parallel", height: number, };
+
 export type Ray = { origin: [number, number, number], dir: [number, number, number], };
+
+export type SelectMode = "replace" | "add" | "toggle";
 
 export type System = { name: string, 
 /**
  * sRGB, 0..1.
  */
 color: [number, number, number], };
+
+export type Terrain = { 
+/**
+ * Where node (0, 0) is, `[x, y]` in meters: the grid's south-west corner.
+ */
+origin: [number, number], 
+/**
+ * Distance between neighboring nodes (meters), the same east and north.
+ */
+cell: number, 
+/**
+ * Nodes from west to east, and from south to north (at least 2 each).
+ */
+columns: number, rows: number, 
+/**
+ * The height (absolute z, meters) of each node, row by row from the south and west:
+ * `heights[row * columns + column]`.
+ */
+heights: Array<number>, };
 
 export type Timestamp = number;
 

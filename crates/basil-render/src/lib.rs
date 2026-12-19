@@ -11,10 +11,11 @@ mod frame;
 mod wgpu_backend;
 
 pub use frame::{
-    ANNOTATION_COLOR, AnnotationLine, BoxInstance, ColorBy, DEFAULT_SURFACE, FrameData,
-    FrameOptions, GROUP_COLOR, GridParams, HIGHLIGHT_COLOR, HOVER_COLOR, HullOverlay, INK_COLOR,
-    LineInstance, MarkerParams, OverlayBox, PAPER_COLOR, SUN_DIRECTION, ShadowParams, SketchVertex,
-    ViewMode, WIRE_COLOR,
+    ANNOTATION_COLOR, AnnotationLine, BoxInstance, CONTOUR_INTERVAL, ColorBy, DEFAULT_SURFACE,
+    FrameData, FrameOptions, GROUP_COLOR, GridParams, HIGHLIGHT_COLOR, HIGHLIGHT_PX, HullOverlay,
+    INDEX_CONTOUR_INTERVAL, INK_COLOR, LineInstance, MarkerParams, OverlayBox, PAPER_COLOR,
+    SUN_DIRECTION, ShadowParams, SketchVertex, TerrainDraw, TerrainMesh, TerrainVertex, ViewMode,
+    WIRE_COLOR, hull_outline,
 };
 pub use wgpu_backend::{PixelLayout, RenderError, WgpuRenderer};
 

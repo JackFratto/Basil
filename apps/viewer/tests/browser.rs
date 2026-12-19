@@ -102,12 +102,73 @@ fn base_url() -> &'static str {
 
 struct Page {
     driver: WebDriver,
+    /// This test's Chrome profile (see [`profiles_dir`]), removed by [`Page::close`].
+    profile: PathBuf,
+}
+
+/// Where each test's Chrome keeps its profile: under target/, one folder per test, named
+/// after the test process. Left to itself, Chrome makes one in the system temp folder and
+/// removes it only when `ChromeDriver` shuts it down cleanly, so every test that panicked or run
+/// that was interrupted leaked about 100 MB there (and sometimes the browser too).
+fn profiles_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/chrome")
+}
+
+/// Once per test process: remove the profiles of test processes that are gone, stopping any
+/// browser still running on one (it was orphaned when its test was killed).
+fn sweep_profiles() {
+    static SWEPT: OnceLock<()> = OnceLock::new();
+    SWEPT.get_or_init(|| {
+        let Ok(entries) = std::fs::read_dir(profiles_dir()) else {
+            return;
+        };
+        let alive = |pid: u32| {
+            pid == std::process::id()
+                || std::process::Command::new("kill")
+                    .args(["-0", &pid.to_string()])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let owner = name.split('-').next().and_then(|p| p.parse::<u32>().ok());
+            if owner.is_some_and(alive) {
+                continue;
+            }
+            let path = entry.path();
+            let _ = std::process::Command::new("pkill")
+                .arg("-f")
+                .arg(format!("user-data-dir={}", path.display()))
+                .status();
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    });
 }
 
 async fn open() -> Page {
+    sweep_profiles();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::fs::create_dir_all(profiles_dir()).unwrap();
+    let profile = std::fs::canonicalize(profiles_dir())
+        .unwrap()
+        .join(format!("{}-{n}", std::process::id()));
+    // ChromeDriver's log (its last lines), to say why Chrome didn't start if it doesn't.
+    let log = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    let sink = log.clone();
     let mut builder = WebDriverManager::builder()
         .match_local()
-        .cache_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/webdriver"));
+        .cache_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/webdriver"))
+        .driver_arg(BrowserKind::Chrome, "--verbose")
+        .on_driver_log(move |l| {
+            if let Ok(mut lines) = sink.lock() {
+                lines.push_back(l.line.clone());
+                if lines.len() > 60 {
+                    lines.pop_front();
+                }
+            }
+        });
     if let Some(path) = std::env::var_os("CHROMEDRIVER") {
         builder = builder.driver_binary(BrowserKind::Chrome, PathBuf::from(path));
     }
@@ -118,6 +179,11 @@ async fn open() -> Page {
         "--window-size=1280,720",
         "--enable-unsafe-swiftshader",
         "--ignore-gpu-blocklist",
+        // On macOS, Chrome runs from a temporary "code sign clone" of its app bundle. Launched
+        // in quick succession, a clone was sometimes incomplete and Chrome failed to start
+        // (dyld: "Library not loaded: ... Google Chrome Framework"), and every test browser
+        // that didn't exit cleanly left its clone behind. Test browsers don't need it.
+        "--disable-features=MacAppCodeSignClone",
         // A desktop with a mouse, which is what these tests drive. Chrome takes `hover` and
         // `pointer` from the input devices it finds, and a headless Linux machine (CI) has none,
         // so it would match `(hover: none)` and style the page for touch.
@@ -125,12 +191,23 @@ async fn open() -> Page {
     ] {
         caps.add_arg(arg).unwrap();
     }
-    let driver = manager
-        .launch(caps)
-        .await
-        .expect("could not start Chrome via chromedriver");
+    caps.add_arg(&format!("--user-data-dir={}", profile.display()))
+        .unwrap();
+    let driver = match manager.launch(caps).await {
+        Ok(d) => d,
+        Err(e) => {
+            let tail: Vec<String> = log
+                .lock()
+                .map(|l| l.iter().cloned().collect())
+                .unwrap_or_default();
+            panic!(
+                "could not start Chrome via chromedriver: {e}\nChromeDriver's log:\n{}",
+                tail.join("\n")
+            );
+        }
+    };
     driver.goto(base_url()).await.unwrap();
-    let page = Page { driver };
+    let page = Page { driver, profile };
     assert_eq!(
         page.js("return matchMedia('(hover: hover) and (pointer: fine)').matches")
             .await,
@@ -192,8 +269,9 @@ impl Page {
     }
 
     /// Canvas center in viewport CSS pixels.
+    /// The middle of the view the floating windows leave uncovered (client px).
     async fn center(&self) -> (i64, i64) {
-        let v = self.js("const r = document.getElementById('viewport').getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]").await;
+        let v = self.js("const r = document.getElementById('viewport').getBoundingClientRect(); const [l, t, rt, b] = window.__basil.freeArea(); return [Math.round(r.left + (l + rt) / 2), Math.round(r.top + (t + b) / 2)]").await;
         (v[0].as_i64().unwrap(), v[1].as_i64().unwrap())
     }
 
@@ -206,20 +284,8 @@ impl Page {
         self.frames(2).await;
     }
 
-    async fn drag(&self, button: u8, from: (i64, i64), by: (i64, i64)) {
-        self.actions(json!([{
-            "type": "pointer", "id": "mouse", "parameters": { "pointerType": "mouse" },
-            "actions": [
-                { "type": "pointerMove", "x": from.0, "y": from.1, "origin": "viewport" },
-                { "type": "pointerDown", "button": button },
-                { "type": "pointerMove", "x": from.0 + by.0, "y": from.1 + by.1, "origin": "viewport", "duration": 200 },
-                { "type": "pointerUp", "button": button }
-            ]
-        }]))
-        .await;
-    }
-
-    async fn canvas_rgba(&self) -> (u32, u32, Vec<u8>) {
+    /// The whole canvas as a screenshot (floating windows included).
+    async fn canvas(&self) -> Canvas {
         let png_bytes = self
             .driver
             .find(By::Id("viewport"))
@@ -239,11 +305,81 @@ impl Page {
             .chunks(channels)
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect();
-        (info.width, info.height, rgba)
+        let css_width = self
+            .js("return document.getElementById('viewport').clientWidth")
+            .await;
+        Canvas {
+            width: info.width,
+            height: info.height,
+            scale: f64::from(info.width) / css_width.as_f64().unwrap(),
+            rgba,
+        }
+    }
+
+    async fn canvas_rgba(&self) -> (u32, u32, Vec<u8>) {
+        let canvas = self.canvas().await;
+        // Only the part of the view no floating window covers (the screenshot of the canvas
+        // shows the windows over it too).
+        let area = self.hook("freeArea()").await;
+        let n = |i: usize| area[i].as_f64().unwrap();
+        let px = |v: f64, max: u32| ((v * canvas.scale).round().max(0.0) as u32).min(max);
+        let (x0, y0) = (px(n(0), canvas.width), px(n(1), canvas.height));
+        let (x1, y1) = (px(n(2), canvas.width), px(n(3), canvas.height));
+        let mut rgba = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            let row = ((y * canvas.width + x0) * 4) as usize;
+            rgba.extend_from_slice(&canvas.rgba[row..row + ((x1 - x0) * 4) as usize]);
+        }
+        (x1 - x0, y1 - y0, rgba)
     }
 
     async fn close(self) {
         self.driver.quit().await.unwrap();
+        // Chrome may still be writing for a moment after it's told to quit.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.profile).is_ok() || !self.profile.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// A screenshot of the canvas, in device pixels.
+struct Canvas {
+    width: u32,
+    height: u32,
+    /// Device pixels per CSS pixel.
+    scale: f64,
+    rgba: Vec<u8>,
+}
+
+impl Canvas {
+    /// Luminance (0..255) of the darkest device pixel within `reach` CSS pixels of a canvas
+    /// point given in CSS pixels.
+    fn darkest_near(&self, (x, y): (f64, f64), reach: f64) -> f64 {
+        let (lo, hi) = ((-reach * self.scale).round(), (reach * self.scale).round());
+        let (cx, cy) = ((x * self.scale).round(), (y * self.scale).round());
+        let mut darkest = f64::MAX;
+        let mut dy = lo;
+        while dy <= hi {
+            let mut dx = lo;
+            while dx <= hi {
+                let (px, py) = (cx + dx, cy + dy);
+                if px >= 0.0
+                    && py >= 0.0
+                    && px < f64::from(self.width)
+                    && py < f64::from(self.height)
+                {
+                    let i = ((py as u32 * self.width + px as u32) * 4) as usize;
+                    let [r, g, b] = [0, 1, 2].map(|k| f64::from(self.rgba[i + k]));
+                    darkest = darkest.min(0.2126 * r + 0.7152 * g + 0.0722 * b);
+                }
+                dx += 1.0;
+            }
+            dy += 1.0;
+        }
+        darkest
     }
 }
 
@@ -300,12 +436,44 @@ async fn boots_and_renders_a_non_blank_frame() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn left_drag_orbits_at_constant_height() {
-    // CAM-001 through the real input path.
+async fn right_drag_turns_the_camera_in_place() {
+    // INP-003 through the real input path.
     let page = open().await;
     let c = page.center().await;
+    let (ox, oy) = page.canvas_origin().await;
+    let at = (c.0 as f64 - ox, c.1 as f64 - oy);
+    let grabbed = page.pick_point(at).await;
     let before = page.observe().await;
-    page.drag(0, c, (150, 0)).await;
+    let to = (at.0 + 150.0, at.1 + 60.0);
+    page.drag_canvas_with(2, at, to, None).await;
+    let after = page.observe().await;
+    assert!(
+        dist3(after.eye, before.eye) < 1e-9,
+        "the camera moved: {:?} -> {:?}",
+        before.eye,
+        after.eye
+    );
+    assert!(after.right.z.abs() < 1e-12, "the horizon tilted");
+    // What was grabbed followed the pointer.
+    let (x, y) = page.screen_of_point(grabbed).await;
+    assert!(
+        (x - to.0).abs() < 0.5 && (y - to.1).abs() < 0.5,
+        "the grabbed point is at ({x}, {y}), the pointer at {to:?}"
+    );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn alt_drag_orbits_about_the_point_pressed() {
+    // CAM-001 and INP-002 through the real input path.
+    let page = open().await;
+    let c = page.center().await;
+    let (ox, oy) = page.canvas_origin().await;
+    let at = (c.0 as f64 - ox, c.1 as f64 - oy);
+    let grabbed = page.pick_point(at).await;
+    let before = page.observe().await;
+    page.drag_canvas(at, (at.0 + 150.0, at.1), true).await;
     let after = page.observe().await;
     assert!(
         (after.eye.z - before.eye.z).abs() < 1e-9,
@@ -316,28 +484,47 @@ async fn left_drag_orbits_at_constant_height() {
     // 150 px × 0.006 rad/px; content follows the cursor, so the camera yaws the other way.
     let d = angle_delta(yaw(&after), yaw(&before));
     assert!((d + 0.9).abs() < 1e-6, "yaw changed by {d}, expected -0.9");
-    assert!((after.pivot_distance() - before.pivot_distance()).abs() < 1e-9);
+    // It turned about the point under the press, which stayed under it.
+    assert!(
+        dist3(after.pivot, grabbed) < 1e-6,
+        "pivot {:?}, pressed on {grabbed:?}",
+        after.pivot
+    );
+    assert!(((after.eye - grabbed).length() - (before.eye - grabbed).length()).abs() < 1e-6);
+    let (x, y) = page.screen_of_point(grabbed).await;
+    assert!(
+        (x - at.0).abs() < 0.5 && (y - at.1).abs() < 0.5,
+        "the grabbed point moved on screen: ({x}, {y}) vs {at:?}"
+    );
     page.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn right_drag_pans_without_rotating() {
+async fn middle_and_shift_right_drags_pan_without_rotating() {
     let page = open().await;
     let c = page.center().await;
-    let before = page.observe().await;
-    page.drag(2, c, (-80, 40)).await;
-    let after = page.observe().await;
-    let d_eye = after.eye - before.eye;
-    assert!(
-        (d_eye - (after.pivot - before.pivot)).length() < 1e-9,
-        "eye and pivot moved differently"
-    );
-    assert!(d_eye.length() > 0.1, "pan did not move the camera");
-    assert!(
-        (after.forward - before.forward).length() < 1e-12,
-        "pan rotated the view"
-    );
+    let (ox, oy) = page.canvas_origin().await;
+    let at = (c.0 as f64 - ox, c.1 as f64 - oy);
+    for (button, held) in [(1, None), (2, Some(SHIFT))] {
+        let before = page.observe().await;
+        page.drag_canvas_with(button, at, (at.0 - 80.0, at.1 + 40.0), held)
+            .await;
+        let after = page.observe().await;
+        let d_eye = after.eye - before.eye;
+        assert!(
+            (d_eye - (after.pivot - before.pivot)).length() < 1e-9,
+            "button {button}: eye and pivot moved differently"
+        );
+        assert!(
+            d_eye.length() > 0.1,
+            "button {button}: pan did not move the camera"
+        );
+        assert!(
+            (after.forward - before.forward).length() < 1e-12,
+            "button {button}: pan rotated the view"
+        );
+    }
     page.close().await;
 }
 
@@ -559,6 +746,9 @@ async fn q_and_e_turn_in_place() {
 async fn r_and_f_move_vertically_and_home_frames_all() {
     let page = open().await;
     page.focus_canvas().await;
+    // Framed (focusing clicked the model in the middle of the view, which selected it and moved
+    // the pivot to it).
+    page.press("\u{E011}").await;
     let framed = page.observe().await;
     page.hold("r", 12).await;
     let up = page.observe().await;
@@ -572,7 +762,7 @@ async fn r_and_f_move_vertically_and_home_frames_all() {
         page.observe().await.eye.z < up.eye.z - 1.0,
         "F should descend"
     );
-    // The app starts framed, and orientation is unchanged, so Home returns to the initial view.
+    // Orientation is unchanged, so Home returns to the framed view.
     page.press("\u{E011}").await;
     let again = page.observe().await;
     assert!(
@@ -654,13 +844,6 @@ async fn idle_viewer_draws_no_frames() {
 async fn survey_scale_coordinates_render_identically() {
     // REN-003 and CAM-017 end to end: move the project to UTM coordinates.
     let page = open().await;
-    page.driver
-        .find(By::Id("toggle-grid"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap(); // axes exist only near the origin
     let hide = "document.querySelectorAll('.panel').forEach(p => p.style.visibility = 'hidden')";
     let show = "document.querySelectorAll('.panel').forEach(p => p.style.visibility = '')";
     page.js(hide).await;
@@ -695,12 +878,21 @@ async fn survey_scale_coordinates_render_identically() {
         fraction * 100.0
     );
 
+    // Alt + drag orbits (INP-002): around the scene, at the same height (CAM-001).
     let c = page.center().await;
-    page.drag(0, c, (-220, 0)).await;
-    assert_eq!(
-        page.observe().await.eye.z,
+    let (ox, oy) = page.canvas_origin().await;
+    let at = (c.0 as f64 - ox, c.1 as f64 - oy);
+    page.drag_canvas(at, (at.0 - 220.0, at.1), true).await;
+    let orbited = page.observe().await;
+    assert!(
+        dist3(orbited.eye, o.eye) > 1.0,
+        "the orbit didn't move the camera"
+    );
+    assert!(
+        (orbited.eye.z - o.eye.z).abs() < 1e-6,
+        "orbit changed height at survey scale: {} -> {}",
         o.eye.z,
-        "orbit changed height at survey scale"
+        orbited.eye.z
     );
     page.close().await;
 }
@@ -724,7 +916,16 @@ impl Page {
             .await
     }
 
-    async fn highlighted_pixels(&self) -> usize {
+    /// Pixels in the selection's black outline ink (darker than any other line).
+    async fn selection_ink_pixels(&self) -> usize {
+        let (_, _, rgba) = self.canvas_rgba().await;
+        rgba.chunks(4)
+            .filter(|p| p[0].max(p[1]).max(p[2]) < 50)
+            .count()
+    }
+
+    /// Magenta pixels: a colored selection wash (there should be none).
+    async fn magenta_pixels(&self) -> usize {
         let (_, _, rgba) = self.canvas_rgba().await;
         rgba.chunks(4)
             .filter(|p| {
@@ -776,7 +977,7 @@ async fn entity_panel_lists_selects_and_highlights() {
         width.as_f64().unwrap() >= 12.0,
         "the icon is drawn: {width}"
     );
-    assert_eq!(page.highlighted_pixels().await, 0, "nothing selected yet");
+    let unselected_ink = page.selection_ink_pixels().await;
 
     // Select the roof plant by clicking its row.
     let row = page
@@ -807,10 +1008,12 @@ async fn entity_panel_lists_selects_and_highlights() {
         page.js("return window.__basil.highlight()").await,
         json!(46)
     );
+    let ink = page.selection_ink_pixels().await;
     assert!(
-        page.highlighted_pixels().await > 100,
-        "selected entity is not highlighted in 3D"
+        ink > unselected_ink + 40,
+        "the selection isn't outlined in 3D: {unselected_ink} -> {ink} black pixels"
     );
+    assert_eq!(page.magenta_pixels().await, 0, "outlined, not filled");
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e");
     std::fs::create_dir_all(&out).unwrap();
     let shot = page.driver.screenshot_as_png().await.unwrap();
@@ -857,7 +1060,11 @@ async fn entity_panel_lists_selects_and_highlights() {
             .await,
         json!(true)
     );
-    assert_eq!(page.highlighted_pixels().await, 0);
+    let ink = page.selection_ink_pixels().await;
+    assert!(
+        ink <= unselected_ink + 10,
+        "the outline goes with the selection: {unselected_ink} -> {ink}"
+    );
     page.close().await;
 }
 
@@ -883,20 +1090,20 @@ async fn space_plays_and_pauses_the_schedule() {
     page.ruler().await.send_keys(Key::Home).await.unwrap();
     page.frames(1).await;
 
-    // Give a button keyboard focus first: Space must play, not "click" that button too.
-    let grid = page.driver.find(By::Id("toggle-grid")).await.unwrap();
-    grid.click().await.unwrap();
-    let grid_state = grid.attr("aria-pressed").await.unwrap();
+    // Give a button keyboard focus first: Space must play, not "click" that button too (it
+    // would open the bottom slot's menu of panels).
+    let menu_open = "return !document.getElementById('dock-menu').hidden";
+    page.js("document.querySelector('#dock-bottom .dock-kind').focus(); return 0")
+        .await;
 
     let t0 = time().await;
     page.actions(space.clone()).await;
     page.frames(20).await;
     let t1 = time().await;
     assert!(t1 > t0, "Space did not start playback ({t0} -> {t1})");
-    assert_eq!(page.text("play").await, "❚❚");
     assert_eq!(
-        grid.attr("aria-pressed").await.unwrap(),
-        grid_state,
+        page.js(menu_open).await,
+        json!(false),
         "Space also clicked the focused button"
     );
 
@@ -904,7 +1111,6 @@ async fn space_plays_and_pauses_the_schedule() {
     let t2 = time().await;
     page.frames(20).await;
     assert_eq!(time().await, t2, "Space did not pause playback");
-    assert_eq!(page.text("play").await, "▶");
     page.close().await;
 }
 
@@ -1045,12 +1251,13 @@ async fn wireframe_colors_faces_by_system() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn inspect_hover_shows_cost_and_placement_order() {
+async fn clicking_pins_details_and_alt_shows_dimensions() {
     let page = open().await;
     // Collapse the timeline for a taller viewport and step in toward the roof plant: from the
     // default view, its 2.5 m height is otherwise too short on screen to be dimensioned
     // (dimensions under 16 px are left out).
     page.press("l").await;
+    page.zoom_toward("Roof plant").await;
     page.zoom_toward("Roof plant").await;
     let at = page
         .js("return window.__basil.screenOf('Roof plant')")
@@ -1060,16 +1267,33 @@ async fn inspect_hover_shows_cost_and_placement_order() {
         at[1].as_f64().unwrap(),
         at[2].clone(),
     );
+    let tooltip_hidden = "return document.getElementById('tooltip').hidden";
+    // Hovering marks it in the panel, but shows no details or dimensions.
     page.hover(x, y).await;
+    page.frames(2).await;
+    assert_eq!(page.js("return window.__basil.hover()").await, id);
+    let row = page.js("return document.querySelector('#entity-list li[data-hovered=\"true\"] .name').textContent").await;
+    assert_eq!(row, json!("Roof plant"), "the panel row follows the hover");
     assert_eq!(
-        page.js("return window.__basil.hover()").await,
-        id,
-        "hovered entity"
+        page.js(tooltip_hidden).await,
+        json!(true),
+        "no details on hover"
     );
     assert_eq!(
-        page.js("return document.getElementById('tooltip').hidden")
-            .await,
-        json!(false)
+        page.dimension_labels().await,
+        json!([]),
+        "no dimensions on hover"
+    );
+
+    // Clicking pins its details (and no dimensions).
+    page.click_canvas(x, y).await;
+    page.frames(2).await;
+    assert_eq!(page.js("return window.__basil.highlight()").await, id);
+    assert_eq!(page.js(tooltip_hidden).await, json!(false));
+    assert_eq!(
+        page.dimension_labels().await,
+        json!([]),
+        "a click shows no dimensions"
     );
     let tip = page.text("tooltip").await;
     for expected in [
@@ -1082,87 +1306,99 @@ async fn inspect_hover_shows_cost_and_placement_order() {
     ] {
         assert!(
             tip.contains(expected),
-            "tooltip is missing {expected:?}: {tip}"
+            "details are missing {expected:?}: {tip}"
         );
     }
-    let row = page.js("return document.querySelector('#entity-list li[data-hovered=\"true\"] .name').textContent").await;
-    assert_eq!(row, json!("Roof plant"), "the panel row follows the hover");
-    // The roof plant is dimensioned: width, depth, height, drawn in 3D and labeled.
+    // Holding ⌥ over it dimensions it: width, depth, height, drawn in 3D and labeled, in
+    // DotGothic16 (loaded, not a fallback).
+    page.key(ALT, true).await;
+    page.frames(2).await;
     let dims = json!(["6.00 m", "5.00 m", "2.50 m"]);
     assert_eq!(page.js("return window.__basil.dimensions()").await, dims);
-    page.frames(2).await;
     assert_eq!(
         page.dimension_labels().await,
         dims,
         "dimension text on screen"
     );
-    page.save_screenshot("inspect-hover.png").await;
-
-    // Ghosted (not yet installed) entities are hoverable too.
-    page.press("l").await; // expand the timeline to scrub it
-    page.ruler().await.send_keys(Key::Home).await.unwrap();
-    let at = page
-        .js("return window.__basil.screenOf('Roof plant')")
-        .await;
-    let (x, y) = (at[0].as_f64().unwrap(), at[1].as_f64().unwrap());
-    page.hover(x, y).await;
-    let tip = page.text("tooltip").await;
-    assert!(
-        tip.contains("Roof plant") && tip.contains("Not yet installed"),
-        "ghost tooltip: {tip}"
+    assert_eq!(
+        page.js("return document.fonts.ready.then(() => [getComputedStyle(document.querySelector('.dim-label')).fontFamily.replaceAll('\"', '').split(',')[0], document.fonts.check('16px DotGothic16')])")
+            .await,
+        json!(["DotGothic16", true]),
+        "dimension labels are set in DotGothic16, and it loaded"
     );
+    assert_eq!(page.magenta_pixels().await, 0, "outlined, not filled");
+    page.save_screenshot("inspect-selected.png").await;
+    // Let go of ⌥: gone.
+    page.key(ALT, false).await;
+    page.frames(2).await;
+    assert_eq!(page.dimension_labels().await, json!([]), "⌥ let go");
 
-    // Leaving the viewport (onto the entity panel) clears it.
-    let width = page
-        .js("return document.getElementById('viewport').clientWidth")
+    // The details stay pinned while the pointer goes elsewhere (onto the entity window)...
+    let over_panel = page
+        .js("return document.getElementById('dock-right').getBoundingClientRect().left - document.getElementById('viewport').getBoundingClientRect().left + 60")
         .await
         .as_f64()
         .unwrap();
-    page.hover(width + 100.0, y).await;
-    assert_eq!(
-        page.js("return document.getElementById('tooltip').hidden")
-            .await,
-        json!(true)
+    page.hover(over_panel, y).await;
+    page.frames(2).await;
+    assert_eq!(page.js(tooltip_hidden).await, json!(false), "pinned");
+
+    // ...follow the schedule (scrubbed back, it's not installed yet)...
+    page.press("l").await; // expand the timeline to scrub it
+    page.ruler().await.send_keys(Key::Home).await.unwrap();
+    page.frames(2).await;
+    let tip = page.text("tooltip").await;
+    assert!(
+        tip.contains("Roof plant") && tip.contains("Not yet installed"),
+        "pinned details follow the date: {tip}"
     );
-    assert_eq!(page.js("return window.__basil.hover()").await, Value::Null);
+
+    // ...and go with the selection.
+    page.press("\u{E00C}").await; // Escape
     page.frames(2).await;
     assert_eq!(
-        page.dimension_labels().await,
-        json!([]),
-        "dimensions go with the hover"
+        page.js("return window.__basil.highlight()").await,
+        Value::Null
     );
+    assert_eq!(page.js(tooltip_hidden).await, json!(true));
     page.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn hover_dimensions_in_every_mode() {
+async fn selection_details_in_every_mode() {
     let page = open().await;
-    page.press("l").await; // a taller viewport (see inspect_hover_shows_cost_and_placement_order)
+    page.press("l").await; // a taller viewport (see clicking_pins_details_and_dimensions)
+    page.zoom_toward("Roof plant").await;
     page.zoom_toward("Roof plant").await;
     let at = page
         .js("return window.__basil.screenOf('Roof plant')")
         .await;
     let (x, y) = (at[0].as_f64().unwrap(), at[1].as_f64().unwrap());
+    page.click_canvas(x, y).await;
     for (key, mode) in [("1", "wireframe"), ("3", "render")] {
         page.press(key).await;
-        page.hover(x, y).await;
+        page.hover(x + 400.0, 8.0).await;
         page.frames(2).await;
         assert_eq!(page.view_mode().await, mode);
         assert_eq!(
             page.js("return document.getElementById('tooltip').hidden")
                 .await,
             json!(false),
-            "{mode}: hovering shows the details"
+            "{mode}: the selection's details are shown"
         );
         assert!(page.text("tooltip").await.contains("Roof plant"));
+        // ⌥ over it: its dimensions.
+        page.hover(x, y).await;
+        page.key(ALT, true).await;
+        page.frames(2).await;
         assert_eq!(
             page.dimension_labels().await,
             json!(["6.00 m", "5.00 m", "2.50 m"]),
-            "{mode}: hovering dimensions the element"
+            "{mode}: ⌥ dimensions it"
         );
-        page.save_screenshot(&format!("{mode}-hover.png")).await;
-        page.hover(x + 400.0, 8.0).await;
+        page.save_screenshot(&format!("{mode}-selected.png")).await;
+        page.key(ALT, false).await;
     }
     page.close().await;
 }
@@ -1274,6 +1510,19 @@ impl Page {
     /// Drag with the primary button between canvas-relative points, optionally holding Shift.
     /// Drag on the canvas. `free` holds Alt (no snapping).
     async fn drag_canvas(&self, from: (f64, f64), to: (f64, f64), free: bool) {
+        self.drag_canvas_with(0, from, to, if free { Some(ALT) } else { None })
+            .await;
+    }
+
+    /// Drag with `button` (0 left, 1 middle, 2 right) between canvas points, with a modifier
+    /// key held across it.
+    async fn drag_canvas_with(
+        &self,
+        button: u8,
+        from: (f64, f64),
+        to: (f64, f64),
+        held: Option<&str>,
+    ) {
         let (ox, oy) = self.canvas_origin().await;
         let at = |p: (f64, f64)| ((ox + p.0).round() as i64, (oy + p.1).round() as i64);
         let (a, b) = (at(from), at(to));
@@ -1281,24 +1530,48 @@ impl Page {
             "type": "pointer", "id": "mouse", "parameters": { "pointerType": "mouse" },
             "actions": [
                 { "type": "pointerMove", "x": a.0, "y": a.1, "origin": "viewport" },
-                { "type": "pointerDown", "button": 0 },
+                { "type": "pointerDown", "button": button },
                 { "type": "pointerMove", "x": b.0, "y": b.1, "origin": "viewport", "duration": 250 },
-                { "type": "pointerUp", "button": 0 }
+                { "type": "pointerUp", "button": button }
             ]
         });
-        if free {
-            // Key and pointer sources advance tick by tick: Alt is held across the drag.
-            let keys = json!({
-                "type": "key", "id": "keyboard",
-                "actions": [
-                    { "type": "keyDown", "value": ALT }, { "type": "pause" }, { "type": "pause" },
-                    { "type": "keyUp", "value": ALT }
-                ]
-            });
-            self.actions(json!([keys, pointer])).await;
-        } else {
-            self.actions(json!([pointer])).await;
+        match held {
+            // Key and pointer sources advance tick by tick: the key is held across the drag.
+            Some(key) => {
+                let keys = json!({
+                    "type": "key", "id": "keyboard",
+                    "actions": [
+                        { "type": "keyDown", "value": key }, { "type": "pause" }, { "type": "pause" },
+                        { "type": "keyUp", "value": key }
+                    ]
+                });
+                self.actions(json!([keys, pointer])).await;
+            }
+            None => self.actions(json!([pointer])).await,
         }
+    }
+
+    /// Press (`true`) or let go of a key, leaving it so between calls.
+    async fn key(&self, key: &str, down: bool) {
+        let kind = if down { "keyDown" } else { "keyUp" };
+        self.actions(json!([{
+            "type": "key", "id": "keyboard",
+            "actions": [{ "type": kind, "value": key }]
+        }]))
+        .await;
+    }
+
+    /// An element's corners on screen (canvas px), and their bounding box.
+    async fn screen_box(&self, name: &str) -> [f64; 4] {
+        let p = self.pose(name).await;
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for i in 0..8 {
+            let s = |bit: u32| if i & (1 << bit) == 0 { -0.5 } else { 0.5 };
+            let corner = p.origin + p.rotation * (p.size * DVec3::new(s(0), s(1), s(2)));
+            let (x, y) = self.screen_of_point(corner).await;
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        }
+        b
     }
 
     /// Press on the canvas and leave the button down (finish with `release`).
@@ -1343,6 +1616,25 @@ impl Page {
             .await
             .unwrap();
         self.frames(1).await;
+    }
+
+    /// The world point under a viewport position (`window.__basil.pick`).
+    async fn pick_point(&self, (x, y): (f64, f64)) -> DVec3 {
+        let p: [f64; 3] = serde_json::from_value(
+            self.js(&format!("return window.__basil.pick({x}, {y})"))
+                .await,
+        )
+        .unwrap();
+        DVec3::from(p)
+    }
+
+    /// The screen vector (px) from where `from` draws to where `to` does.
+    async fn screen_span(&self, (from, to): (DVec3, DVec3)) -> (f64, f64) {
+        let (a, b) = (
+            self.screen_of_point(from).await,
+            self.screen_of_point(to).await,
+        );
+        (b.0 - a.0, b.1 - a.1)
     }
 
     async fn screen_of_point(&self, p: DVec3) -> (f64, f64) {
@@ -1534,8 +1826,9 @@ async fn rotate_and_scale_tools() {
         (stage.0 - cx).hypot(stage.1 - cy) < 1.0,
         "the center point is the element's middle"
     );
-    // There is no uniform scaling: dragging the middle orbits the view and leaves the size.
-    page.drag_canvas((cx, cy), (cx + 50.0, cy + 20.0), false)
+    // There is no uniform scaling: the middle is no handle. (A right drag there turns the view
+    // and leaves the size; a left drag would draw a selection box.)
+    page.drag_canvas_with(2, (cx, cy), (cx + 50.0, cy + 20.0), None)
         .await;
     assert_eq!(page.pose("Roof plant").await.size, turned.size);
     // The +X handle moves the +X face only: the -X face stays where it was.
@@ -1728,14 +2021,8 @@ async fn groups_nest_and_elements_move_between_them() {
     page.frames(1).await;
     assert_eq!(page.visible_rows().await, 73);
 
-    // A new group, named in place.
-    page.driver
-        .find(By::Id("new-group"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
+    // A new group (⌘/Ctrl+G), named in place.
+    page.chord(&[CONTROL, "g"]).await;
     page.frames(1).await;
     page.type_into("#entity-detail [data-field=group-name]", "Facade")
         .await;
@@ -1833,8 +2120,8 @@ async fn details_are_editable_and_undoable() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn sequence_editor_links_reschedules_and_unlinks() {
     let page = open().await;
-    // Open by default: it's the timeline. L collapses it to its header and back.
-    let collapsed = "return document.getElementById('sequence').classList.contains('collapsed')";
+    // Open by default: it's the timeline. L collapses its slot and opens it again.
+    let collapsed = "return document.getElementById('dock-bottom').classList.contains('collapsed')";
     assert_eq!(page.js(collapsed).await, json!(false));
     page.press("l").await;
     assert_eq!(page.js(collapsed).await, json!(true));
@@ -1871,6 +2158,16 @@ async fn sequence_editor_links_reschedules_and_unlinks() {
             .as_array()
             .is_some_and(|l| l.contains(&json!("Structural")) && l.contains(&json!("HVAC"))),
         "legend {legend}"
+    );
+    // One connection dot per node; links gray, or in their system's color within one system.
+    let parts = page
+        .js("const q = s => document.querySelectorAll('#seq-canvas ' + s).length; return [q('.seq-node .port.out'), q('.port.in'), q('.seq-link.system'), q('.seq-link')]")
+        .await;
+    let n = |i: usize| parts[i].as_f64().unwrap();
+    assert_eq!((n(0), n(1)), (73.0, 0.0), "one dot per node: {parts}");
+    assert!(
+        n(2) > 0.0 && n(2) < n(3),
+        "some links in system colors: {parts}"
     );
     let links = page.hook("links()").await.as_f64().unwrap();
     assert_eq!(
@@ -1940,6 +2237,13 @@ async fn sequence_editor_links_reschedules_and_unlinks() {
         .await;
     page.press("\u{E017}").await; // Delete
     assert_eq!(page.hook("links()").await.as_f64().unwrap(), links - 1.0);
+    // A taller drawer, for a look at the grid.
+    page.js("document.getElementById('dock-bottom').style.height = '64%'; return 0")
+        .await;
+    page.hook("seqFocus('Hot water riser', 'Supply air shaft')")
+        .await;
+    page.frames(3).await;
+    page.save_screenshot("sequence-grid.png").await;
     page.close().await;
 }
 
@@ -2009,12 +2313,10 @@ async fn clicking_a_group_shows_its_box_and_blackprint() {
         "the box is drawn: {before:.4} -> {after:.4} of the canvas is box-blue"
     );
 
-    // The blueprint opens beside the viewport: Level 2's 21 elements in three views.
-    assert_eq!(
-        page.js("return document.getElementById('blueprint').hidden")
-            .await,
-        json!(false)
-    );
+    // The blackprint's slot (collapsed at first) opens beside the viewport: Level 2's 21
+    // elements in three views.
+    let shut = "return document.getElementById('dock-left').classList.contains('collapsed')";
+    assert_eq!(page.js(shut).await, json!(false));
     let polygons = page
         .js("return document.querySelectorAll('#blueprint-sheet polygon[data-id]').length")
         .await;
@@ -2043,12 +2345,7 @@ async fn clicking_a_group_shows_its_box_and_blackprint() {
         "selected from the sheet"
     );
     assert_eq!(page.hook("selectedGroup()").await, Value::Null);
-    assert_eq!(
-        page.js("return document.getElementById('blueprint').hidden")
-            .await,
-        json!(false),
-        "the sheet stays open"
-    );
+    assert_eq!(page.js(shut).await, json!(false), "the sheet stays open");
     let marked = page
         .js("return document.querySelectorAll('#blueprint-sheet .selected').length")
         .await;
@@ -2058,17 +2355,19 @@ async fn clicking_a_group_shows_its_box_and_blackprint() {
         "the selection is marked in 3 views and the schedule"
     );
 
-    page.driver
-        .find(By::Id("blueprint-close"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
+    // Dragged shut, its slot collapses to an expand button on the left edge.
+    let (x, y, w, h) = page.rect("split-left").await;
+    let (_, _, width, _) = page.rect("dock-left").await;
+    page.drag_client(
+        (x + w / 2.0, y + h / 2.0),
+        (x + w / 2.0 - width, y + h / 2.0),
+    )
+    .await;
+    assert_eq!(page.js(shut).await, json!(true));
     assert_eq!(
-        page.js("return document.getElementById('blueprint').hidden")
+        page.js("return document.getElementById('expand-left').hidden")
             .await,
-        json!(true)
+        json!(false)
     );
     page.close().await;
 }
@@ -2077,35 +2376,44 @@ async fn clicking_a_group_shows_its_box_and_blackprint() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn panels_resize_and_remember_their_size() {
     let page = open().await;
-    let (_, _, sidebar0, _) = page.rect("sidebar").await;
+    let (_, _, sidebar0, _) = page.rect("dock-right").await;
     let (_, _, canvas0, _) = page.rect("viewport").await;
-    let (x, y, w, h) = page.rect("split-sidebar").await;
+    let (x, y, w, h) = page.rect("split-right").await;
     page.drag_client(
         (x + w / 2.0, y + h / 2.0),
         (x + w / 2.0 - 120.0, y + h / 2.0),
     )
     .await;
     page.frames(2).await;
-    let (_, _, sidebar1, _) = page.rect("sidebar").await;
+    let (_, _, sidebar1, _) = page.rect("dock-right").await;
     let (_, _, canvas1, _) = page.rect("viewport").await;
     assert!(
         (sidebar1 - sidebar0 - 120.0).abs() < 3.0,
         "sidebar {sidebar0} -> {sidebar1}"
     );
+    // The window floats over the view, which stays the whole window; the uncovered part (and
+    // the drawer along the bottom of it) narrows instead.
+    assert_eq!(canvas1, canvas0, "the view is the whole window");
+    let free = page.hook("freeArea()").await;
+    let (_, _, drawer_w, _) = page.rect("dock-bottom").await;
     assert!(
-        (canvas0 - canvas1 - 120.0).abs() < 3.0,
-        "viewport {canvas0} -> {canvas1}"
+        (free[2].as_f64().unwrap() - (canvas1 - sidebar1 - 10.0)).abs() < 3.0,
+        "uncovered to the entity window: {free}"
+    );
+    assert!(
+        drawer_w < canvas1 - sidebar1 - 10.0,
+        "the drawer stops at the entity window"
     );
 
     // The sequence drawer.
-    let (_, _, _, drawer0) = page.rect("sequence").await;
-    let (x, y, w, h) = page.rect("split-drawer").await;
+    let (_, _, _, drawer0) = page.rect("dock-bottom").await;
+    let (x, y, w, h) = page.rect("split-bottom").await;
     page.drag_client(
         (x + w / 2.0, y + h / 2.0),
         (x + w / 2.0, y + h / 2.0 - 80.0),
     )
     .await;
-    let (_, _, _, drawer1) = page.rect("sequence").await;
+    let (_, _, _, drawer1) = page.rect("dock-bottom").await;
     assert!(
         (drawer1 - drawer0 - 80.0).abs() < 3.0,
         "drawer {drawer0} -> {drawer1}"
@@ -2115,7 +2423,7 @@ async fn panels_resize_and_remember_their_size() {
     // Sizes are remembered.
     page.driver.refresh().await.unwrap();
     page.wait_ready().await;
-    let (_, _, sidebar2, _) = page.rect("sidebar").await;
+    let (_, _, sidebar2, _) = page.rect("dock-right").await;
     assert!(
         (sidebar2 - sidebar1).abs() < 2.0,
         "after reload: {sidebar2}"
@@ -2133,7 +2441,8 @@ async fn resizing_never_paints_the_viewport_blank() {
     page.frames(2).await;
     // Several sizes in a row, like a drag: each sampled in a resize callback that runs after the
     // viewer's (observers are notified in creation order), i.e. what is about to be painted.
-    for step in [40, -80, 25, 60] {
+    // The panels float over the view, so resize the view itself (as the window would).
+    for right in [40, 0, 25, 85] {
         let sample = page
             .driver
             .execute_async(
@@ -2151,8 +2460,7 @@ async fn resizing_never_paints_the_viewport_blank() {
                        done([before, canvas.width, drawn / n]); \
                      }}); \
                      ro.observe(canvas); \
-                     const side = document.getElementById('sidebar'); \
-                     side.style.flex = 'none'; side.style.width = (side.offsetWidth + {step}) + 'px';"
+                     document.querySelector('.stage').style.right = '{right}px';"
                 ),
                 vec![],
             )
@@ -2165,7 +2473,10 @@ async fn resizing_never_paints_the_viewport_blank() {
             sample[1].as_u64().unwrap(),
             sample[2].as_f64().unwrap(),
         );
-        assert_ne!(before, after, "the canvas changed size ({step} px)");
+        assert_ne!(
+            before, after,
+            "the canvas changed size (right inset {right} px)"
+        );
         assert!(
             drawn > 0.95,
             "the resized canvas is drawn before it is painted: {:.0}% of it has content",
@@ -2269,24 +2580,64 @@ async fn elements_and_groups_hide_and_show() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn timeline_collapses_when_dragged_too_small() {
+async fn slots_collapse_only_when_let_go_dragged_shut() {
     let page = open().await;
-    let collapsed = "return document.getElementById('sequence').classList.contains('collapsed')";
-    let (_, _, _, h0) = page.rect("sequence").await;
-    let (x, y, w, h) = page.rect("split-drawer").await;
-    page.drag_client(
-        (x + w / 2.0, y + h / 2.0),
-        (x + w / 2.0, y + h / 2.0 + h0 - 40.0),
-    )
-    .await;
-    assert_eq!(page.js(collapsed).await, json!(true), "collapsed");
-    page.press("l").await;
-    assert_eq!(page.js(collapsed).await, json!(false));
-    let (_, _, _, h1) = page.rect("sequence").await;
-    assert!(
-        (h1 - h0).abs() < 3.0,
-        "reopens at its size before the drag: {h0} -> {h1}"
+    let class = |c: &str| {
+        format!("return document.getElementById('dock-bottom').classList.contains('{c}')")
+    };
+    let expander = "return !document.getElementById('expand-bottom').hidden";
+    let (_, _, _, h0) = page.rect("dock-bottom").await;
+    let (x, y, w, h) = page.rect("split-bottom").await;
+    let grip = ((x + w / 2.0).round() as i64, (y + h / 2.0).round() as i64);
+    let pointer = async |actions: Value| {
+        page.actions(json!([{
+            "type": "pointer", "id": "mouse", "parameters": { "pointerType": "mouse" },
+            "actions": actions
+        }]))
+        .await;
+        page.frames(1).await;
+    };
+    let to = |dy: f64| json!({ "type": "pointerMove", "x": grip.0, "y": grip.1 + dy.round() as i64, "origin": "viewport", "duration": 60 });
+    // Pressed on the grip and dragged nearly to the bottom: shown collapsed, not yet committed.
+    pointer(json!([to(0.0), { "type": "pointerDown", "button": 0 }, to(h0 - 40.0)])).await;
+    assert_eq!(page.js(&class("collapsing")).await, json!(true));
+    assert_eq!(page.js(&class("collapsed")).await, json!(false));
+    assert_eq!(
+        page.js(expander).await,
+        json!(true),
+        "the expand button previews"
     );
+    // Dragged back while still held: open again, at the dragged size.
+    pointer(json!([to(-20.0)])).await;
+    assert_eq!(page.js(&class("collapsing")).await, json!(false));
+    assert_eq!(page.js(expander).await, json!(false));
+    let (_, _, _, h1) = page.rect("dock-bottom").await;
+    assert!((h1 - h0 - 20.0).abs() < 3.0, "{h0} -> {h1}");
+    // Down again and let go there: collapsed for good; the view's free area reaches the bottom.
+    pointer(json!([to(h0 - 40.0), { "type": "pointerUp", "button": 0 }])).await;
+    assert_eq!(page.js(&class("collapsed")).await, json!(true));
+    assert_eq!(page.js(&class("collapsing")).await, json!(false));
+    assert_eq!(page.js(expander).await, json!(true));
+    let canvas_h = page.rect("viewport").await.3;
+    assert_eq!(page.hook("freeArea()").await[3].as_f64(), Some(canvas_h));
+    page.save_screenshot("collapsed.png").await;
+    // It stays collapsed after a reload.
+    page.driver.refresh().await.unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.js(&class("collapsed")).await, json!(true));
+    // The expand button reopens it at its size from before the drag (the drag that shut it began
+    // at h0).
+    page.click_css("#expand-bottom").await;
+    page.frames(2).await;
+    assert_eq!(page.js(&class("collapsed")).await, json!(false));
+    assert_eq!(page.js(expander).await, json!(false));
+    let (_, _, _, h2) = page.rect("dock-bottom").await;
+    assert!((h2 - h0).abs() < 3.0, "reopens at {h0}, not {h2}");
+    // L does the same for the slot showing the sequence.
+    page.press("l").await;
+    assert_eq!(page.js(&class("collapsed")).await, json!(true));
+    page.press("l").await;
+    assert_eq!(page.js(&class("collapsed")).await, json!(false));
     page.close().await;
 }
 
@@ -2766,5 +3117,420 @@ async fn z_opens_the_display_wheel() {
             .await,
         json!(true)
     );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn axonometric_views_draw_vertical_edges_parallel() {
+    // PRJ-002 end to end: two columns far apart, their vertical center lines on screen.
+    let page = open().await;
+    let edge = |p: basil_core::Pose| {
+        let (bottom, top) = (
+            p.origin - DVec3::Z * (p.size.z * 0.5),
+            p.origin + DVec3::Z * (p.size.z * 0.5),
+        );
+        (bottom, top)
+    };
+    let (a, b) = (
+        edge(page.pose("Column A1").await),
+        edge(page.pose("Column D3").await),
+    );
+    let pressed = "return document.getElementById('toggle-axo').getAttribute('aria-pressed')";
+    let differ = |u: (f64, f64), v: (f64, f64)| (u.0 - v.0).hypot(u.1 - v.1);
+    // In perspective the two converge toward a vanishing point.
+    assert_eq!(page.js(pressed).await, json!("false"));
+    let (pa, pb) = (page.screen_span(a).await, page.screen_span(b).await);
+    assert!(differ(pa, pb) > 1.0, "perspective: {pa:?} vs {pb:?}");
+    // Isometric (Shift+O): the same screen vector for both, and the button shows it.
+    page.focus_canvas().await;
+    page.chord(&[SHIFT, "o"]).await;
+    page.frames(2).await;
+    assert_eq!(page.js(pressed).await, json!("true"));
+    let o = page.observe().await;
+    assert!(
+        (o.pitch() + (0.5f64).sqrt().atan()).abs() < 1e-9,
+        "isometric looks down 35.26°, not {}°",
+        o.pitch().to_degrees()
+    );
+    let (ia, ib) = (page.screen_span(a).await, page.screen_span(b).await);
+    assert!(differ(ia, ib) < 1e-3, "axonometric: {ia:?} vs {ib:?}");
+    page.save_screenshot("axonometric.png").await;
+    // O goes back to perspective.
+    page.press("o").await;
+    page.frames(2).await;
+    assert_eq!(page.js(pressed).await, json!("false"));
+    assert!(!page.observe().await.is_parallel());
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn the_site_is_drawn_with_contours() {
+    // TER-001 and REN-019 end to end: the sample site loads with the project, and wherever the
+    // ground on screen crosses a contour elevation there is a line of ink: every 0.5 m a light
+    // one, every 2.5 m a heavier index line.
+    let page = open().await;
+    let site = basil_sample::reference_terrain(DVec3::ZERO);
+    // Rows across the uncovered part of the view, each point picked in the page, with the row
+    // below it (the drawing measures its slope and line spacing in both screen directions).
+    let rows = page
+        .js("const [l, t, r, b] = window.__basil.freeArea(); const rows = [];
+             for (const f of [0.5, 0.6, 0.7, 0.8, 0.9]) {
+               const y = Math.round(t + (b - t) * f);
+               for (const dy of [0, 1]) {
+                 const row = [];
+                 for (let x = Math.ceil(l) + 3; x < r - 3; x++) row.push(window.__basil.pick(x, y + dy));
+                 rows.push([Math.ceil(l) + 3, y + dy, row]);
+               }
+             }
+             return rows;")
+        .await;
+    let [x0, y0, x1, y1] = site.extent();
+    let fade = (x1 - x0).min(y1 - y0) * 0.05;
+    // A point on the site's surface (not an element or the plane), clear of its faded edge.
+    let ground = |v: &Value| -> Option<DVec3> {
+        let p = DVec3::from(serde_json::from_value::<[f64; 3]>(v.clone()).ok()?);
+        let inset = (p.x - x0).min(p.y - y0).min(x1 - p.x).min(y1 - p.y);
+        ((p.z - site.height_at(p.x, p.y)?).abs() < 1e-6 && inset > fade).then_some(p)
+    };
+    let canvas = page.canvas().await;
+    let lum = |x: f64, y: f64| canvas.darkest_near((x, y), 0.0);
+    let rows = rows.as_array().unwrap();
+    // (how much darker the line is than the paper around it, an index line?)
+    let mut lines: Vec<(f64, bool)> = Vec::new();
+    for pair in rows.chunks(2) {
+        let (left, y) = (pair[0][0].as_f64().unwrap(), pair[0][1].as_f64().unwrap());
+        let here: Vec<_> = pair[0][2].as_array().unwrap().iter().map(ground).collect();
+        let below: Vec<_> = pair[1][2].as_array().unwrap().iter().map(ground).collect();
+        for i in 0..here.len() - 1 {
+            let (Some(p), Some(right), Some(down)) = (here[i], here[i + 1], below[i]) else {
+                continue;
+            };
+            let level = |z: f64| (z / 0.5).floor();
+            if level(p.z) == level(right.z) {
+                continue;
+            }
+            // Where the drawing promises a full line: the slope and spacing as the shader
+            // measures them (screen derivatives), well past its fades.
+            let dz = (right.z - p.z).abs() + (down.z - p.z).abs();
+            let dsite = ((right - p).truncate().abs() + (down - p).truncate().abs()).length();
+            if dz / dsite < 0.012 || dz / 0.5 > 0.08 {
+                continue;
+            }
+            let x = left + i as f64;
+            let line = lum(x, y).min(lum(x + 1.0, y));
+            // The paper either side, beyond the line's reach: the brighter half of a few pixels
+            // (the paper has grain).
+            let mut paper: Vec<f64> = (4..=7)
+                .flat_map(|d| [lum(x - f64::from(d), y), lum(x + 1.0 + f64::from(d), y)])
+                .collect();
+            paper.sort_by(f64::total_cmp);
+            let paper = paper[paper.len() / 2];
+            let crossed = level(p.z).max(level(right.z)) * 0.5;
+            let index = (crossed / 2.5).round() * 2.5 == crossed;
+            lines.push((paper - line, index));
+        }
+    }
+    page.save_screenshot("site.png").await;
+    // Measured: index lines 38 to 55 levels darker than the paper, minor ones 8 to 20 (median
+    // 17); with no contours drawn, both within 2 of the paper (its grain).
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    let (index, minor): (Vec<_>, Vec<_>) = lines.iter().partition(|(_, index)| *index);
+    let index: Vec<f64> = index.iter().map(|(d, _)| *d).collect();
+    let minor: Vec<f64> = minor.iter().map(|(d, _)| *d).collect();
+    assert!(
+        index.len() >= 2 && minor.len() >= 10,
+        "too few contour crossings in view: {} index, {} minor",
+        index.len(),
+        minor.len()
+    );
+    assert!(
+        index.iter().all(|d| *d >= 20.0),
+        "index contours should be drawn: {index:?}"
+    );
+    let drawn = minor.iter().filter(|d| **d >= 5.0).count();
+    assert!(
+        drawn * 10 >= minor.len() * 9 && median(minor.clone()) >= 10.0,
+        "minor contours should be drawn: {minor:?}"
+    );
+    assert!(
+        median(index.clone()) > median(minor.clone()) + 15.0,
+        "index contours should be heavier than minor ones: {index:?} vs {minor:?}"
+    );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn panels_swap_from_their_icon() {
+    let page = open().await;
+    // Every header is the panel's icon (a button) and its name, nothing else.
+    let heads = page
+        .js("return [...document.querySelectorAll('.dock-head')].map(h => [...h.children].map(c => c.tagName + (c.classList.contains('dock-kind') ? '.dock-kind' : '')))")
+        .await;
+    let head = json!(["BUTTON.dock-kind", "H2"]);
+    assert_eq!(heads, json!([head, head, head]));
+    let shows =
+        |slot: &str| format!("return document.querySelector('#dock-{slot} .dock-panel').id");
+    assert_eq!(page.js(&shows("bottom")).await, json!("sequence"));
+    assert_eq!(page.js(&shows("right")).await, json!("entities"));
+    // The bottom slot's icon lists the panels; choosing Entities swaps the two slots.
+    page.click_css("#dock-bottom .dock-kind").await;
+    let items = page
+        .js("return [...document.querySelectorAll('#dock-menu [data-panel]')].map(b => [b.dataset.panel, b.getAttribute('aria-checked')])")
+        .await;
+    assert_eq!(
+        items,
+        json!([
+            ["entities", "false"],
+            ["sequence", "true"],
+            ["blackprint", "false"]
+        ])
+    );
+    page.save_screenshot("panel-menu.png").await;
+    page.click_css("#dock-menu [data-panel=entities]").await;
+    page.frames(2).await;
+    assert_eq!(page.js(&shows("bottom")).await, json!("entities"));
+    assert_eq!(page.js(&shows("right")).await, json!("sequence"));
+    assert_eq!(page.text("dock-bottom-title").await, "Entities");
+    assert_eq!(page.text("dock-right-title").await, "Sequence");
+    assert_eq!(
+        page.js("return document.getElementById('dock-menu').hidden")
+            .await,
+        json!(true)
+    );
+    page.save_screenshot("panels-swapped.png").await;
+    // Both still work where they are now: a row selects, the ruler scrubs.
+    page.click_row("Column A1").await;
+    assert_eq!(page.hook("selectionName()").await, json!("Column A1"));
+    let nodes = page
+        .js("return document.querySelectorAll('#seq-canvas .seq-node').length")
+        .await;
+    assert_eq!(nodes, json!(73), "the sequence draws in its new slot");
+    let before = page.hook("time()").await;
+    page.ruler().await.send_keys(Key::Home).await.unwrap();
+    page.frames(1).await;
+    assert_ne!(page.hook("time()").await, before, "the ruler scrubs");
+    // The layout is remembered.
+    page.driver.refresh().await.unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.js(&shows("bottom")).await, json!("entities"));
+    // Esc closes the menu and changes nothing else.
+    page.click_css("#dock-right .dock-kind").await;
+    page.press("\u{E00C}").await;
+    assert_eq!(
+        page.js("return document.getElementById('dock-menu').hidden")
+            .await,
+        json!(true)
+    );
+    // Play from day 0. The reload put the viewer 40 schedule days (2 s of playback) before the
+    // end, and a busy CI runner can take that long between the two presses below: playback
+    // stops at the end, and the second Space starts it again from the beginning, before `t0`.
+    page.ruler().await.send_keys(Key::Home).await.unwrap();
+    page.frames(1).await;
+    // L finds the sequence wherever it is; Space still plays with it collapsed.
+    page.focus_canvas().await;
+    page.press("l").await;
+    assert_eq!(
+        page.js("return document.getElementById('dock-right').classList.contains('collapsed')")
+            .await,
+        json!(true),
+        "L collapses the slot showing the sequence, wherever it is"
+    );
+    let t0 = page.hook("time()").await.as_f64().unwrap();
+    page.press(" ").await;
+    page.frames(10).await;
+    page.press(" ").await;
+    assert!(
+        page.hook("time()").await.as_f64().unwrap() > t0,
+        "Space plays the schedule"
+    );
+    // ⌘/Ctrl+G opens a collapsed Entities slot to name the new group.
+    let (x, y, w, h) = page.rect("split-bottom").await;
+    let (_, _, _, height) = page.rect("dock-bottom").await;
+    page.drag_client(
+        (x + w / 2.0, y + h / 2.0),
+        (x + w / 2.0, y + h / 2.0 + height - 30.0),
+    )
+    .await;
+    assert_eq!(
+        page.js("return document.getElementById('dock-bottom').classList.contains('collapsed')")
+            .await,
+        json!(true)
+    );
+    page.focus_canvas().await;
+    page.chord(&[CONTROL, "g"]).await;
+    page.frames(1).await;
+    assert_eq!(
+        page.js("return document.getElementById('dock-bottom').classList.contains('collapsed')")
+            .await,
+        json!(false)
+    );
+    assert_eq!(
+        page.js("return document.activeElement.dataset.field").await,
+        json!("group-name")
+    );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn dragging_a_box_selects_and_shift_adds() {
+    // SEL-001 and SEL-002 end to end, with REN-006's hull outlines on screen.
+    let page = open().await;
+    page.press("l").await; // a taller view
+    page.frames(2).await;
+    let ink_before = page.selection_ink_pixels().await;
+    let id_of = async |name: &str| {
+        page.js(&format!("return window.__basil.screenOf('{name}')[2]"))
+            .await
+    };
+    let (a1, d3) = (id_of("Column A1").await, id_of("Column D3").await);
+    // A window (left to right) around column A1, shown while it is dragged out.
+    let a = page.screen_box("Column A1").await;
+    page.press_canvas((a[0] - 3.0, a[1] - 3.0)).await;
+    page.move_canvas((a[2] + 3.0, a[3] + 3.0)).await;
+    page.frames(1).await;
+    let marquee = page.hook("marquee()").await;
+    assert_eq!(marquee[4], json!(0), "left to right is a window: {marquee}");
+    assert_eq!(
+        page.js("const m = document.getElementById('marquee'); return [m.hidden, m.classList.contains('crossing')]")
+            .await,
+        json!([false, false])
+    );
+    page.release().await;
+    page.frames(2).await;
+    assert!(page.hook("marquee()").await.is_null());
+    let selected = page.hook("selected()").await;
+    assert!(
+        selected.as_array().unwrap().contains(&a1),
+        "the window catches A1: {selected}"
+    );
+    // A crossing (right to left) over D3's middle, with Shift: D3 is added, A1 stays.
+    let d = page.screen_box("Column D3").await;
+    let (cx, cy) = ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0);
+    page.drag_canvas_with(0, (cx + 5.0, cy + 5.0), (cx - 5.0, cy - 5.0), Some(SHIFT))
+        .await;
+    page.frames(2).await;
+    let selected = page.hook("selected()").await;
+    let ids = selected.as_array().unwrap();
+    assert!(
+        ids.len() >= 2 && ids.contains(&a1) && ids.contains(&d3),
+        "Shift + a crossing adds D3: {selected}"
+    );
+    // The panel marks every selected row and sums them up; only Move works on several.
+    assert_eq!(
+        page.js(
+            "return document.querySelectorAll('#entity-list li[aria-selected=\"true\"]').length"
+        )
+        .await,
+        json!(ids.len())
+    );
+    assert_eq!(
+        page.text("detail-name").await,
+        format!("{} elements", ids.len())
+    );
+    assert!(!page.disabled("tool-move").await);
+    assert!(page.disabled("tool-rotate").await && page.disabled("tool-scale").await);
+    // Each one's hull is outlined in black.
+    assert!(
+        page.selection_ink_pixels().await > ink_before + 40,
+        "the selection's hull outlines are drawn"
+    );
+    page.save_screenshot("box-select.png").await;
+    // Delete removes them all, and one undo brings them all back.
+    let count = page.hook("entityCount()").await.as_u64().unwrap();
+    // (Focused without a click, which would select again.)
+    page.js("document.getElementById('viewport').focus(); return 0")
+        .await;
+    page.press("\u{E017}").await;
+    page.frames(1).await;
+    assert_eq!(
+        page.hook("entityCount()").await.as_u64().unwrap(),
+        count - ids.len() as u64
+    );
+    page.chord(&[CONTROL, "z"]).await;
+    page.frames(1).await;
+    assert_eq!(page.hook("entityCount()").await.as_u64().unwrap(), count);
+    page.close().await;
+}
+
+/// Per pointer move of a gizmo drag over `moves` moves, in ms, and the DOM changes the Entities
+/// and Sequence panels saw meanwhile. Synthetic events through the canvas's own listeners: the
+/// time is the handler's (session, engine, panels), batched so the timer's 0.1 ms resolution
+/// doesn't hide it. Drawing happens on the next animation frame, as it would anyway.
+async fn drag_cost(page: &Page, moves: u32) -> (f64, u64) {
+    let p = page.handle_point("x", 0.4).await;
+    let r = page
+        .js(&format!(
+            "const c = document.getElementById('viewport'); const r = c.getBoundingClientRect();
+             const at = (dx) => ({{ clientX: r.left + {x} + dx, clientY: r.top + {y}, pointerId: 1, pointerType: 'mouse', bubbles: true, isPrimary: true }});
+             c.dispatchEvent(new PointerEvent('pointermove', {{ ...at(0), buttons: 0 }}));
+             c.dispatchEvent(new PointerEvent('pointerdown', {{ ...at(0), button: 0, buttons: 1 }}));
+             // From the press to the frame after the last move (which applies what they changed).
+             let mutations = 0;
+             const watch = new MutationObserver(m => {{ mutations += m.length; }});
+             for (const id of ['entities', 'sequence'])
+               watch.observe(document.getElementById(id), {{ subtree: true, childList: true, attributes: true, characterData: true }});
+             const t0 = performance.now();
+             for (let i = 1; i <= {moves}; i++)
+               c.dispatchEvent(new PointerEvent('pointermove', {{ ...at(i * 0.5), buttons: 1 }}));
+             const per = (performance.now() - t0) / {moves};
+             return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => {{
+               mutations += watch.takeRecords().length; watch.disconnect();
+               c.dispatchEvent(new PointerEvent('pointerup', {{ ...at({moves} * 0.5), button: 0, buttons: 0 }}));
+               done([per, mutations]);
+             }})));",
+            x = p.0,
+            y = p.1
+        ))
+        .await;
+    (r[0].as_f64().unwrap(), r[1].as_u64().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn group_moves_cost_the_floor() {
+    // docs/plans/active/fast-group-moves.md: dragging many elements costs the move itself.
+    let page = open().await;
+    page.press("l").await;
+    page.frames(2).await;
+    let moves = 200;
+    // The floor: a pointer move that changes nothing (over empty paper).
+    let floor = page
+        .js(&format!(
+            "const c = document.getElementById('viewport'); const r = c.getBoundingClientRect();
+             const t0 = performance.now();
+             for (let i = 0; i < {moves}; i++)
+               c.dispatchEvent(new PointerEvent('pointermove', {{ clientX: r.left + 20 + (i % 2), clientY: r.top + 300, pointerId: 1, pointerType: 'mouse', bubbles: true, buttons: 0 }}));
+             return (performance.now() - t0) / {moves};"
+        ))
+        .await
+        .as_f64()
+        .unwrap();
+    page.select_by_click("Column A1").await;
+    page.frames(2).await;
+    let (one, one_mutations) = drag_cost(&page, moves).await;
+    let free = page.hook("freeArea()").await;
+    let f = |i: usize| free[i].as_f64().unwrap();
+    page.drag_canvas_with(0, (f(2) - 4.0, f(3) - 4.0), (f(0) + 4.0, f(1) + 4.0), None)
+        .await;
+    page.frames(2).await;
+    let all = page.hook("selected()").await.as_array().unwrap().len();
+    let (many, many_mutations) = drag_cost(&page, moves).await;
+    eprintln!(
+        "group moves: floor {floor:.3} ms per pointer move; dragging 1 element {one:.3} ms, \
+         {all} elements {many:.3} ms; panel DOM changes while dragging: {one_mutations}, {many_mutations}"
+    );
+    assert!(all >= 70, "the box selected {all} elements");
+    // Nothing the panels show changes while moving: no work there at all.
+    assert_eq!((one_mutations, many_mutations), (0, 0));
+    // What's left is the move itself: before this plan, 10 ms (1 element) and 220 ms (73).
+    assert!(one < floor + 2.0, "1 element: {one:.3} ms per move");
+    assert!(many < floor + 4.0, "{all} elements: {many:.3} ms per move");
     page.close().await;
 }

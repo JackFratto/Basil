@@ -1,5 +1,6 @@
-//! Dimensions: an entity's measured extents drawn as architectural dimension strings, with
-//! extension lines from the element, a dimension line with slash ticks, and a label.
+//! Dimensions: an entity's measured extents drawn as dimension strings in solid lines of one
+//! weight: extension lines from the element, a dimension line between them ending in arrowheads,
+//! and a label.
 //!
 //! Strings are placed on the sides of the element that face the viewer and offset outward,
 //! so they never cover it. Spacing is constant on screen (in logical pixels) at any zoom.
@@ -14,10 +15,11 @@ pub const OFFSET_PX: f64 = 24.0;
 const GAP_PX: f64 = 4.0;
 /// Extension lines run this far past the dimension line.
 const BEYOND_PX: f64 = 6.0;
-/// Half-length of the slash ticks.
-const TICK_PX: f64 = 5.0;
-/// The dimension line runs this far past the ticks.
-const RUN_PX: f64 = 5.0;
+/// Arrowheads: length along the dimension line, and half their width.
+const ARROW_PX: f64 = 7.0;
+const ARROW_HALF_PX: f64 = 2.6;
+/// Every stroke's width (logical px): solid lines, one weight.
+pub const STROKE_PX: f32 = 1.5;
 /// Label center, beyond the dimension line.
 const LABEL_PX: f64 = 12.0;
 /// Dimensions shorter than this on screen are left out (edge-on views).
@@ -76,27 +78,29 @@ impl Dimension {
         (a + b) * 0.5 + self.outward * LABEL_PX * self.pixel
     }
 
-    /// The pen strokes: two extension lines, the dimension line, and two slash ticks.
+    /// The strokes: two extension lines, the dimension line between them, and an arrowhead at
+    /// each end pointing out to its extension line. All solid, one weight.
     pub fn strokes(&self) -> Vec<AnnotationLine> {
         let px = self.pixel;
         let (a, b) = self.line();
         let along = (self.to - self.from).normalize_or_zero();
-        let tick = (along + self.outward).normalize_or_zero() * TICK_PX * px;
-        let run = along * RUN_PX * px;
         let gap = self.outward * GAP_PX * px;
         let beyond = self.outward * (OFFSET_PX + BEYOND_PX) * px;
-        let pen = |a, b, width| AnnotationLine {
+        let (back, side) = (along * ARROW_PX * px, self.outward * ARROW_HALF_PX * px);
+        let pen = |a, b| AnnotationLine {
             a,
             b,
             color: ANNOTATION_COLOR,
-            width,
+            width: STROKE_PX,
         };
         vec![
-            pen(self.from + gap, self.from + beyond, 1.0),
-            pen(self.to + gap, self.to + beyond, 1.0),
-            pen(a - run, b + run, 1.1),
-            pen(a - tick, a + tick, 2.2),
-            pen(b - tick, b + tick, 2.2),
+            pen(self.from + gap, self.from + beyond),
+            pen(self.to + gap, self.to + beyond),
+            pen(a, b),
+            pen(a, a + back + side),
+            pen(a, a + back - side),
+            pen(b, b - back + side),
+            pen(b, b - back - side),
         ]
     }
 
@@ -122,10 +126,11 @@ impl Dimension {
     }
 }
 
-/// World size of one logical pixel at `p`, or `None` behind the camera.
+/// World size of one logical pixel at `p`, or `None` behind a perspective camera (a parallel
+/// view has no "behind").
 fn pixel_at(p: DVec3, obs: &CameraObservation, vp: &Viewport) -> Option<f64> {
-    let depth = (p - obs.eye).dot(obs.forward);
-    (depth > 0.0).then(|| depth * 2.0 * (obs.fov_y * 0.5).tan() / vp.height)
+    let in_front = obs.is_parallel() || (p - obs.eye).dot(obs.forward) > 0.0;
+    in_front.then(|| obs.pixel_size(p, vp))
 }
 
 /// Width, depth and height of `e`, each on a side that faces the viewer: width and depth along

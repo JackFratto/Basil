@@ -33,7 +33,14 @@ pub enum Action {
         tool: Tool,
     },
     ClearSelection,
-    /// Hide the selected element (or everything in the selected group).
+    /// Select elements: instead of the selection, added to it, or each toggled.
+    Select {
+        #[ts(type = "number[]")]
+        ids: Vec<basil_core::EntityId>,
+        #[serde(default)]
+        mode: crate::select::SelectMode,
+    },
+    /// Hide the selected elements (or everything in the selected group).
     HideSelection,
     /// Show every hidden element.
     ShowAll,
@@ -59,6 +66,53 @@ pub enum Action {
     FrameAll,
     /// Fit the selected entity to the view.
     FrameSelection,
+    /// Switch between a perspective and a parallel (axonometric) view, keeping your place: the
+    /// pivot stays where it is on screen, at the same scale.
+    ToggleAxonometric,
+    /// A parallel view from one of the standard axonometric angles, turned about the pivot
+    /// to the nearest heading the preset allows.
+    Axonometric {
+        preset: AxonometricPreset,
+    },
+}
+
+/// Standard angles for a parallel (axonometric) view: where the view heads (relative to the
+/// world axes) and how far it looks down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AxonometricPreset {
+    /// Isometric: along a diagonal, 35.26° down, so the three axes are foreshortened equally.
+    Isometric,
+    /// The plan turned 30° and 60° to the picture plane, seen from 30° above.
+    ThirtySixty,
+    /// The plan turned 45° and 45°, seen from 45° above (more of the plan, less elevation).
+    FortyFive,
+}
+
+impl AxonometricPreset {
+    pub const ALL: [AxonometricPreset; 3] = [
+        AxonometricPreset::Isometric,
+        AxonometricPreset::ThirtySixty,
+        AxonometricPreset::FortyFive,
+    ];
+
+    /// The view's heading (radians about +Z, nearest `current` of those the preset allows)
+    /// and pitch (radians, negative looking down).
+    pub fn view(self, current: f64) -> (f64, f64) {
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, TAU};
+        let (offsets, down): (&[f64], f64) = match self {
+            AxonometricPreset::Isometric => (&[FRAC_PI_4], (0.5f64).sqrt().atan()),
+            AxonometricPreset::ThirtySixty => (&[FRAC_PI_6, FRAC_PI_2 - FRAC_PI_6], FRAC_PI_6),
+            AxonometricPreset::FortyFive => (&[FRAC_PI_4], FRAC_PI_4),
+        };
+        let gap =
+            |a: f64| (a - current + std::f64::consts::PI).rem_euclid(TAU) - std::f64::consts::PI;
+        let heading = (0..4)
+            .flat_map(|k| offsets.iter().map(move |o| f64::from(k) * FRAC_PI_2 + o))
+            .min_by(|a, b| gap(*a).abs().total_cmp(&gap(*b).abs()))
+            .unwrap_or(FRAC_PI_4);
+        (heading, -down)
+    }
 }
 
 impl Action {
@@ -67,6 +121,8 @@ impl Action {
         !matches!(
             self,
             Action::TogglePlayback
+                | Action::ToggleAxonometric
+                | Action::Axonometric { .. }
                 | Action::Insert
                 | Action::InsertAsset { .. }
                 | Action::DeleteSelection
@@ -182,7 +238,7 @@ pub struct Keymap {
 
 impl Default for Keymap {
     /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
-    /// (Z, the display wheel, is the host's) ·
+    /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
     /// G cycle edit tool · I insert · arrows / Page Up / Page Down nudge the selection (Shift:
     /// 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it · Esc deselect · H hide the
     /// selection · Shift+H
@@ -227,6 +283,13 @@ impl Default for Keymap {
                     },
                 ),
                 bind(k("KeyC"), Action::ToggleSystemColors),
+                bind(k("KeyO").shift(false), Action::ToggleAxonometric),
+                bind(
+                    k("KeyO").shift(true),
+                    Action::Axonometric {
+                        preset: AxonometricPreset::Isometric,
+                    },
+                ),
                 bind(k("KeyG"), Action::NextTool),
                 bind(k("Escape"), Action::ClearSelection),
                 bind(k("KeyH").shift(false), Action::HideSelection),

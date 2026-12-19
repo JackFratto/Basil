@@ -37,8 +37,22 @@ pub enum Command {
         width: f64,
         height: f64,
     },
-    /// Frame everything that exists at the current time (or the whole scene if nothing does).
+    /// Frame everything that exists at the current time (or the whole scene if nothing does),
+    /// in the part of the view no host window covers ([`Insets`]).
     FrameAll,
+    /// Frame `bounds` in the part of the view no host window covers ([`Insets`]).
+    FrameBounds {
+        bounds: Aabb,
+    },
+    /// Which edges of the viewport host UI floats over (logical px), so framing fits what
+    /// it frames in the part you can see. View state: nothing redraws.
+    SetInsets {
+        insets: Insets,
+    },
+    /// Set the site's ground, or clear it with `None`.
+    SetTerrain {
+        terrain: Option<crate::terrain::Terrain>,
+    },
     /// Insert or replace entities by id. Predecessors must exist (here or in the scene) and
     /// links must not form a cycle; dates are then pushed to satisfy them (SCH-001).
     UpsertEntities {
@@ -115,6 +129,12 @@ pub enum Command {
         id: EntityId,
         pose: Pose,
     },
+    /// Set many entities' poses in one step, exactly: all of them, or (if any pose is invalid
+    /// or any entity unknown) none. Edit tools moving a selection use this, once per pointer
+    /// move.
+    SetPoses {
+        poses: Vec<EntityPose>,
+    },
     /// Translate entities by `delta` (world axes, meters).
     MoveEntities {
         ids: Vec<EntityId>,
@@ -138,6 +158,14 @@ pub enum Command {
     },
 }
 
+/// One entity's pose, for [`Command::SetPoses`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityPose {
+    pub id: EntityId,
+    pub pose: Pose,
+}
+
 /// What changed as a result of a command.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -155,8 +183,15 @@ pub enum Event {
     SceneChanged {
         count: usize,
     },
-    /// Existing entities changed (pose, details, group, links, or dates pushed by links).
+    /// Existing entities changed (details, group, links, or dates pushed by links), and perhaps
+    /// their poses too.
     EntitiesChanged {
+        ids: Vec<EntityId>,
+    },
+    /// Only these entities' poses changed (position, orientation, size): an edit that moves,
+    /// turns or resizes them, and nothing else (ENG-002). Hosts that show no geometry can skip
+    /// it.
+    EntitiesMoved {
         ids: Vec<EntityId>,
     },
     /// Groups were added, renamed, moved or removed.
@@ -171,6 +206,10 @@ pub enum Event {
     VisibilityChanged {
         hidden: Vec<EntityId>,
     },
+    /// The site's ground was set, changed or cleared.
+    TerrainChanged {
+        present: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize, TS)]
@@ -180,6 +219,10 @@ pub enum EngineError {
     Camera { error: CameraError },
     #[error("viewport must be finite and at least 1x1")]
     InvalidViewport,
+    #[error("insets must be finite and not negative")]
+    InvalidInsets,
+    #[error("terrain is invalid (at least 2 × 2 nodes, a positive cell, a finite height per node)")]
+    InvalidTerrain,
     #[error("entity {id:?} is invalid (non-finite placement, size or color)")]
     InvalidEntity { id: EntityId },
     #[error("no entity with id {id:?}")]
@@ -216,6 +259,8 @@ pub struct Engine<M: CameraModel = TurntableCamera> {
     dirty: bool,
     /// View state, not scene data: entities not drawn, picked or framed.
     hidden: std::collections::BTreeSet<EntityId>,
+    /// View state: the parts of the viewport host windows cover.
+    insets: Insets,
 }
 
 impl Default for Engine<TurntableCamera> {
@@ -230,6 +275,43 @@ impl Engine<TurntableCamera> {
     }
 }
 
+/// How far in from each edge of the viewport host UI covers it (logical px): floating panels
+/// over the 3D view. Framing fits what it frames inside the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct Insets {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Insets {
+    pub fn is_valid(&self) -> bool {
+        [self.left, self.top, self.right, self.bottom]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+    }
+
+    /// The uncovered part of `vp`: `[left, top, right, bottom]` (logical px). Never less than a
+    /// quarter of the viewport each way, however much is covered.
+    pub fn free(&self, vp: &Viewport) -> [f64; 4] {
+        let fit = |lo: f64, hi: f64, size: f64| {
+            let room = size - lo - hi;
+            let min = size * 0.25;
+            if room >= min {
+                (lo, size - hi)
+            } else {
+                // Shrink both sides in proportion until the minimum fits.
+                let k = (size - min) / (lo + hi).max(1e-9);
+                (lo * k, size - hi * k)
+            }
+        };
+        let (l, r) = fit(self.left, self.right, vp.width);
+        let (t, b) = fit(self.top, self.bottom, vp.height);
+        [l, t, r, b]
+    }
+}
+
 /// Borrowed view of the engine handed to the input mapper.
 struct Ctx<'a, M: CameraModel> {
     model: &'a M,
@@ -241,17 +323,34 @@ struct Ctx<'a, M: CameraModel> {
 }
 
 impl<M: CameraModel> Ctx<'_, M> {
-    fn pick(&self, x: f64, y: f64) -> Option<Vec3> {
+    /// The nearest shown element or terrain under the pixel (no ground-plane fallback).
+    fn pick_geometry(&self, x: f64, y: f64) -> Option<Vec3> {
         let ray = self
             .model
             .observe(self.camera, &self.viewport)
             .screen_ray(x, y, &self.viewport);
-        self.scene
+        let element = self
+            .scene
             .raycast_where(&ray, |e| {
                 e.lifespan.contains(self.time) && !self.hidden.contains(&e.id)
             })
-            .map(|(_, d)| ray.at(d))
-            .or_else(|| ray.intersect_plane_z(0.0).map(|t| ray.at(t)))
+            .map(|(_, d)| d);
+        let ground = self.scene.terrain().and_then(|t| t.raycast(&ray));
+        let nearest = match (element, ground) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        nearest.map(|d| ray.at(d))
+    }
+
+    fn pick(&self, x: f64, y: f64) -> Option<Vec3> {
+        self.pick_geometry(x, y).or_else(|| {
+            let ray =
+                self.model
+                    .observe(self.camera, &self.viewport)
+                    .screen_ray(x, y, &self.viewport);
+            ray.intersect_plane_z(0.0).map(|t| ray.at(t))
+        })
     }
 }
 
@@ -264,6 +363,20 @@ impl<M: CameraModel> InputContext for Ctx<'_, M> {
     }
     fn pick(&self, x: f64, y: f64) -> Option<Vec3> {
         Ctx::pick(self, x, y)
+    }
+
+    fn pick_geometry(&self, x: f64, y: f64) -> Option<Vec3> {
+        Ctx::pick_geometry(self, x, y)
+    }
+
+    fn scene_bounds(&self) -> Option<Aabb> {
+        let mut shown = self
+            .scene
+            .entities()
+            .iter()
+            .filter(|e| e.lifespan.contains(self.time) && !self.hidden.contains(&e.id));
+        let first = shown.next()?.world_bounds();
+        Some(shown.fold(first, |b, e| b.union(&e.world_bounds())))
     }
 }
 
@@ -279,6 +392,7 @@ impl<M: CameraModel> Engine<M> {
             input: InputMapper::default(),
             dirty: true,
             hidden: std::collections::BTreeSet::new(),
+            insets: Insets::default(),
         }
     }
 
@@ -340,17 +454,24 @@ impl<M: CameraModel> Engine<M> {
     }
 
     /// The pivot marker is shown while the user is dragging.
+    /// The pivot marker shows while orbiting: the point everything turns about.
     pub fn pivot_marker_visible(&self) -> bool {
-        self.input.drag_mode().is_some()
+        self.input.drag_mode() == Some(DragMode::Orbit)
     }
 
     pub fn drag_mode(&self) -> Option<DragMode> {
         self.input.drag_mode()
     }
 
-    /// World point under a screen pixel: scene geometry first, then the ground plane z = 0.
+    /// World point under a screen pixel: the nearest shown element or the terrain, else the
+    /// ground plane z = 0.
     pub fn pick(&self, x: f64, y: f64) -> Option<Vec3> {
         self.ctx().pick(x, y)
+    }
+
+    /// World point of the nearest shown element or terrain under a screen pixel (no plane).
+    pub fn pick_geometry(&self, x: f64, y: f64) -> Option<Vec3> {
+        self.ctx().pick_geometry(x, y)
     }
 
     /// Entity under a screen pixel. With `include_inactive`, entities that don't exist at the
@@ -383,6 +504,41 @@ impl<M: CameraModel> Engine<M> {
             time: self.time,
             hidden: &self.hidden,
         }
+    }
+
+    /// The parts of the viewport host windows cover.
+    pub fn insets(&self) -> Insets {
+        self.insets
+    }
+
+    /// The camera framing `bounds` in the uncovered part of the view: framed in the whole view
+    /// (CAM-013), stepped back until that fits the uncovered part, then panned so its middle is
+    /// the middle of the uncovered part. All three are ordinary camera commands, so every
+    /// camera invariant still holds.
+    fn frame_in_view(&self, bounds: Aabb) -> Result<M::State, EngineError> {
+        let vp = self.viewport;
+        let next = self
+            .model
+            .apply(&self.camera, &CameraCommand::Frame { bounds }, &vp)?;
+        if self.insets == Insets::default() {
+            return Ok(next);
+        }
+        let [l, t, r, b] = self.insets.free(&vp);
+        let (fw, fh) = (r - l, b - t);
+        let factor = (vp.width / fw).max(vp.height / fh);
+        let next = if factor > 1.0 + 1e-9 {
+            self.model
+                .apply(&next, &CameraCommand::Dolly { factor }, &vp)?
+        } else {
+            next
+        };
+        let (dx, dy) = ((l + r - vp.width) * 0.5, (t + b - vp.height) * 0.5);
+        if dx == 0.0 && dy == 0.0 {
+            return Ok(next);
+        }
+        Ok(self
+            .model
+            .apply(&next, &CameraCommand::Pan { dx, dy }, &vp)?)
     }
 
     fn camera_changed(&mut self, next: M::State) -> Vec<Event> {
@@ -441,12 +597,33 @@ impl<M: CameraModel> Engine<M> {
                 let bounds = shown(false)
                     .or_else(|| shown(true))
                     .unwrap_or(DEFAULT_FRAME_BOUNDS);
-                let next = self.model.apply(
-                    &self.camera,
-                    &CameraCommand::Frame { bounds },
-                    &self.viewport,
-                )?;
+                let next = self.frame_in_view(bounds)?;
                 Ok(self.camera_changed(next))
+            }
+            Command::FrameBounds { bounds } => {
+                // The camera model checks the bounds.
+                let next = self.frame_in_view(*bounds)?;
+                Ok(self.camera_changed(next))
+            }
+            Command::SetInsets { insets } => {
+                if !insets.is_valid() {
+                    return Err(EngineError::InvalidInsets);
+                }
+                self.insets = *insets;
+                Ok(vec![])
+            }
+            Command::SetTerrain { terrain } => {
+                if terrain.as_ref().is_some_and(|t| !t.is_valid()) {
+                    return Err(EngineError::InvalidTerrain);
+                }
+                if self.scene.terrain() == terrain.as_ref() {
+                    return Ok(vec![]);
+                }
+                self.scene.set_terrain(terrain.clone());
+                self.dirty = true;
+                Ok(vec![Event::TerrainChanged {
+                    present: terrain.is_some(),
+                }])
             }
             Command::UpsertEntities { entities } => {
                 if let Some(bad) = entities.iter().find(|e| !e.is_valid()) {
@@ -488,7 +665,8 @@ impl<M: CameraModel> Engine<M> {
                 Ok(self.commit(next))
             }
             Command::ClearScene => {
-                if self.scene.is_empty() && self.scene.groups().is_empty() {
+                let had_terrain = self.scene.terrain().is_some();
+                if self.scene.is_empty() && self.scene.groups().is_empty() && !had_terrain {
                     return Ok(vec![]);
                 }
                 let had_groups = !self.scene.groups().is_empty();
@@ -497,6 +675,9 @@ impl<M: CameraModel> Engine<M> {
                 let mut events = vec![Event::SceneChanged { count: 0 }];
                 if had_groups {
                     events.push(Event::GroupsChanged { count: 0 });
+                }
+                if had_terrain {
+                    events.push(Event::TerrainChanged { present: false });
                 }
                 if !self.hidden.is_empty() {
                     self.hidden.clear();
@@ -677,8 +858,9 @@ impl<M: CameraModel> Engine<M> {
                     return Ok(vec![]);
                 }
                 e.set_pose(pose);
-                Ok(self.edited(vec![*id]))
+                Ok(self.moved(vec![*id]))
             }
+            Command::SetPoses { poses } => self.set_poses(poses),
             Command::MoveEntities { ids, delta } => {
                 if !is_finite_vec(*delta) {
                     return Err(invalid("delta must be finite"));
@@ -747,7 +929,56 @@ impl<M: CameraModel> Engine<M> {
                 e.set_pose(*pose);
             }
         }
-        Ok(self.edited(ids.to_vec()))
+        Ok(self.moved(ids.to_vec()))
+    }
+
+    /// [`Command::SetPoses`]: validated first, then written in one pass over the scene (no
+    /// per-entity lookups). Reports the entities whose pose actually changed, in scene order.
+    fn set_poses(&mut self, poses: &[EntityPose]) -> Result<Vec<Event>, EngineError> {
+        let mut next = std::collections::HashMap::with_capacity(poses.len());
+        for p in poses {
+            // As SetPose: normalized only when needed, so a repeat is no edit.
+            let rotation = if (p.pose.rotation.length() - 1.0).abs() < 1e-12 {
+                p.pose.rotation
+            } else {
+                p.pose.rotation.normalize()
+            };
+            let pose = Pose { rotation, ..p.pose };
+            if !pose.is_valid() {
+                return Err(invalid(
+                    "pose must be finite, with a non-zero rotation and non-negative size",
+                ));
+            }
+            next.insert(p.id, pose);
+        }
+        let known = self
+            .scene
+            .entities()
+            .iter()
+            .filter(|e| next.contains_key(&e.id))
+            .count();
+        if known < next.len() {
+            let unknown = next
+                .keys()
+                .copied()
+                .filter(|id| self.scene.get(*id).is_none())
+                .min()
+                .unwrap_or(EntityId(0));
+            return Err(EngineError::UnknownEntity { id: unknown });
+        }
+        let mut changed = Vec::new();
+        for e in self.scene.entities_mut() {
+            if let Some(pose) = next.get(&e.id)
+                && e.pose() != *pose
+            {
+                e.set_pose(*pose);
+                changed.push(e.id);
+            }
+        }
+        if changed.is_empty() {
+            return Ok(vec![]);
+        }
+        Ok(self.moved(changed))
     }
 
     /// Replace the entities with `next` (already validated), after pushing dates to satisfy the
@@ -825,9 +1056,10 @@ impl<M: CameraModel> Engine<M> {
         }])
     }
 
-    fn edited(&mut self, ids: Vec<EntityId>) -> Vec<Event> {
+    /// Only poses changed (ENG-002).
+    fn moved(&mut self, ids: Vec<EntityId>) -> Vec<Event> {
         self.dirty = true;
-        vec![Event::EntitiesChanged { ids }]
+        vec![Event::EntitiesMoved { ids }]
     }
 
     /// Map an input event through the bindings and dispatch the resulting commands.
@@ -849,6 +1081,16 @@ impl<M: CameraModel> Engine<M> {
         let mut events = Vec::new();
         for command in &commands {
             events.extend(self.dispatch(command)?);
+        }
+        // One input, one camera report: choosing a pivot and the orbit or zoom about it are
+        // one change to the view.
+        let camera = |e: &Event| matches!(e, Event::CameraChanged { .. });
+        if let Some(last) = events.iter().rposition(camera) {
+            let mut i = 0;
+            events.retain(|e| {
+                i += 1;
+                !camera(e) || i - 1 == last
+            });
         }
         Ok(events)
     }
@@ -891,31 +1133,281 @@ mod tests {
     }
 
     #[test]
-    fn left_drag_orbits_with_constant_height() {
-        let mut e = Engine::new();
-        let z0 = e.observe().eye.z;
-        let down = InputEvent::PointerDown {
-            x: 100.0,
-            y: 100.0,
-            button: PointerButton::Primary,
-            modifiers: Modifiers::default(),
-        };
-        e.handle_input(&down).unwrap();
-        assert!(e.pivot_marker_visible());
-        let ev = e
-            .handle_input(&InputEvent::PointerMove {
-                x: 160.0,
-                y: 100.0,
-                modifiers: Modifiers::default(),
-            })
-            .unwrap();
+    fn right_drag_turns_the_camera_in_place() {
+        let mut e = boxed_scene();
+        let vp = e.viewport();
+        let at = (500.0, 300.0);
+        let grab = e.observe().screen_ray(at.0, at.1, &vp).dir;
+        let before = e.observe();
+        press(&mut e, at, PointerButton::Secondary);
+        assert!(!e.pivot_marker_visible(), "nothing to turn about");
+        let to = (680.0, 390.0);
+        let ev = drag_to(&mut e, to);
         assert_eq!(ev.len(), 1);
-        assert_eq!(e.observe().eye.z, z0);
-        e.handle_input(&InputEvent::PointerUp {
-            button: PointerButton::Primary,
+        let o = e.observe();
+        assert_eq!(o.eye, before.eye, "the camera stays where it is");
+        assert_eq!(o.right.z, 0.0, "no roll");
+        assert!(
+            ((o.pivot - o.eye).length() - (before.pivot - before.eye).length()).abs() < 1e-9,
+            "the pivot swings with the view"
+        );
+        // What was grabbed is under the pointer.
+        let (x, y) = o.project_to_screen(o.eye + grab * 10.0, &vp).unwrap();
+        assert!(
+            (x - to.0).abs() < 1e-6 && (y - to.1).abs() < 1e-6,
+            "({x}, {y}) vs {to:?}"
+        );
+        // Back to the start, back to the same view (absolute, no drift).
+        drag_to(&mut e, (612.0, 333.0));
+        drag_to(&mut e, at);
+        let back = e.observe();
+        assert!((back.forward - before.forward).length() < 1e-9);
+        release(&mut e, PointerButton::Secondary);
+    }
+
+    #[test]
+    fn a_plain_left_drag_moves_no_camera() {
+        // The primary button selects (a host draws a box with it); only Alt makes it orbit.
+        let mut e = boxed_scene();
+        let before = e.observe();
+        press(&mut e, (500.0, 300.0), PointerButton::Primary);
+        assert!(drag_to(&mut e, (680.0, 390.0)).is_empty());
+        release(&mut e, PointerButton::Primary);
+        assert_eq!(e.observe(), before);
+        // Shift + the rotate button pans; the middle button pans.
+        for (button, shift) in [
+            (PointerButton::Secondary, true),
+            (PointerButton::Middle, false),
+        ] {
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::default()
+            };
+            press_with(&mut e, (500.0, 300.0), button, modifiers);
+            assert_eq!(e.drag_mode(), Some(DragMode::Pan), "{button:?}");
+            release(&mut e, button);
+        }
+    }
+
+    /// A 4 m box at the origin, seen from up and to the side, in a 1200 × 800 view.
+    fn boxed_scene() -> Engine {
+        let mut e = Engine::new();
+        for c in [
+            Command::SetViewport {
+                width: 1200.0,
+                height: 800.0,
+            },
+            Command::UpsertEntities {
+                entities: vec![Entity::boxed(
+                    1,
+                    "box",
+                    Vec3::new(0.0, 0.0, 2.0),
+                    Vec3::splat(4.0),
+                    [0.6; 3],
+                )],
+            },
+            Command::Camera {
+                command: CameraCommand::LookAt {
+                    eye: Vec3::new(30.0, -30.0, 18.0),
+                    target: Vec3::new(-20.0, 10.0, 0.0),
+                },
+            },
+        ] {
+            e.dispatch(&c).unwrap();
+        }
+        e
+    }
+
+    fn press(e: &mut Engine, at: (f64, f64), button: PointerButton) {
+        press_with(e, at, button, Modifiers::default());
+    }
+
+    /// Alt + primary orbits (the right button turns in place; Alt + it orbits too).
+    fn press_orbit(e: &mut Engine, at: (f64, f64)) {
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        press_with(e, at, PointerButton::Primary, alt);
+    }
+
+    fn press_with(e: &mut Engine, (x, y): (f64, f64), button: PointerButton, modifiers: Modifiers) {
+        e.handle_input(&InputEvent::PointerDown {
+            x,
+            y,
+            button,
+            modifiers,
         })
         .unwrap();
+    }
+
+    fn drag_to(e: &mut Engine, (x, y): (f64, f64)) -> Vec<Event> {
+        e.handle_input(&InputEvent::PointerMove {
+            x,
+            y,
+            modifiers: Modifiers::default(),
+        })
+        .unwrap()
+    }
+
+    fn release(e: &mut Engine, button: PointerButton) {
+        e.handle_input(&InputEvent::PointerUp { button }).unwrap();
+    }
+
+    #[test]
+    fn orbit_turns_about_the_point_pressed() {
+        let mut e = boxed_scene();
+        let vp = e.viewport();
+        let on_box = e
+            .observe()
+            .project_to_screen(Vec3::new(0.0, 0.0, 4.0), &vp)
+            .unwrap();
+        let grabbed = e.pick(on_box.0, on_box.1).unwrap();
+        assert!(
+            (e.observe().pivot - grabbed).length() > 1.0,
+            "the pivot starts elsewhere"
+        );
+        // A click that doesn't drag leaves the pivot alone.
+        let pivot = e.observe().pivot;
+        press_orbit(&mut e, on_box);
+        release(&mut e, PointerButton::Primary);
+        assert_eq!(e.observe().pivot, pivot);
+        // Dragging turns about the point taken hold of, which stays where it was pressed.
+        press_orbit(&mut e, on_box);
+        assert!(e.pivot_marker_visible());
+        let eye = e.observe().eye;
+        let events = drag_to(&mut e, (on_box.0 + 140.0, on_box.1 + 60.0));
+        assert_eq!(events.len(), 1, "one camera report: {events:?}");
+        let o = e.observe();
+        assert!((o.pivot - grabbed).length() < 1e-9);
+        assert!(
+            ((o.eye - grabbed).length() - (eye - grabbed).length()).abs() < 1e-9,
+            "distance to the grabbed point kept"
+        );
+        let (x, y) = o.project_to_screen(grabbed, &vp).unwrap();
+        assert!(
+            (x - on_box.0).abs() < 1e-6 && (y - on_box.1).abs() < 1e-6,
+            "the grabbed point stays under the press: ({x}, {y}) vs {on_box:?}"
+        );
+        release(&mut e, PointerButton::Primary);
         assert!(!e.pivot_marker_visible());
+        // Panning shows no pivot marker (nothing turns about it).
+        press(&mut e, on_box, PointerButton::Secondary);
+        assert!(!e.pivot_marker_visible());
+        release(&mut e, PointerButton::Secondary);
+    }
+
+    #[test]
+    fn orbit_pivots_are_never_out_of_reach_or_out_of_sight() {
+        let mut e = boxed_scene();
+        let vp = e.viewport();
+        // Just under the horizon the ground is hundreds of meters out, far past the model:
+        // no pivot there. The pivot (on screen) is kept.
+        let horizon = (0..800)
+            .map(|y| (600.0, y as f64))
+            .find(|&(x, y)| {
+                e.pick(x, y)
+                    .is_some_and(|p| (p - e.observe().eye).length() > 300.0)
+            })
+            .expect("ground far out near the horizon");
+        let pivot = e.observe().pivot;
+        assert!(e.observe().project_to_screen(pivot, &vp).is_some());
+        press_orbit(&mut e, horizon);
+        drag_to(&mut e, (horizon.0 + 50.0, horizon.1));
+        release(&mut e, PointerButton::Primary);
+        assert!((e.observe().pivot - pivot).length() < 1e-9, "kept");
+        // With the pivot off screen, pressing the sky takes the point there at the model's
+        // depth: something you can see.
+        e.dispatch(&Command::Camera {
+            command: CameraCommand::SetPivot {
+                point: e.observe().eye - e.observe().forward * 50.0,
+            },
+        })
+        .unwrap();
+        // At the model's depth along the view direction (which orbiting keeps, rigidly about
+        // the pivot).
+        let before = e.observe();
+        let model = (Vec3::new(0.0, 0.0, 2.0) - before.eye).dot(before.forward);
+        press_orbit(&mut e, (40.0, 30.0));
+        drag_to(&mut e, (60.0, 30.0));
+        release(&mut e, PointerButton::Primary);
+        let o = e.observe();
+        let (x, y) = o.project_to_screen(o.pivot, &vp).expect("in front");
+        assert!((0.0..=1200.0).contains(&x) && (0.0..=800.0).contains(&y));
+        let depth = (o.pivot - o.eye).dot(o.forward);
+        assert!((depth - model).abs() < 1e-6, "{depth} vs {model}");
+        // Double-click and zoom use the same reach.
+        let pivot = e.observe().pivot;
+        e.handle_input(&InputEvent::DoubleClick {
+            x: horizon.0,
+            y: horizon.1,
+        })
+        .unwrap();
+        assert_eq!(e.observe().pivot, pivot, "no pivot out by the horizon");
+    }
+
+    #[test]
+    fn framing_fits_the_part_of_the_view_windows_leave_uncovered() {
+        let mut e = boxed_scene();
+        let vp = e.viewport();
+        let insets = Insets {
+            left: 300.0,
+            top: 0.0,
+            right: 320.0,
+            bottom: 260.0,
+        };
+        assert_eq!(
+            e.dispatch(&Command::SetInsets { insets }).unwrap(),
+            vec![],
+            "view state: nothing to redraw"
+        );
+        let frames = [
+            Command::FrameAll,
+            Command::FrameBounds {
+                bounds: Aabb::new(Vec3::new(-6.0, -1.0, 0.0), Vec3::new(9.0, 2.0, 7.0)),
+            },
+        ];
+        for c in &frames {
+            e.dispatch(c).unwrap();
+            let o = e.observe();
+            let bounds = match c {
+                Command::FrameBounds { bounds } => *bounds,
+                _ => Aabb::new(Vec3::new(-2.0, -2.0, 0.0), Vec3::new(2.0, 2.0, 4.0)),
+            };
+            let [l, t, r, b] = insets.free(&vp);
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for p in bounds.corners() {
+                let (x, y) = o.project_to_screen(p, &vp).expect("in front");
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+            assert!(
+                x0 >= l && x1 <= r && y0 >= t && y1 <= b,
+                "{c:?}: [{x0:.0}, {y0:.0}, {x1:.0}, {y1:.0}] outside the uncovered [{l}, {t}, {r}, {b}]"
+            );
+            let middle = o.project_to_screen(bounds.center(), &vp).unwrap();
+            assert!(
+                (middle.0 - (l + r) / 2.0).abs() < 1.0 && (middle.1 - (t + b) / 2.0).abs() < 1.0,
+                "{c:?}: centered in the uncovered part, at {middle:?}"
+            );
+        }
+        // Covered almost entirely, a quarter of the view each way is still used.
+        let crowded = Insets {
+            left: 1000.0,
+            top: 0.0,
+            right: 1000.0,
+            bottom: 0.0,
+        };
+        let [l, _, r, _] = crowded.free(&vp);
+        assert!((r - l - vp.width * 0.25).abs() < 1e-9);
+        assert!(
+            e.dispatch(&Command::SetInsets {
+                insets: Insets {
+                    left: f64::NAN,
+                    ..crowded
+                }
+            })
+            .is_err()
+        );
     }
 
     fn key(e: &mut Engine, code: &str, down: bool) {

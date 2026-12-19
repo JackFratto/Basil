@@ -29,6 +29,11 @@ fn main() {
     actions!(basil, [Quit]);
 
     Application::new().run(|cx: &mut App| {
+        // Measurements are drawn in the session's font (`DotGothic16`). Without it, gpui falls
+        // back to the system font: labels still read.
+        let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            basil_session::MEASUREMENT_FONT,
+        )]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![Menu {

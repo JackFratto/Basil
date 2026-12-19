@@ -77,6 +77,8 @@ pub struct Workspace {
     framed: bool,
     last_tick: Option<Instant>,
     shift: bool,
+    /// ⌥ (Alt) held: the session shows the dimensions of the element under the pointer.
+    alt: bool,
     pointer_inside: bool,
     stats: Stats,
     bench: Option<Bench>,
@@ -140,6 +142,12 @@ impl Workspace {
                 entities: project.entities,
             }),
         );
+        report(
+            "setup",
+            session.dispatch(&Command::SetTerrain {
+                terrain: Some(project.terrain),
+            }),
+        );
         session.take_outbox();
 
         let renderer = pollster::block_on(WgpuRenderer::offscreen_with_layout(
@@ -185,6 +193,7 @@ impl Workspace {
             framed: false,
             last_tick: None,
             shift: false,
+            alt: false,
             pointer_inside: false,
             stats: Stats::default(),
             bench,
@@ -315,20 +324,33 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if e.modifiers.shift == self.shift {
-            return;
-        }
+        // Shift and ⌥ reach the session as key presses: Shift speeds up keyboard moves, ⌥
+        // shows dimensions without the pointer moving.
+        let changed = [
+            (
+                self.shift != e.modifiers.shift,
+                e.modifiers.shift,
+                "ShiftLeft",
+            ),
+            (self.alt != e.modifiers.alt, e.modifiers.alt, "AltLeft"),
+        ];
         self.shift = e.modifiers.shift;
-        let code = "ShiftLeft".to_string();
-        let event = if self.shift {
-            InputEvent::KeyDown {
-                code,
-                modifiers: modifiers(e.modifiers),
+        self.alt = e.modifiers.alt;
+        for (changed, down, code) in changed {
+            if !changed {
+                continue;
             }
-        } else {
-            InputEvent::KeyUp { code }
-        };
-        self.input(&event, cx);
+            let code = code.to_string();
+            let event = if down {
+                InputEvent::KeyDown {
+                    code,
+                    modifiers: modifiers(e.modifiers),
+                }
+            } else {
+                InputEvent::KeyUp { code }
+            };
+            self.input(&event, cx);
+        }
     }
 
     // ------------------------------------------------------------------ viewport
@@ -559,23 +581,29 @@ impl Workspace {
             .child(div().flex_1())
             .child(div().text_color(rgb(MUTED)).child(match selected {
                 Some(name) => format!("Selected: {name} · G tool · ⌘Z undo · Esc clear"),
-                None => "Drag orbit · Shift/right-drag pan · wheel zoom · WASD QE RF · click select · V view · Space play".into(),
+                None => "Drag select (Shift adds) · right-drag look around · Alt-drag orbit · middle or Shift+right-drag pan · wheel zoom · hold ⌥ for dimensions · WASD QE RF · V view · Space play".into(),
             }))
     }
 
+    /// The selected element's details card, pinned beside it and its dimensions (shown on
+    /// click, not on hover).
     fn tooltip(&self) -> Option<impl IntoElement> {
-        let id = self.session.hover()?;
-        let (x, y) = self.session.hover_point()?;
+        let id = self.session.selection()?;
         let t = describe::tooltip(self.session.engine(), id)?;
-        // Beside the element and its dimensions, not on top of them.
+        let [x0, y0, x1, y1] = self.session.details_extent()?;
         let card_w = 250.0;
         let (vw, vh) = self.viewport.map_or((f64::MAX, f64::MAX), |(b, _)| {
             (f64::from(b.size.width), f64::from(b.size.height))
         });
-        let (left, top) = match self.session.hover_extent() {
-            Some([_, y0, x1, _]) if x1 + 14.0 + card_w <= vw => (x1 + 14.0, y0),
-            Some([x0, y0, _, _]) if x0 - 14.0 - card_w >= 0.0 => (x0 - 14.0 - card_w, y0),
-            _ => (x + 16.0, y + 18.0),
+        if x1 < 0.0 || y1 < 0.0 || x0 > vw || y0 > vh {
+            return None;
+        }
+        let (left, top) = if x1 + 14.0 + card_w <= vw {
+            (x1 + 14.0, y0)
+        } else if x0 - 14.0 - card_w >= 0.0 {
+            (x0 - 14.0 - card_w, y0)
+        } else {
+            (x0, y1 + 14.0)
         };
         let top = top.clamp(4.0, (vh - 90.0).max(4.0));
         Some(
@@ -600,6 +628,27 @@ impl Workspace {
         )
     }
 
+    /// The selection box being dragged out: solid for a window (left to right), dashed for a
+    /// crossing (right to left).
+    fn marquee(&self) -> Option<impl IntoElement + use<>> {
+        let m = self.session.marquee()?;
+        let [x0, y0, x1, y1] = m.rect();
+        let rect = div()
+            .absolute()
+            .left(px(x0 as f32))
+            .top(px(y0 as f32))
+            .w(px((x1 - x0) as f32))
+            .h(px((y1 - y0) as f32))
+            .border_1()
+            .border_color(rgb(0x2a5fc4))
+            .bg(rgba(0x2a5fc414));
+        Some(if m.crossing() {
+            rect.border_dashed()
+        } else {
+            rect
+        })
+    }
+
     /// Dimension text centered on each dimension line's label anchor. (gpui can't rotate
     /// text, so labels stay horizontal here; the browser runs them along the line.)
     fn dimension_labels(&self) -> Vec<impl IntoElement + use<>> {
@@ -618,9 +667,9 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded_sm()
-                    .bg(rgba(0xf7f7f4dd))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(rgba(0xf7f7f4e6))
+                    .font_family(basil_session::MEASUREMENT_FONT_FAMILY)
+                    .text_size(px(16.))
                     .text_color(rgb(ANNOTATION))
                     .child(l.text)
             })
@@ -651,6 +700,7 @@ impl Render for Workspace {
                 .relative()
                 .overflow_hidden()
                 .child(viewport(cx.entity(), self.cursor()))
+                .children(self.marquee())
                 .children(self.dimension_labels())
                 .children(self.tooltip()),
             Err(e) => div()

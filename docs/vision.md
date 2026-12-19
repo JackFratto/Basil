@@ -20,10 +20,14 @@ specialist tool or another round of exports.
 2. **Bring your own model.** Basil does not require any one model provider. It describes its
    commands as tools, with schemas generated from the Rust types, so any model that can call
    tools can drive it, hosted or local.
-3. **The site is part of the model.** A building sits on land, so survey data and terrain
-   belong in the same 4D scene as the building ([plan](plans/active/terrain-and-survey.md)).
-   The f64 core already holds survey-scale coordinates: CAM-017 and REN-003 check that
-   precision holds 10^7 m from the origin.
+3. **Contextualism.** A building is designed for its place, so the place comes first. The
+   terrain, its survey and what surrounds the building belong in the same 4D scene, and the
+   land is drawn so you read it before the building on it: topographically, with contours,
+   in neutral tones that leave color to the design
+   ([plan](plans/active/terrain-and-survey.md)). The views follow how architects draw a
+   building in its context, which is why axonometric views come next
+   ([plan](plans/active/axonometric-views.md)). The f64 core already holds survey-scale
+   coordinates: CAM-017 and REN-003 check that precision holds 10^7 m from the origin.
 4. **Time is first-class.** Every element has a lifespan and install logic, so the model and
    the schedule cannot disagree.
 5. **The spec is executable.** Invariants and fixtures pin the behavior, so people and agents

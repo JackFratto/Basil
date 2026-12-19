@@ -730,12 +730,25 @@ pub fn prj_001<M: CameraModel>(m: &M) {
                 tol(s.scale()),
                 "eye maps to origin",
             )?;
-            let depth = o.near * (o.far / o.near).powf(z_frac);
-            let tan = (o.fov_y * 0.5).tan();
-            let p = o.eye
-                + o.forward * depth
-                + o.right * (x * depth * tan * vp.aspect())
-                + o.up * (y * depth * tan);
+            // A point inside the view volume: the frustum in perspective (spread evenly in
+            // log depth), the box between the clip planes in a parallel view.
+            let p = match o.projection {
+                basil_core::camera::Projection::Perspective => {
+                    let depth = o.near * (o.far / o.near).powf(z_frac);
+                    let tan = (o.fov_y * 0.5).tan();
+                    o.eye
+                        + o.forward * depth
+                        + o.right * (x * depth * tan * vp.aspect())
+                        + o.up * (y * depth * tan)
+                }
+                basil_core::camera::Projection::Parallel { height } => {
+                    let depth = o.near + (o.far - o.near) * z_frac;
+                    o.eye
+                        + o.forward * depth
+                        + o.right * (x * height * 0.5 * vp.aspect())
+                        + o.up * (y * height * 0.5)
+                }
+            };
             let ndc = o
                 .project(p)
                 .ok_or_else(|| fail("point in frustum projected behind camera"))?;

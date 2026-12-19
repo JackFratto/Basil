@@ -611,6 +611,7 @@ dependencies = [
  "glam",
  "png 0.18.1",
  "pollster 1.0.3",
+ "proptest",
  "serde",
  "serde_json",
  "ts-rs",

@@ -9,6 +9,7 @@ use crate::ui::{
 use basil_core::props;
 use basil_core::schedule::creates_cycle;
 use basil_core::{EngineError, EntityId, EntityPatch, GroupId, Lifespan, PropertyValue, Tool};
+use basil_web::session::SelectMode;
 use basil_web::session::describe::{self, OutlineRow, Status};
 use basil_web::session::{Kind, Visibility};
 use basil_web::{Action, Listener, WebViewer};
@@ -251,7 +252,7 @@ impl Panel {
         {
             let engine = self.viewer.engine();
             let t = engine.time();
-            let selected = self.viewer.selection();
+            let selected = self.viewer.selected();
             let collapsed = self.collapsed.borrow();
             for r in self.rows.borrow().iter() {
                 let hidden = r.ancestors.iter().any(|g| collapsed.contains(g));
@@ -265,10 +266,10 @@ impl Panel {
                         }
                         let _ = r
                             .el
-                            .set_attribute("aria-selected", &(selected == Some(id)).to_string());
+                            .set_attribute("aria-selected", &selected.contains(&id).to_string());
                     }
                     Row::Group(g) => {
-                        let on = selected.is_none() && self.group() == Some(g);
+                        let on = selected.is_empty() && self.group() == Some(g);
                         let _ = r.el.set_attribute("aria-selected", &on.to_string());
                     }
                 }
@@ -332,15 +333,20 @@ impl Panel {
         }
     }
 
-    /// Tool buttons: enabled with a selection, pressed for the active tool.
+    /// Tool buttons: enabled with a selection, pressed for the active tool. With several
+    /// elements selected only Move works (it moves them all).
     pub fn update_tools(&self) {
-        let has = self.viewer.selection().is_some();
-        let tool = self.viewer.tool();
+        let count = self.viewer.session().selected().len();
+        let tool = if count > 1 {
+            Tool::Move
+        } else {
+            self.viewer.tool()
+        };
         let inserting = self.viewer.session().is_inserting();
         for t in Tool::ALL {
             let b: HtmlButtonElement = el(tool_button(t));
-            b.set_disabled(!has);
-            set_pressed(&b, t == tool && !inserting);
+            b.set_disabled(count == 0 || (count > 1 && t != Tool::Move));
+            set_pressed(&b, count > 0 && t == tool && !inserting);
         }
         let insert: HtmlButtonElement = el("insert");
         set_pressed(&insert, inserting);
@@ -408,8 +414,13 @@ impl Panel {
         let body: Element = el("detail-body");
         body.set_inner_html("");
         let zoom: HtmlElement = el("detail-zoom");
+        let selected = self.viewer.selected();
         if let Some(id) = self.viewer.selection() {
             self.entity_editor(id, &body);
+            zoom.set_hidden(false);
+            detail.set_hidden(false);
+        } else if selected.len() > 1 {
+            self.many_summary(&selected, &body);
             zoom.set_hidden(false);
             detail.set_hidden(false);
         } else if let Some(g) = self.group() {
@@ -764,6 +775,42 @@ impl Panel {
         );
     }
 
+    /// Several elements selected: how many, what they cost, and Delete (Move, Hide and Zoom to
+    /// also act on all of them).
+    fn many_summary(&self, ids: &[EntityId], body: &Element) {
+        set_text("detail-name", &format!("{} elements", ids.len()));
+        let engine = self.viewer.engine();
+        let mut total: Option<(f64, String)> = None;
+        for e in ids.iter().filter_map(|id| engine.scene().get(*id)) {
+            if let Some((amount, currency)) = describe::cost(e) {
+                match &mut total {
+                    Some((sum, c)) if c == currency => *sum += amount,
+                    Some(_) => {}
+                    None => total = Some((amount, currency.to_string())),
+                }
+            }
+        }
+        let mut rows = vec![field(
+            "Selected",
+            &[&create("span", "", &format!("{} elements", ids.len()))],
+        )];
+        if let Some((sum, currency)) = total {
+            rows.push(field(
+                "Cost",
+                &[&create("span", "", &describe::money(sum, &currency))],
+            ));
+        }
+        rows.push(with(
+            create(
+                "button",
+                "danger",
+                &format!("Delete {} elements", ids.len()),
+            ),
+            &[("type", "button"), ("data-action", "delete-selection")],
+        ));
+        append(body, &rows.iter().collect::<Vec<_>>());
+    }
+
     /// An editor field changed.
     fn on_change(&self, target: &Element) {
         let Some(field) = target.get_attribute("data-field") else {
@@ -967,6 +1014,7 @@ impl Panel {
                 })
             }
             ("delete-group", None, Some(g)) => v.update(|s| s.delete_group(g)),
+            ("delete-selection", _, _) => v.perform(&Action::DeleteSelection),
             ("add-system", Some(_), _) => return self.add_system(),
             ("cancel-system", _, _) => {
                 self.new_system.set(false);
@@ -1017,8 +1065,9 @@ impl Panel {
     }
 
     /// Create a group inside the selected group (or the selected element's group), select it,
-    /// and put the cursor in its name.
+    /// and put the cursor in its name (⌘/Ctrl+G). Opens the panel's slot if it is collapsed.
     pub fn new_group(&self) {
+        crate::dock::reveal(crate::dock::Kind::Entities);
         let parent = self.group().or_else(|| {
             self.viewer
                 .selection()
@@ -1077,8 +1126,20 @@ impl Panel {
                 } else if let Some(row) = target_closest(&e, "li[data-id]")
                     && let Some(id) = data_u32(&row, "id").map(EntityId)
                 {
-                    p.viewer
-                        .select((p.viewer.selection() != Some(id)).then_some(id));
+                    // Shift (or ⌘/Ctrl) toggles the row in or out of the selection.
+                    let toggle = e
+                        .dyn_ref::<web_sys::MouseEvent>()
+                        .is_some_and(|m| m.shift_key() || m.meta_key() || m.ctrl_key());
+                    if toggle {
+                        let r = p.viewer.perform(&Action::Select {
+                            ids: vec![id],
+                            mode: SelectMode::Toggle,
+                        });
+                        p.error(r);
+                    } else {
+                        p.viewer
+                            .select((p.viewer.selection() != Some(id)).then_some(id));
+                    }
                 }
             }));
         }
@@ -1224,15 +1285,40 @@ impl Panel {
         }
         {
             let p = self.clone();
-            out.push(on_click("new-group", move || p.new_group()));
-        }
-        {
-            let p = self.clone();
             out.push(on_click("detail-close", move || {
                 report(p.viewer.perform(&Action::ClearSelection));
             }));
         }
         out
+    }
+
+    /// The editor's size fields follow the selected element (a scale drag) without rebuilding
+    /// the editor: only values that differ change, and never one being typed in.
+    pub fn sync_size(&self) {
+        let Some(id) = self.viewer.selection() else {
+            return;
+        };
+        let size = id_size(&self.viewer, id);
+        let Ok(inputs) = document().query_selector_all("#entity-detail [data-field=size]") else {
+            return;
+        };
+        let active = document().active_element();
+        for i in 0..inputs.length() {
+            let Some(input) = inputs
+                .item(i)
+                .and_then(|n| n.dyn_into::<HtmlInputElement>().ok())
+            else {
+                continue;
+            };
+            let axis = data_u32(&input, "axis").unwrap_or(0).min(2) as usize;
+            let value = format!("{:.3}", size[axis]);
+            let typing = active
+                .as_ref()
+                .is_some_and(|a| a == input.as_ref() as &Element);
+            if !typing && input.value() != value {
+                input.set_value(&value);
+            }
+        }
     }
 
     /// Esc: deselect the group too.

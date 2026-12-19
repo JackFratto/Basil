@@ -31,6 +31,8 @@ pub mod strategies;
 #[cfg(feature = "suite")]
 pub mod systems;
 #[cfg(feature = "suite")]
+pub mod terrain;
+#[cfg(feature = "suite")]
 pub mod visibility;
 
 #[cfg(feature = "suite")]
@@ -184,6 +186,18 @@ macro_rules! engine_conformance {
             $crate::engine::inp_001(&$model)
         }
         #[test]
+        fn inp_002_orbit_turns_about_the_point_pressed() {
+            $crate::engine::inp_002(&$model)
+        }
+        #[test]
+        fn inp_003_look_drag_turns_in_place() {
+            $crate::engine::inp_003(&$model)
+        }
+        #[test]
+        fn prj_002_parallel_views_keep_lengths_and_the_pivot() {
+            $crate::engine::prj_002(&$model)
+        }
+        #[test]
         fn ent_001_move_is_exact() {
             $crate::engine::ent_001(&$model)
         }
@@ -206,6 +220,10 @@ macro_rules! engine_conformance {
         #[test]
         fn ent_006_bounds_contain_rotated_boxes_tightly() {
             $crate::engine::ent_006(&$model)
+        }
+        #[test]
+        fn eng_002_moves_report_entities_moved() {
+            $crate::engine::eng_002(&$model)
         }
         #[test]
         fn sch_001_links_drive_dates() {
@@ -250,6 +268,18 @@ macro_rules! engine_conformance {
         #[test]
         fn vis_001_hidden_entities_are_view_state() {
             $crate::visibility::vis_001(&$model)
+        }
+        #[test]
+        fn ter_001_terrain_surface_is_exact_and_continuous() {
+            $crate::terrain::ter_001(&$model)
+        }
+        #[test]
+        fn ter_002_picks_land_on_the_terrain_surface() {
+            $crate::terrain::ter_002(&$model)
+        }
+        #[test]
+        fn ter_003_terrain_is_validated_scene_data() {
+            $crate::terrain::ter_003(&$model)
         }
     };
 }
