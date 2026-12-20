@@ -17,7 +17,9 @@ use basil_core::manipulator::{Axis, Handle};
 use basil_core::{
     CameraCommand, CameraObservation, Command, Event, InputEvent, Modifiers, MoveFrame, Timestamp,
 };
-use basil_sample::{PROJECT_END, PROJECT_START, SURVEY_OFFSET, reference_project};
+use basil_sample::{
+    PROJECT_END, PROJECT_START, Project, SURVEY_OFFSET, cafe_project, reference_project,
+};
 use basil_web::session::describe;
 use basil_web::{Action, Changes, ColorBy, Listener, ViewerOptions, WebViewer};
 use glam::DVec3;
@@ -367,8 +369,7 @@ struct Stale {
 }
 
 /// Load the sample project (groups first: entities reference them) and its site.
-fn load_project(viewer: &WebViewer, offset: DVec3) {
-    let project = reference_project(offset);
+fn load_project(viewer: &WebViewer, project: Project) {
     report(viewer.dispatch(&Command::UpsertGroups {
         groups: project.groups,
     }));
@@ -520,19 +521,46 @@ pub async fn run() -> Result<(), String> {
         });
     }
 
-    // Initial state: late in the schedule (crane still up), three-quarter view, everything framed.
     let offset = Rc::new(Cell::new(DVec3::ZERO));
-    viewer
-        .update(|s| s.set_schedule_range(Some((Timestamp(PROJECT_START), Timestamp(PROJECT_END)))));
-    report(viewer.set_time(Timestamp(
-        PROJECT_START + (PROJECT_END - PROJECT_START) * 4 / 5,
-    )));
-    report(viewer.camera(CameraCommand::LookAt {
-        eye: DVec3::new(38.0, -46.0, 30.0),
-        target: DVec3::new(0.0, 0.0, 6.0),
-    }));
-    load_project(&viewer, offset.get());
-    report(viewer.frame_all());
+    let sample = window()
+        .location()
+        .search()
+        .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query))
+        .ok()
+        .and_then(|params| params.get("sample"));
+    let initial_frame = if sample.as_deref() == Some("cafe") {
+        load_project(&viewer, cafe_project(offset.get()));
+        // Use the café's own dates and look down between the wall and counter.
+        let range = viewer.session().schedule_range();
+        if let Some((_, end)) = range {
+            report(viewer.set_time(end));
+        }
+        report(viewer.camera(CameraCommand::LookAt {
+            eye: DVec3::new(2.3, -5.5, 6.7),
+            target: DVec3::new(0.0, 0.0, 1.1),
+        }));
+        report(viewer.camera(CameraCommand::SetProjection { parallel: true }));
+        // Include the service ends and both counter positions, leaving the
+        // surrounding floor out of the fit. Home still frames the whole room.
+        Command::FrameBounds {
+            bounds: basil_core::Aabb::new(DVec3::new(-1.8, -0.6, 0.2), DVec3::new(2.0, 1.6, 1.8)),
+        }
+    } else {
+        // Late in the reference schedule, while the crane is still up.
+        viewer.update(|s| {
+            s.set_schedule_range(Some((Timestamp(PROJECT_START), Timestamp(PROJECT_END))));
+        });
+        report(viewer.set_time(Timestamp(
+            PROJECT_START + (PROJECT_END - PROJECT_START) * 4 / 5,
+        )));
+        report(viewer.camera(CameraCommand::LookAt {
+            eye: DVec3::new(38.0, -46.0, 30.0),
+            target: DVec3::new(0.0, 0.0, 6.0),
+        }));
+        load_project(&viewer, reference_project(offset.get()));
+        Command::FrameAll
+    };
+    report(viewer.dispatch(&initial_frame));
     sync_view(&viewer);
     panel.update_tools();
     panel.update_history();
@@ -618,7 +646,7 @@ pub async fn run() -> Result<(), String> {
         changed.forget();
         // Saved sizes are in place now: frame the model in the part of the view left uncovered.
         sync_insets(&viewer);
-        report(viewer.frame_all());
+        report(viewer.dispatch(&initial_frame));
     }
     listeners.push(on_click("detail-zoom", perform(Action::FrameSelection)));
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));

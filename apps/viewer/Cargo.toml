@@ -51,6 +51,8 @@ web-sys = { workspace = true, features = [
   "Text",
   "ScrollIntoViewOptions",
   "ScrollLogicalPosition",
+  "Location",
+  "UrlSearchParams",
   "Window",
 ] }
 
