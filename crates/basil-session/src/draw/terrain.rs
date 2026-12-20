@@ -6,10 +6,12 @@
 //!    (other elements' points, else the grid, lined up with the first point) and stay on its
 //!    level. Backspace takes the last point back. Click the first point again, or press Enter,
 //!    to close it (three points at least).
-//! 2. **Level.** Move up or down for its top, in whole sheets of
-//!    [`LEVEL_INTERVAL`](basil_render::LEVEL_INTERVAL) (Alt: freely), at least one sheet above
-//!    the one it stands on. Click to make it: one undoable step, in the color chosen. Without
-//!    a site yet, it makes one: level ground around the drawing.
+//! 2. **Level.** Its top starts level with the sheet it was drawn on (a flat patch of a new
+//!    color: a lawn, paving, water); move up to raise it or down to cut it, in whole sheets of
+//!    [`LEVEL_INTERVAL`](basil_render::LEVEL_INTERVAL) (Alt: freely). Click to make it: one
+//!    undoable step, in the color chosen. Inside its outline it is the ground, over whatever was
+//!    there (the site, or ground drawn before). Without a site yet, it makes one: level ground
+//!    around the drawing.
 //!
 //! Esc cancels at any step.
 
@@ -18,7 +20,6 @@ use super::{
     line_param, marker,
 };
 use crate::{Session, signed_length};
-use basil_core::manipulator::MIN_SIZE;
 use basil_core::outline::{self, Point};
 use basil_core::sketch::{Inked, Sketch, rgba};
 use basil_core::snap::Snap;
@@ -338,8 +339,8 @@ impl Session {
         }
     }
 
-    /// The top for the pointer at (`x`, `y`): up the vertical through the first point, in whole
-    /// sheets (freely without `snapping`), at least one sheet above the one it stands on.
+    /// The top for the pointer at (`x`, `y`): up or down the vertical through the first point,
+    /// from the sheet it stands on, in whole sheets (freely without `snapping`).
     fn landform_top(&self, start: &Spot, x: f64, y: f64, snapping: bool) -> f64 {
         let anchor = start.point;
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
@@ -350,12 +351,11 @@ impl Session {
                 Some((cy - y) * obs.pixel_size(anchor, &vp))
             })
             .unwrap_or(0.0);
-        let top = anchor.z + raw;
+        let top = level_of(anchor.z) + raw;
         if snapping {
-            let lowest = level_of(anchor.z) + LEVEL_INTERVAL;
-            ((top / LEVEL_INTERVAL).round() * LEVEL_INTERVAL).max(lowest)
+            (top / LEVEL_INTERVAL).round() * LEVEL_INTERVAL
         } else {
-            top.max(anchor.z + MIN_SIZE)
+            top
         }
     }
 
@@ -405,7 +405,7 @@ impl Session {
     }
 }
 
-/// The closed outline, waiting for its level (one sheet up at first).
+/// The closed outline, waiting for its level (level with the sheet it stands on at first).
 fn level_stage(start: Option<Spot>, points: &[(Vec3, bool)]) -> Stage {
     let first = points.first().map_or(Vec3::ZERO, |p| p.0);
     let start = start.unwrap_or(Spot {
@@ -418,7 +418,7 @@ fn level_stage(start: Option<Spot>, points: &[(Vec3, bool)]) -> Stage {
         start,
         points,
         corners,
-        top: level_of(start.point.z) + LEVEL_INTERVAL,
+        top: level_of(start.point.z),
     }
 }
 

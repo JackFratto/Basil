@@ -341,10 +341,12 @@ next. **Esc** cancels at any step; Alt draws freely (`basil_session::draw`, or
 **Terrain** is drawn from the same menu, in a color (grass, earth, sand, water, paving, card, or
 any): click points for its outline, a smooth curve through them (Shift+click for a sharp corner,
 Backspace to take a point back), then click the first point again or press **Enter** to close it.
-Then move up for its level, a sheet of card at a time (at least one above the sheet it stands
-on), and click. It becomes a `Landform` on the site, a stack of card cut to the curve in its
-color, that you can build on, and one undo step (`{ type: "drawTerrain", color: "grass" }`; with
-no site yet it makes one).
+Its level starts flush with the sheet it was drawn on (a flat patch of a new color: a lawn,
+paving, water); move up to raise it or down to cut it, a sheet of card at a time, and click. It
+becomes a `Landform`, a stack of card cut to the curve in its color, that you can build on, and
+one undo step (`{ type: "drawTerrain", color: "grass" }`; with no site yet it makes one). Every
+place has one ground: inside an outline it is that landform, over the site and over ground drawn
+before it, so the terrain is always one surface with nothing drawn twice in one place.
 
 **Scaling stretches one face** (SCL-001): the Scale tool has a grip on each of the six faces,
 along the element's own axes. Dragging one moves that face only; the opposite face stays exactly

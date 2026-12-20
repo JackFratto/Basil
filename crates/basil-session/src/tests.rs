@@ -864,11 +864,13 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
     assert!(d.outline.len() > 12, "{}", d.outline.len());
     assert!(d.outline.iter().any(|p| (*p - pts[1]).length() < 1e-9));
     assert!(s.gizmo_readout().unwrap().text.ends_with("m\u{b2}"));
-    // Back over the first point, a click closes it; on to the level, one sheet up at first.
+    // Back over the first point, a click closes it; on to the level, flush with the ground at
+    // first (a flat patch of color).
     click_at(&mut s, pts[0]);
     let d = s.draw_state().unwrap();
     assert_eq!(d.step, DrawStep::Level);
-    assert!((d.point.unwrap().z - 0.5).abs() < 1e-9, "{:?}", d.point);
+    assert!(d.point.unwrap().z.abs() < 1e-9, "{:?}", d.point);
+    assert_eq!(s.gizmo_readout().unwrap().text, "H +0 mm");
     // Up the screen: whole sheets of 0.5 m.
     let up_at = |k: f64| pts[0] + DVec3::Z * k;
     mv_at(&mut s, up_at(1.6), none());

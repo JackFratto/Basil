@@ -176,43 +176,79 @@ impl Terrain {
         }
     }
 
-    /// The ground's height at (`x`, `y`) with the landforms on it: the highest landform top
-    /// whose outline holds the point, if above the surface ([`Terrain::height_at`]); `None` off
-    /// the grid and every landform.
-    pub fn ground_at(&self, x: f64, y: f64) -> Option<f64> {
+    /// The landform that owns (`x`, `y`): the last drawn whose outline holds it. Each place has
+    /// one ground: there, that landform's top; anywhere else, the surface.
+    pub fn landform_at(&self, x: f64, y: f64) -> Option<&Landform> {
         self.landforms
             .iter()
-            .filter(|l| outline::contains(&l.outline(), [x, y]))
-            .map(|l| l.top)
-            .chain(self.height_at(x, y))
-            .reduce(f64::max)
+            .rev()
+            .find(|l| outline::contains(&l.outline(), [x, y]))
     }
 
-    /// Distance along `ray` to the ground with the landforms on it: the surface
-    /// ([`Terrain::raycast`]), a landform's top, or a landform's side, whichever comes first.
+    /// The ground's height at (`x`, `y`): the top of the landform that owns it
+    /// ([`Terrain::landform_at`]), raised or cut to that level, else the surface
+    /// ([`Terrain::height_at`]); `None` off the grid and every landform.
+    pub fn ground_at(&self, x: f64, y: f64) -> Option<f64> {
+        match self.landform_at(x, y) {
+            Some(l) => Some(l.top),
+            None => self.height_at(x, y),
+        }
+    }
+
+    /// Distance along `ray` to the ground ([`Terrain::ground_at`]): the surface where no
+    /// landform owns it, a landform's top where it does, or the face where two meet at
+    /// different heights, whichever comes first.
     pub fn raycast_ground(&self, ray: &Ray) -> Option<f64> {
-        let mut best = self.raycast(ray);
+        if self.landforms.is_empty() {
+            return self.raycast(ray);
+        }
+        let outlines: Vec<Vec<Point>> = self.landforms.iter().map(Landform::outline).collect();
+        let owner = |x: f64, y: f64| {
+            (0..outlines.len())
+                .rev()
+                .find(|&i| outline::contains(&outlines[i], [x, y]))
+        };
+        let ground = |x: f64, y: f64| match owner(x, y) {
+            Some(i) => Some(self.landforms[i].top),
+            None => self.height_at(x, y),
+        };
+        let mut best: Option<f64> = None;
         let mut keep = |t: f64| {
             if t >= 0.0 && best.is_none_or(|b| t < b) {
                 best = Some(t);
             }
         };
-        for l in &self.landforms {
-            let poly = l.outline();
-            // The top.
+        // The surface, where no landform owns it: past any stretch a landform owns.
+        let mut from = 0.0;
+        for _ in 0..32 {
+            let shifted = Ray::new(ray.at(from), ray.dir);
+            let Some(t) = self.raycast(&shifted) else {
+                break;
+            };
+            let p = shifted.at(t);
+            if owner(p.x, p.y).is_none() {
+                keep(from + t);
+                break;
+            }
+            from += t + 1e-6;
+        }
+        for (i, l) in self.landforms.iter().enumerate() {
+            let poly = &outlines[i];
+            // Its top, where it owns the ground.
             if let Some(t) = ray.intersect_plane_z(l.top) {
                 let p = ray.at(t);
-                if outline::contains(&poly, [p.x, p.y]) {
+                if owner(p.x, p.y) == Some(i) {
                     keep(t);
                 }
             }
-            // The sides, from the top down to the surface.
+            // Its edge, where the ground either side of it differs.
             let (o, d) = (ray.origin, ray.dir);
-            for i in 0..poly.len() {
-                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            for k in 0..poly.len() {
+                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
                 let e = [b[0] - a[0], b[1] - a[1]];
                 let den = d.x * e[1] - d.y * e[0];
-                if den.abs() < 1e-12 {
+                let len = e[0].hypot(e[1]);
+                if den.abs() < 1e-12 || len < 1e-12 {
                     continue;
                 }
                 let w = [a[0] - o.x, a[1] - o.y];
@@ -222,8 +258,14 @@ impl Terrain {
                     continue;
                 }
                 let p = ray.at(t);
-                let floor = self.height_at(p.x, p.y).unwrap_or(f64::NEG_INFINITY);
-                if p.z <= l.top && p.z >= floor {
+                let n = [e[1] / len * 1e-6, -e[0] / len * 1e-6];
+                let (Some(z0), Some(z1)) = (
+                    ground(p.x + n[0], p.y + n[1]),
+                    ground(p.x - n[0], p.y - n[1]),
+                ) else {
+                    continue;
+                };
+                if p.z >= z0.min(z1) && p.z <= z0.max(z1) {
                     keep(t);
                 }
             }
@@ -505,10 +547,32 @@ mod tests {
         );
         let beside = Ray::new(Vec3::new(8.0, 8.0, 10.0), -Vec3::Z);
         assert!((t.raycast_ground(&beside).unwrap() - 9.0).abs() < 1e-9);
-        // A pad sunk below the surface shows nothing: the surface is the ground there.
-        let mut sunk = t.clone();
-        sunk.landforms[0].top = 0.5;
-        assert_eq!(sunk.ground_at(4.0, 4.0), Some(1.0));
+        // One ground in each place: a pad below the surface cuts it to its level, and the
+        // ground beside the cut is the surface.
+        let mut cut = t.clone();
+        cut.landforms[0].top = 0.5;
+        assert_eq!(cut.ground_at(4.0, 4.0), Some(0.5));
+        assert!(
+            (cut.raycast_ground(&down).unwrap() - 9.5).abs() < 1e-9,
+            "down into the cut"
+        );
+        // Where two overlap, the one drawn last is the ground.
+        let mut over = t.clone();
+        over.landforms.push(Landform {
+            points: vec![[4.0, 4.0], [9.0, 4.0], [9.0, 9.0], [4.0, 9.0]],
+            corners: vec![true; 4],
+            top: 2.0,
+            color: [0.5, 0.5, 0.5],
+        });
+        assert_eq!(over.ground_at(5.0, 5.0), Some(2.0), "the later one");
+        assert_eq!(
+            over.ground_at(3.0, 3.0),
+            Some(3.0),
+            "the earlier one, outside the overlap"
+        );
+        assert_eq!(over.landform_at(5.0, 5.0).map(|l| l.top), Some(2.0));
+        let into = Ray::new(Vec3::new(5.0, 5.0, 10.0), -Vec3::Z);
+        assert!((over.raycast_ground(&into).unwrap() - 8.0).abs() < 1e-9);
     }
 
     #[test]

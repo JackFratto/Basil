@@ -9,15 +9,16 @@
 //!   DX12 available through the same code).
 
 mod frame;
+mod terrain;
 mod theme;
 mod wgpu_backend;
 
 pub use frame::{
     AnnotationLine, BoxInstance, ColorBy, DEFAULT_SURFACE, FrameData, FrameOptions, GROUP_COLOR,
-    GridParams, HIGHLIGHT_PX, HullOverlay, LEVEL_INTERVAL, LineInstance, MarkerParams, OverlayBox,
-    SITE_COLOR, SUN_DIRECTION, ShadowParams, SketchVertex, TerrainDraw, TerrainMesh, TerrainVertex,
-    ViewMode, hull_outline,
+    GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkerParams, OverlayBox, SUN_DIRECTION,
+    ShadowParams, SketchVertex, TerrainDraw, ViewMode, hull_outline,
 };
+pub use terrain::{LEVEL_INTERVAL, SITE_COLOR, TerrainMesh, TerrainVertex};
 pub use theme::{Palette, Theme};
 pub use wgpu_backend::{PixelLayout, RenderError, WgpuRenderer};
 

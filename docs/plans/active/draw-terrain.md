@@ -15,7 +15,7 @@ Three changes requested together:
 1. A floor, roof or mass drawn as a line (or a point) is as narrow as the element goes, its
    thinnest standard side, instead of its full standard footprint (a 6 m slab).
 2. Terrain can be drawn: a curved outline (smooth through its points, sharp where asked), a
-   level, and a color.
+   level (flush, raised or cut), and a color. Each place has one ground: the last drawn there.
 3. The site reads as a site model in card: each level a sheet, each level change an obvious step,
    and the contour lines gone.
 
@@ -54,8 +54,10 @@ Done when:
 1. Draw tool: `min_width` for lines and points (`crates/basil-session/src/draw/mod.rs`).
 2. Core: `basil_core::outline` (closed curves, containment, area, triangles) and `Landform` on
    `Terrain` (`crates/basil-core/src/terrain.rs`).
-3. Render: `TerrainMesh::build` as stacked sheets, perimeter and landform stacks; the terrain
-   shader without contours (shaded steps, creases, shadows); REN-019 reworded with its test.
+3. Render: `TerrainMesh::build` (`crates/basil-render/src/terrain.rs`) as one surface: the plan
+   cut into convex pieces along the grid and every outline, each piece the ground of its owner,
+   a face only where owners meet at different heights; the terrain shader without contours
+   (shaded steps, creases, shadows); REN-019 reworded with its test.
 4. Session: `DrawKind::Terrain`, `draw/terrain.rs`, `Action::DrawTerrain` and
    `Action::CloseOutline` (Enter), Backspace removing a point; terrain in undo; Insert and Draw
    landing on drawn ground.
@@ -68,7 +70,9 @@ Done when:
   into the ground; left as is.
 - Drawn ground can't yet be selected, recolored, reshaped or deleted after the fact, except by
   undo. Making landforms selectable is the next step.
-- Ground can only be raised, not cut: a landform below the surface is hidden by it.
+- One ground per place (added after review, when overlaps z-fought): the last landform drawn
+  over a place owns it, raised or cut to its level, and the mesh is that one surface. Checked by
+  `one_ground_in_every_place` (render) and `landforms_are_ground` (core).
 - Orbit and zoom still aim at the surface under drawn ground (TER-002 is about the surface).
 - The crease at every sheet fades out on steep or distant edges, where they would crowd closer
   than a few pixels.
