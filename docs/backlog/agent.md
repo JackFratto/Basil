@@ -1,11 +1,13 @@
 # AGENT: Let a model do the work
 
-"You describe what you want and a model does the work" is principle 1 of the
+Each collaborator can connect their own agent or work manually, as described in the
 [vision](../vision.md). The [agent command surface plan](../plans/active/agent-command-surface.md)
 (draft) and [ADR 0007](../decisions/0007-ai-acts-through-commands.md) (proposed) set the
-direction: models act through the same commands and actions as people, served over MCP. For
-architects, the point is phasing: "group this by storey and build it bottom-up, a week per
-floor". This epic covers promise 5 in the [roadmap](../roadmap.md).
+direction. Agents use the same commands and actions as people, served over MCP. Phasing
+tests promise 5 in the [roadmap](../roadmap.md). The [café plan](../plans/active/cafe-coordination.md)
+extends that test to component placement, route changes and fit review by each trade.
+When Basil flags a broken connection, a connected agent automatically proposes a
+repair. The person decides whether to accept, modify or decline it.
 
 ```mermaid
 graph TD

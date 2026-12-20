@@ -1,9 +1,11 @@
 # AGENTS.md
 
 Basil is a 4D (3D + time) construction engine in Rust: a deterministic core, a WebAssembly
-viewer for the browser and a native desktop spike. It is for architects, to shorten the months
-between a design draft and the start of construction ([vision](docs/vision.md)). This file is
-the map for coding agents and people alike. Details live in the docs it links to.
+viewer for the browser and a native desktop spike. Building teams use it to lay out a building,
+coordinate systems and plan installation, directly or through AI agents. Detailed
+component modeling is outside the
+[vision](docs/vision.md). This file is the map for coding agents and people alike.
+Details live in the docs it links to.
 
 ## Before you finish
 
@@ -84,7 +86,7 @@ draft PR titled with its ID. [How we work](docs/how-we-work.md) has the rules. T
 - [docs/vision.md](docs/vision.md): who Basil is for and where it is going
 - [docs/how-we-work.md](docs/how-we-work.md): how the goal, the work and who is doing it are
   tracked, so ideas can run in parallel
-- [docs/roadmap.md](docs/roadmap.md): what 1.0 promises architects, and the epics that get
+- [docs/roadmap.md](docs/roadmap.md): what 1.0 promises building teams, and the epics that get
   there
 - [docs/backlog/](docs/backlog/README.md): the tasks, with labels, sizes and dependencies
 - [docs/research/](docs/research/README.md): the evidence behind them, each finding graded
