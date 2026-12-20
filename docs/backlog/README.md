@@ -130,7 +130,7 @@ sets it to `Done`.
 | ID | Task | Labels | Size | Depends on | Status |
 |---|---|---|---|---|---|
 | [LAYOUT-01](layout.md#layout-01-build-a-small-café-sample) | Build a small café sample | agent-ready | S | none | Done (#15) |
-| [LAYOUT-02](layout.md#layout-02-replay-the-counter-move-through-core-commands) | Replay the counter move through core commands | agent-ready | S | LAYOUT-01 | Todo |
+| [LAYOUT-02](layout.md#layout-02-replay-the-counter-move-through-core-commands) | Replay the counter move through core commands | agent-ready | S | LAYOUT-01 | Done (#15) |
 | [LAYOUT-03](layout.md#layout-03-open-the-café-in-the-viewer) | Open the café in the viewer | agent-ready | S | LAYOUT-01 | Todo |
 | [LAYOUT-04](layout.md#layout-04-replay-the-café-installation-decision-in-chrome) | Replay the café installation decision in Chrome | agent-ready | S | LAYOUT-02, LAYOUT-03 | Todo |
 | [LAYOUT-05](layout.md#layout-05-plan-editable-service-connections) | Plan editable service connections | needs-plan | S | none | Todo |

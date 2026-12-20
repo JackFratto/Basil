@@ -1,9 +1,9 @@
 # Café sample and counter move
 
-- Status: Approved scope for LAYOUT-01 and LAYOUT-02 by Nick
+- Status: Done in [#15](https://github.com/JackFratto/Basil/pull/15), approved by Nick
 - Owner: Codex with Nick
 - Epic: [LAYOUT](../../backlog/layout.md)
-- Links: [Café coordination](cafe-coordination.md)
+- Links: [Café coordination](../active/cafe-coordination.md)
 
 ## Goal
 

@@ -848,7 +848,7 @@ fn site_around(entities: &[Entity]) -> Terrain {
 #[cfg(test)]
 mod cafe_tests {
     use super::*;
-    use basil_core::{Command, Engine, Scene};
+    use basil_core::{Command, Engine, EntityPatch, EntityPose, Scene};
 
     const WASTE_RUN: EntityId = EntityId(5);
     const CABLE_TRAY: EntityId = EntityId(6);
@@ -936,6 +936,110 @@ mod cafe_tests {
                 assert!(fixture.distance(run) < EPS);
             }
         }
+    }
+
+    #[test]
+    fn cafe_counter_move_opens_a_one_metre_gap_at_each_contact() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let mut engine = load(offset);
+            let original = engine.scene().clone();
+            let assembly = original.get(COUNTER).unwrap().group;
+            let poses = |delta| {
+                original
+                    .entities()
+                    .iter()
+                    .filter(|e| e.group == assembly)
+                    .map(|e| {
+                        let mut pose = e.pose();
+                        pose.origin += delta;
+                        EntityPose { id: e.id, pose }
+                    })
+                    .collect()
+            };
+
+            engine
+                .dispatch(&Command::SetPoses {
+                    poses: poses(DVec3::X),
+                })
+                .unwrap();
+            let moved = engine.scene();
+            for (fixture, run) in contacts(moved) {
+                assert!((fixture - run).distance(DVec3::X) < EPS);
+            }
+            // Only these three origins change. Compare complete entities so a
+            // move cannot silently change links, dates, IDs, sizes or systems.
+            assert_eq!(moved.entities().len(), original.len());
+            for part in original.entities() {
+                let mut expected = part.clone();
+                if [COUNTER, SINK, OUTLET].contains(&part.id) {
+                    expected.origin += DVec3::X;
+                }
+                assert_eq!(moved.get(part.id), Some(&expected), "{}", part.name);
+            }
+            assert_eq!(moved.systems(), original.systems());
+            assert_eq!(moved.groups(), original.groups());
+
+            engine
+                .dispatch(&Command::SetPoses {
+                    poses: poses(DVec3::ZERO),
+                })
+                .unwrap();
+            assert_eq!(engine.scene(), &original);
+            for (fixture, run) in contacts(engine.scene()) {
+                assert!(fixture.distance(run) < EPS);
+            }
+        }
+    }
+
+    #[test]
+    fn cafe_restoring_each_service_link_pushes_the_counter_behind_it() {
+        let mut engine = load(DVec3::ZERO);
+        let original = engine.scene().clone();
+        for from in [WASTE_RUN, CABLE_TRAY] {
+            engine
+                .dispatch(&Command::Unlink { from, to: COUNTER })
+                .unwrap();
+        }
+        let start = |e: &Engine| e.scene().get(COUNTER).unwrap().lifespan.start.unwrap();
+        assert_eq!(start(&engine), Timestamp(day(8)), "unlink keeps dates");
+        engine
+            .dispatch(&Command::UpdateEntity {
+                id: COUNTER,
+                patch: EntityPatch {
+                    lifespan: Some(Lifespan::from(Timestamp(day(3)))),
+                    ..EntityPatch::default()
+                },
+            })
+            .unwrap();
+        assert_eq!(start(&engine), Timestamp(day(3)));
+
+        // Restoring the earlier run first makes each link's effect observable.
+        for (from, expected_day) in [(WASTE_RUN, 6), (CABLE_TRAY, 8)] {
+            engine
+                .dispatch(&Command::Link {
+                    from,
+                    to: COUNTER,
+                    lag: Some(DAY),
+                })
+                .unwrap();
+            assert_eq!(start(&engine), Timestamp(day(expected_day)));
+        }
+        assert_eq!(engine.scene(), &original);
+        let order = engine.scene().installation_order();
+        let rank = |id| order.iter().position(|e| e.id == id).unwrap();
+        for run in [WASTE_RUN, CABLE_TRAY] {
+            assert!(rank(run) < rank(COUNTER));
+        }
+        assert!(
+            engine
+                .dispatch(&Command::Link {
+                    from: COUNTER,
+                    to: WASTE_RUN,
+                    lag: Some(DAY),
+                })
+                .is_err()
+        );
+        assert_eq!(engine.scene(), &original, "cycle rejected atomically");
     }
 }
 
