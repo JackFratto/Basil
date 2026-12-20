@@ -72,7 +72,7 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | Epic | What the team gets | Promise | First step |
 |---|---|---|---|
 | [USR](backlog/users.md) Study project teams | Evidence about layout, fit and sequence | All | Interview architects and observe a café review with trades |
-| [LAYOUT](plans/active/cafe-coordination.md) Assemble a building | Place components and sketch services manually or by agent | Proposed | Move the café counter and review the change |
+| [LAYOUT](backlog/layout.md) Assemble a building | Place components and sketch services manually or by agent | Proposed | Build the café sample and replay the counter move |
 | [FAC](backlog/factory.md) Factory groundwork | Agents can work faster and more safely | All | Require CI before merging (FAC-01). Architecture and license checks landed in #5 |
 | [MESH](backlog/mesh.md) Mesh geometry | Nothing yet, but it is the long pole: IFC and terrain draw through it | 1, 3 | Plan mesh geometry |
 | [SAVE](backlog/save.md) Projects that persist | Work that survives a reload | 2 | Decide the file format |
