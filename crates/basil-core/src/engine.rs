@@ -11,7 +11,7 @@ use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::Aabb;
 use crate::input::{DragMode, InputBindings, InputContext, InputEvent, InputMapper};
 use crate::scene::{
-    Entity, EntityId, EntityPatch, Group, GroupId, Pose, Predecessor, Scene, System,
+    Entity, EntityId, EntityPatch, Group, GroupId, Pose, Predecessor, Route, Scene, System,
     groups_form_forest, systems_are_valid, topological_order,
 };
 use crate::schedule::{self, DEFAULT_LAG};
@@ -69,6 +69,11 @@ pub enum Command {
     UpdateEntity {
         id: EntityId,
         patch: EntityPatch,
+    },
+    /// Replace the run's local path or clear it with null, leaving dates and geometry alone.
+    SetRoute {
+        id: EntityId,
+        route: Option<Route>,
     },
     /// Install logic: `to` installs after `from`, at least `lag` seconds later (default one
     /// day). Re-linking changes the lag. Rejected if it would close a cycle (SCH-002). Dates
@@ -637,10 +642,14 @@ impl<M: CameraModel> Engine<M> {
                     }
                 }
                 let ids: std::collections::HashSet<EntityId> = next.iter().map(|e| e.id).collect();
-                if let Some(bad) = entities
-                    .iter()
-                    .find(|e| e.predecessors.iter().any(|p| !ids.contains(&p.id)))
-                {
+                if let Some(bad) = entities.iter().find(|e| {
+                    e.predecessors.iter().any(|p| !ids.contains(&p.id))
+                        || e.route.as_ref().is_some_and(|route| {
+                            let previous =
+                                self.scene.get(e.id).and_then(|old| old.route.as_deref());
+                            !route.references_valid(previous, |id| ids.contains(&id))
+                        })
+                }) {
                     return Err(EngineError::InvalidEntity { id: bad.id });
                 }
                 if topological_order(&next).is_none() {
@@ -684,6 +693,29 @@ impl<M: CameraModel> Engine<M> {
                     events.push(Event::VisibilityChanged { hidden: vec![] });
                 }
                 Ok(events)
+            }
+            Command::SetRoute { id, route } => {
+                let run = self
+                    .scene
+                    .get(*id)
+                    .ok_or(EngineError::UnknownEntity { id: *id })?;
+                if run.route.as_deref() == route.as_ref() {
+                    return Ok(vec![]);
+                }
+                if let Some(r) = route
+                    && (!r.is_valid(*id)
+                        || !r.references_valid(run.route.as_deref(), |target| {
+                            self.scene.get(target).is_some()
+                        }))
+                {
+                    return Err(invalid(
+                        "route points must be finite and new attachments must name another component",
+                    ));
+                }
+                let run = self.scene.get_mut(*id).expect("the run was just validated");
+                run.route = route.clone().map(Box::new);
+                self.dirty = true;
+                Ok(vec![Event::EntitiesChanged { ids: vec![*id] }])
             }
             Command::UpdateEntity { id, patch } => {
                 if !patch.is_valid() {

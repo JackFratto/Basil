@@ -292,6 +292,62 @@ impl Geometry {
     }
 }
 
+/// Intended contact, in metres relative to the component's origin and axes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Attachment {
+    pub entity: EntityId,
+    #[ts(type = "[number, number, number]")]
+    pub at: Vec3,
+}
+
+/// The physical end stays with the run even if the component moves or is deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct RouteEnd {
+    #[ts(type = "[number, number, number]")]
+    pub point: Vec3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attach: Option<Attachment>,
+}
+
+/// An ordered path in the run's local axes, in metres. Its ID and system belong to the run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Route {
+    pub start: RouteEnd,
+    #[ts(type = "[number, number, number][]")]
+    pub bends: Vec<Vec3>,
+    pub end: RouteEnd,
+}
+
+impl Route {
+    pub(crate) fn is_valid(&self, run: EntityId) -> bool {
+        self.bends.iter().all(|p| p.is_finite())
+            && [self.start, self.end].iter().all(|end| {
+                end.point.is_finite()
+                    && end
+                        .attach
+                        .is_none_or(|a| a.entity != run && a.at.is_finite())
+            })
+    }
+
+    /// A deleted component can remain attached on the same side, but a new target must exist.
+    pub(crate) fn references_valid(
+        &self,
+        previous: Option<&Self>,
+        exists: impl Fn(EntityId) -> bool,
+    ) -> bool {
+        let valid = |end: RouteEnd, old: Option<RouteEnd>| {
+            end.attach.is_none_or(|a| {
+                exists(a.entity)
+                    || old
+                        .and_then(|e| e.attach)
+                        .is_some_and(|b| b.entity == a.entity)
+            })
+        };
+        valid(self.start, previous.map(|r| r.start)) && valid(self.end, previous.map(|r| r.end))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Entity {
     pub id: EntityId,
@@ -324,6 +380,10 @@ pub struct Entity {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<Predecessor>>", optional)]
     pub predecessors: Vec<Predecessor>,
+    // Box the optional path so ordinary entities pay only for a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub route: Option<Box<Route>>,
 }
 
 fn identity() -> DQuat {
@@ -378,6 +438,7 @@ impl Entity {
             rotation: DQuat::IDENTITY,
             group: None,
             predecessors: Vec::new(),
+            route: None,
         }
     }
 
@@ -446,6 +507,7 @@ impl Entity {
             && (self.rotation.length() - 1.0).abs() < 1e-6
             && self.lifespan.is_valid()
             && self.predecessors_valid()
+            && self.route.as_ref().is_none_or(|r| r.is_valid(self.id))
     }
 
     /// Lags are non-negative, and no entity is listed twice or as its own predecessor.
@@ -591,6 +653,20 @@ impl Scene {
 
     pub fn get(&self, id: EntityId) -> Option<&Entity> {
         self.entities.iter().find(|e| e.id == id)
+    }
+
+    /// Allocate above both live entities and missing components still named by routes.
+    pub fn next_entity_id(&self) -> Option<EntityId> {
+        let mut last = 0;
+        for entity in &self.entities {
+            last = last.max(entity.id.0);
+            if let Some(route) = &entity.route {
+                for a in [route.start.attach, route.end.attach].into_iter().flatten() {
+                    last = last.max(a.entity.0);
+                }
+            }
+        }
+        last.checked_add(1).map(EntityId)
     }
 
     /// Every entity, to edit in one pass (ids must not change).

@@ -6,8 +6,8 @@ use basil_core::props::systems::{
 };
 use basil_core::props::types;
 use basil_core::{
-    Appearance, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue, Terrain,
-    Timestamp, props,
+    Appearance, Attachment, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue,
+    Route, RouteEnd, Terrain, Timestamp, props,
 };
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -635,7 +635,8 @@ pub fn reference_project(offset: DVec3) -> Project {
 ///
 /// In local metres, the centres of the sink and outlet's back (+Y) faces meet
 /// the front (-Y) faces of the waste run and cable tray at (-1.2, 0.2, 1.2)
-/// and (0.4, 0.2, 1.2). These are illustrative box contacts. The two links to
+/// and (0.4, 0.2, 1.2). Each path starts at the wall and ends at the counter.
+/// The straight runs have one editable midpoint. The two links to
 /// the counter describe installation order only.
 pub fn cafe_project(offset: DVec3) -> Project {
     let mut b = Builder {
@@ -802,6 +803,35 @@ pub fn cafe_project(offset: DVec3) -> Project {
     b.after(cabinet, &[waste, tray]);
     b.after(sink, &[cabinet]);
     b.after(outlet, &[cabinet]);
+
+    // Offsets in each component's own frame. Keep the contacts independent of survey origin.
+    for (run, source, height, fixture, depth) in [
+        (waste, drain, 0.45, sink, 0.24),
+        (tray, panel, -0.2, outlet, 0.07),
+    ] {
+        let entity = b
+            .out
+            .iter_mut()
+            .find(|e| e.id == run)
+            .expect("both runs were added");
+        entity.route = Some(Box::new(Route {
+            start: RouteEnd {
+                point: DVec3::Y * 0.6,
+                attach: Some(Attachment {
+                    entity: source,
+                    at: DVec3::new(0.0, -0.1, height),
+                }),
+            },
+            bends: vec![DVec3::ZERO],
+            end: RouteEnd {
+                point: -DVec3::Y * 0.6,
+                attach: Some(Attachment {
+                    entity: fixture,
+                    at: DVec3::Y * depth,
+                }),
+            },
+        }));
+    }
 
     Project {
         groups: b.groups,

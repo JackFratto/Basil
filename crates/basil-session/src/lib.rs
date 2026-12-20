@@ -2242,14 +2242,11 @@ impl Session {
         verb: &str,
     ) -> Result<EntityId, EngineError> {
         let scene = self.engine.scene();
-        let id = EntityId(
-            scene
-                .entities()
-                .iter()
-                .map(|e| e.id.0 + 1)
-                .max()
-                .unwrap_or(1),
-        );
+        let id = scene
+            .next_entity_id()
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "no more entity IDs".into(),
+            })?;
         let name = (1..=scene.entities().len() + 1)
             .map(|n| format!("{} {n}", asset.name))
             .find(|n| !scene.entities().iter().any(|e| e.name == *n))
@@ -2376,14 +2373,11 @@ impl Session {
             return Ok(None);
         };
         let scene = self.engine.scene();
-        let id = EntityId(
-            scene
-                .entities()
-                .iter()
-                .map(|e| e.id.0 + 1)
-                .max()
-                .unwrap_or(1),
-        );
+        let id = scene
+            .next_entity_id()
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "no more entity IDs".into(),
+            })?;
         // "Doorway 1" → "Doorway 2"; "Roof plant" → "Roof plant 2".
         let base = match source.name.rsplit_once(' ') {
             Some((b, n))
