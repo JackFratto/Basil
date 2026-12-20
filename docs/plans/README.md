@@ -19,7 +19,7 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 - [Café coordination](active/cafe-coordination.md) follows a counter move through
   plumbing, electrical and installation changes, directly and by AI agent (draft).
 - [Editable service routes](active/service-routes.md): pipe and cable routes on their runs,
-  and a read-only report of broken connections (LAYOUT-05 to LAYOUT-07; draft)
+  and a read-only report of broken connections (LAYOUT-05 to LAYOUT-07, approved)
 - [Terrain and survey data](active/terrain-and-survey.md): put the building's site into the 4D
   scene, starting with a topographic sample site (first slice approved; implemented, awaiting
   review)

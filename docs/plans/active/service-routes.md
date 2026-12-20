@@ -1,11 +1,12 @@
 # Editable service routes
 
-- Status: Draft for review (LAYOUT-05)
-- Owner: Claude with Nick
+- Status: Approved by Nick with a project-specific tolerance (LAYOUT-05, [#17](https://github.com/JackFratto/Basil/pull/17))
+- Owner: Nick with Codex, continuing the plan drafted with Claude
 - Epic: [LAYOUT](../../backlog/layout.md), tasks LAYOUT-05 to LAYOUT-07
 - Links: [Café coordination](cafe-coordination.md), [café sample](../done/cafe-sample.md),
   [ADR 0002](../../decisions/0002-commands-in-observations-out.md),
-  [ADR 0003](../../decisions/0003-f64-core-camera-relative-f32.md)
+  [ADR 0003](../../decisions/0003-f64-core-camera-relative-f32.md),
+  [ADR 0010](../../decisions/0010-keep-routes-on-runs.md)
 
 ## Goal
 
@@ -15,8 +16,8 @@ component. In native tests, one serialized command moves a bend of the waste rou
 the other route, and every pose, date and link stay where they were. After the one-metre counter
 move, a read-only report lists exactly two ends: the sink end of the waste run and the outlet
 end of the cable tray, each with a 1 m gap. Reconnecting the waste end leaves only the
-electrical report, and restoring the poses leaves none. The same holds at `SURVEY_OFFSET`.
-Every existing invariant holds, and no fixture, renderer, session or viewer code changes.
+electrical report, and restoring the original path and poses leaves none. The same holds at `SURVEY_OFFSET`.
+Every existing invariant holds. Fixtures, renderer, viewer and interaction tools stay unchanged.
 
 ## Research
 
@@ -50,8 +51,10 @@ and the point `at` on that component.
 - **Identity.** A route is known by its run's `EntityId`. Its ends are the start and the end.
   Its system is the run's `system` property, and route edits don't change properties.
 - **Connection.** An end's gap is the world distance from its point to its attachment's
-  point. It is connected when the gap is at most 1 mm (`CONNECTION_TOLERANCE`), and a gap of
-  exactly 1 mm counts as connected. At survey coordinates, f64 adds under 10⁻⁸ m of roundoff.
+  point. Require exact contact by default (0 m), allowing for floating-point roundoff.
+  Each scene can set its own inclusive limit in metres. This follows the precedent of
+  [Plant 3D project offsets](https://help.autodesk.com/cloudhelp/2022/ENU/Plant3D-UserGuide/files/GUID-E1E0CDEF-6717-4974-9DD6-C514B4C70B0B.htm).
+  The setting checks model alignment only. It does not certify construction tolerances.
 - **Intent only.** Only `attach` makes a connection. A component that happens to touch an end
   doesn't.
 
@@ -61,6 +64,9 @@ and the point `at` on that component.
   reports `EntitiesChanged` for the run, and no date or link moves. Setting the same route
   reports nothing (ENG-001).
 - `UpsertEntities` accepts routes too, with the same checks.
+- `SetConnectionTolerance { metres }` accepts finite non-negative values. It changes
+  the scene setting without moving geometry. Omit zero in serialized scenes and
+  default older scenes to zero. A new scene starts at zero.
 - Rejected edits change nothing (SCH-002): an unknown run, a non-finite point, an end attached
   to its own run, or a new attachment to an entity that doesn't exist.
 - `Scene::broken_connections()` lists each broken end with its run, side (start or end),
@@ -71,8 +77,9 @@ and the point `at` on that component.
 
 | Case | Result |
 |---|---|
-| Gap 0, 0.999 mm or exactly 1 mm | Connected |
-| Gap 1.001 mm or 1 m | Broken, with the gap |
+| Default limit, gap 0 or 0.001 mm | Connected at 0, broken at 0.001 mm |
+| Example project limit 1 mm, gap 0.999 mm or exactly 1 mm | Connected |
+| Same limit, gap 1.001 mm or 1 m | Broken, with the gap |
 | Same layout at `SURVEY_OFFSET` | The same reports, gaps within 10⁻⁸ m |
 | Component and end moved together, or the whole assembly | Connected |
 | An unrelated part touching the end | Ignored: the gap is still measured to the intended component |
@@ -87,9 +94,9 @@ and the point `at` on that component.
 - **Save.** `route` is optional and omitted when absent. A project without routes serializes
   exactly as before, so fixtures don't change. SAVE-02 saves routes with their entities, and
   LAYOUT-10 checks the round trip.
-- **Proposals** (LAYOUT-13 and LAYOUT-14). A proposal keeps the route and both component poses
-  it was made from. It is stale when any of them differs from the scene. No revision counter is
-  needed.
+- **Proposals** (LAYOUT-13 and LAYOUT-14). A proposal keeps the route, the run's pose
+  and system, scene tolerance and both component poses it was made from. A change to any of these,
+  removal of a referenced entity or resolution of the break invalidates the proposal.
 
 ### Rendering and picking (LAYOUT-08, not in this plan)
 
@@ -102,10 +109,10 @@ each broken end.
 ### API, invariants and fixtures
 
 - `types.d.ts` gains `Route`, `RouteEnd`, `Attachment`, an optional `Entity.route` and
-  `SetRoute`. These are additions, not a spec change.
+  `SetRoute`, plus the tolerance command and change event.
 - A new CON invariant, for approval: a run's end is reported broken exactly when its intended
-  component is missing or the end lies more than 1 mm from the component's attachment point;
-  the report changes nothing, lists ends by run and then start before end, and is the same at
+  component is missing or the gap exceeds the scene limit after accounting for roundoff.
+  The report changes nothing, lists ends by run and then start before end, and is the same at
   survey coordinates.
 - No fixture changes and no new dependencies.
 
@@ -118,19 +125,23 @@ each broken end.
    midpoint. Regenerate `types.d.ts` with `cargo xtask bless`. Tests: move one bend at both
    offsets and compare complete entities. Check rejections leave the scene unchanged. Remove the
    sink, restore it, and check the attachment survives. Undo a `SetRoute` through a session.
-3. **LAYOUT-07.** Add `CONNECTION_TOLERANCE` and `Scene::broken_connections` in
+3. **LAYOUT-07.** Add the scene tolerance and `Scene::broken_connections` in
    `crates/basil-core/src/scene.rs`. Register the CON invariant with a property test in
    `crates/basil-conformance`. Tests in `crates/basil-sample/src/lib.rs`: no breaks at the
    start, two ordered breaks after the move, every row of the cases table, reconnecting the
    waste end, and restoring.
 
-Run `cargo xtask lint` and `cargo xtask test --native` on every commit. No step touches
-`apps/viewer`, `crates/basil-render` or session code outside the new test file.
+Run `cargo xtask lint` and `cargo xtask test --native` on every commit. Run
+`cargo xtask test --browser` for binding changes. Keep session changes to history
+for the project setting and reserving referenced IDs. Test both without the viewer.
+Leave `apps/viewer`, `crates/basil-web` and `crates/basil-render` alone.
 
 ## Risks and open questions
 
 - Until LAYOUT-08, the viewer draws the run's straight box even after a bend moves. No viewer
   control edits routes before then.
+- Restoring an ID means restoring that component. Reserve IDs still referenced by
+  routes when inserting or duplicating parts so a new part cannot inherit a deleted outlet.
 - Tools and agents give `SetRoute` points in the run's frame. AGENT tasks can add a
   world-coordinate helper if agents need one.
 - Reversal: no file format stores routes until SAVE-01 is decided. Until then, removing the

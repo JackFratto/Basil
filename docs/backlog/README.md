@@ -133,7 +133,7 @@ sets it to `Done`.
 | [LAYOUT-02](layout.md#layout-02-replay-the-counter-move-through-core-commands) | Replay the counter move through core commands | agent-ready | S | LAYOUT-01 | Done (#15) |
 | [LAYOUT-03](layout.md#layout-03-open-the-café-in-the-viewer) | Open the café in the viewer | agent-ready | S | LAYOUT-01 | Done (#16) |
 | [LAYOUT-04](layout.md#layout-04-replay-the-café-installation-decision-in-chrome) | Replay the café installation decision in Chrome | agent-ready | S | LAYOUT-02, LAYOUT-03 | Done (#16) |
-| [LAYOUT-05](layout.md#layout-05-plan-editable-service-connections) | Plan editable service connections | needs-plan | S | none | Todo |
+| [LAYOUT-05](layout.md#layout-05-plan-editable-service-connections) | Plan editable service connections | needs-plan | S | none | Done (#17) |
 | [LAYOUT-06](layout.md#layout-06-edit-a-service-path-through-commands) | Edit a service path through commands | agent-ready | M | LAYOUT-05 | Todo |
 | [LAYOUT-07](layout.md#layout-07-report-disconnected-endpoints) | Report disconnected endpoints | agent-ready | S | LAYOUT-06, LAYOUT-02 | Todo |
 | [LAYOUT-08](layout.md#layout-08-sketch-service-routes-in-the-viewer) | Sketch service routes in the viewer | agent-ready | M | LAYOUT-06, LAYOUT-03 | Todo |
