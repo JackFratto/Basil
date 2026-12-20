@@ -1,8 +1,9 @@
-# IFC: Open the architect's model
+# IFC: Open the project model
 
 Architects author in Revit, ArchiCAD or Rhino, and IFC is the open format between them
-([findings 9 and 14](../research/2026-12-architects-draft-to-construction.md#findings)). Basil
-reads the model; it does not author one. This epic covers promises 1 and 6 in the
+([findings 9 and 14](../research/2026-12-architects-draft-to-construction.md#findings)). IFC
+brings existing work into the scene. Initial design and service coordination belong
+to [LAYOUT](layout.md). This epic covers promises 1 and 6 in the
 [roadmap](../roadmap.md). Reading starts without geometry (IFC-02 to IFC-05), so most of this
 epic can proceed while mesh geometry (MESH) is built.
 

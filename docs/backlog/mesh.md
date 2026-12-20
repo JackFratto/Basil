@@ -3,7 +3,8 @@
 An architect's model is meshes, and a site is a surface. Basil draws boxes only
 (`Geometry::Box` in `crates/basil-core/src/scene.rs`), and box assumptions run through bounds,
 picking, rendering, outlines, dimensions, snapping, the gizmo and blackprints. This is the long
-pole of 1.0: IFC (promise 1) and terrain (promise 3) both wait on it. Start it first.
+pole for IFC (promise 1) and survey import (promise 3). The [café walkthrough](layout.md)
+uses the existing boxes and can proceed independently.
 
 The tasks after MESH-01 were shaped ahead of the plan. The plan confirms or changes them.
 
@@ -160,21 +161,19 @@ Wireframe, like boxes.
 **Done when.** `cargo xtask lint` and `cargo xtask test --native` pass, and the pull request
 shows Wireframe and Inspect screenshots of a mesh.
 
-### MESH-06: Show dimensions for meshes on hover
+### MESH-06: Show mesh dimensions with Alt
 
 - Labels: agent-ready
 - Size: S
 - Depends on: MESH-02
-- Why: hover dimensions are one of Basil's everyday tools, and architects read sizes
-  constantly.
+- Why: DIM-003 makes dimensions available on request while reviewing fit.
 
-**Outcome.** Hovering a mesh draws width, depth and height dimension strings from its oriented
-bounds.
+**Outcome.** Holding Alt over a mesh shows width, depth and height from its oriented bounds.
 
 **Acceptance criteria**
 - [ ] Dimensions use the mesh's local bounds along its own axes
 - [ ] DIM-001 to DIM-003 hold for meshes, with session tests
-- [ ] Must not: change box dimensions
+- [ ] Must not show measurements on hover alone or change box dimensions
 
 **Out of scope.** Dimensions between two elements.
 

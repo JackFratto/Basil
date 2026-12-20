@@ -55,13 +55,13 @@ viewing, hovering and playback.
 - Depends on: SHARE-01
 - Why: controls that do nothing confuse people.
 
-**Outcome.** In read-only mode, the viewer hides edit tools, Insert, the editor's inputs and
+**Outcome.** In read-only mode, the viewer hides edit tools, Insert, Draw, the editor's inputs and
 undo/redo.
 
 **Acceptance criteria**
 - [ ] The viewer reads the session's read-only flag and hides each editing control
-- [ ] A WebDriver test in read-only mode checks that the Move tool and Insert are absent, and
-      that playback works
+- [ ] A WebDriver test checks that Move, Insert and Draw are absent, their shortcuts
+      cannot edit the scene and playback still works
 - [ ] Must not: change the editing layout when the flag is off
 
 **Out of scope.** A read-only badge or branding.

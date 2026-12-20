@@ -44,7 +44,8 @@ or revised.
 - [ ] ADR 0007's status is Accepted, or a revised ADR replaces it
 - [ ] Must not: start implementation in the same change
 
-**Out of scope.** A model picker inside the viewer (the plan's step 4).
+**Out of scope.** A model picker inside the viewer. The [café tasks](layout.md)
+cover personal connections and automatic repair proposals.
 
 **Pointers.** [Agent command surface plan](../plans/active/agent-command-surface.md);
 [ADR 0007](../decisions/0007-ai-acts-through-commands.md).
