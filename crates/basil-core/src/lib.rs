@@ -19,6 +19,7 @@ pub mod geom;
 pub mod hull;
 pub mod input;
 pub mod manipulator;
+pub mod outline;
 pub mod scene;
 pub mod schedule;
 pub mod sketch;
@@ -40,5 +41,5 @@ pub use scene::{
     Appearance, Entity, EntityId, EntityPatch, Geometry, Group, GroupId, Pose, Predecessor,
     PropertyValue, Scene, System, props,
 };
-pub use terrain::Terrain;
+pub use terrain::{Landform, Terrain};
 pub use time::{Lifespan, Timestamp};

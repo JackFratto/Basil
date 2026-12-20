@@ -623,6 +623,7 @@ name = "basil-viewer"
 version = "0.1.0"
 dependencies = [
  "basil-core",
+ "basil-render",
  "basil-sample",
  "basil-web",
  "console_error_panic_hook",

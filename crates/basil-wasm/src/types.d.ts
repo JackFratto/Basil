@@ -14,7 +14,7 @@ export interface ViewerOptions {
 
 export type Aabb = { min: [number, number, number], max: [number, number, number], };
 
-export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
+export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
 
 export type Appearance = { 
 /**
@@ -252,6 +252,25 @@ shift?: boolean, };
 
 export type Keymap = { bindings: Array<KeyBinding>, };
 
+export type Landform = { 
+/**
+ * The outline's points in order, `[x, y]` (meters). The outline is a smooth closed curve
+ * through them ([`outline::closed_curve`]), sharp at each corner.
+ */
+points: Array<[number, number]>, 
+/**
+ * Which points are sharp corners; missing ones are smooth.
+ */
+corners?: Array<boolean>, 
+/**
+ * The height of its top (absolute z, meters).
+ */
+top: number, 
+/**
+ * sRGB, 0..1.
+ */
+color: [number, number, number], };
+
 export type Lifespan = { start?: Timestamp | null, end?: Timestamp | null, };
 
 export type Modifiers = { shift: boolean, ctrl: boolean, alt: boolean, meta: boolean, };
@@ -309,7 +328,11 @@ columns: number, rows: number,
  * The height (absolute z, meters) of each node, row by row from the south and west:
  * `heights[row * columns + column]`.
  */
-heights: Array<number>, };
+heights: Array<number>, 
+/**
+ * Ground drawn on top, in the order drawn.
+ */
+landforms?: Array<Landform>, };
 
 export type Theme = "light" | "dark" | "paper";
 

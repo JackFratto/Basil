@@ -1,15 +1,18 @@
-//! The Draw button, its menu (floor, roof, wall, column, beam, mass) and the step bar shown
-//! while drawing: ① Corner ② Size ③ Height, the current one lit. The session does the drawing;
-//! B draws another of the last one chosen.
+//! The Draw button, its menu (floor, roof, wall, column, beam, mass, and terrain in a choice of
+//! colors) and the step bar shown while drawing: ① Corner ② Size ③ Height, or ① Outline
+//! ② Level for terrain, the current one lit. The session does the drawing; B draws another of
+//! the last one chosen.
 
 use crate::ui::{
     append, create, el, hex, html, on_click, report, set_pressed, target_closest, window, with,
 };
 use basil_web::session::catalog;
 use basil_web::session::draw::DRAWABLE;
-use basil_web::session::{DrawStep, Session};
+use basil_web::session::draw::terrain::TERRAIN_COLORS;
+use basil_web::session::{DrawKind, DrawStep, Session};
 use basil_web::{Action, Listener, WebViewer};
-use web_sys::{Element, HtmlElement};
+use wasm_bindgen::JsCast;
+use web_sys::{Element, HtmlElement, HtmlInputElement};
 
 /// Fill the menu (once, at startup).
 fn build(root: &Element) {
@@ -48,8 +51,44 @@ fn build(root: &Element) {
     let _ = root.append_child(&create(
         "p",
         "muted",
-        "Click a corner, the opposite corner, then the height. A line, a point or no height \
-         takes the standard size.",
+        "Click a corner, the opposite corner, then the height. A line or a point is as narrow \
+         as the element goes; no height takes its standard height.",
+    ));
+    // Terrain: pick its color to start.
+    let _ = root.append_child(&create("h3", "", "Terrain"));
+    let colors = create("div", "terrain-colors", "");
+    for (id, name, rgb) in TERRAIN_COLORS {
+        let b = html(with(
+            create("button", "", ""),
+            &[
+                ("type", "button"),
+                ("role", "menuitem"),
+                ("data-terrain-color", id),
+                ("title", &format!("{name} ground")),
+                ("aria-label", &format!("Draw terrain: {name}")),
+            ],
+        ));
+        let _ = b.style().set_property("background", &hex(rgb));
+        let _ = colors.append_child(&b);
+    }
+    let custom = with(
+        create("input", "", ""),
+        &[
+            ("type", "color"),
+            ("id", "terrain-color"),
+            ("title", "Any color"),
+            ("aria-label", "Draw terrain in any color"),
+            ("value", &hex(TERRAIN_COLORS[0].2)),
+        ],
+    );
+    let _ = colors.append_child(&custom);
+    let _ = root.append_child(&colors);
+    let _ = root.append_child(&create(
+        "p",
+        "muted",
+        "Click points for its outline, a smooth curve through them (Shift+click: a corner); \
+         click the first point again, or press Enter, to close it. Then raise it to its level, \
+         a sheet of card at a time.",
     ));
 }
 
@@ -80,11 +119,12 @@ pub fn sync(session: &Session) {
     let state = session.draw_state();
     let button: HtmlElement = el("draw");
     set_pressed(&button, state.is_some());
-    let label = state.map_or("Draw", |s| {
-        DRAWABLE
+    let label = state.as_ref().map_or("Draw", |s| match s.kind {
+        DrawKind::Element(a) => DRAWABLE
             .iter()
-            .find(|(id, _)| *id == s.asset.id)
-            .map_or(s.asset.name, |(_, label)| *label)
+            .find(|(id, _)| *id == a.id)
+            .map_or(a.name, |(_, label)| *label),
+        DrawKind::Terrain { .. } => "Terrain",
     });
     if let Ok(Some(span)) = button.query_selector("span") {
         span.set_text_content(Some(label));
@@ -96,7 +136,7 @@ pub fn sync(session: &Session) {
     };
     bar.set_inner_html("");
     let steps = create("ol", "", "");
-    for step in DrawStep::ALL {
+    for step in state.kind.steps().iter().copied() {
         let class = match step.number().cmp(&state.step.number()) {
             std::cmp::Ordering::Less => "done",
             std::cmp::Ordering::Equal => "now",
@@ -115,14 +155,23 @@ pub fn sync(session: &Session) {
         );
         let _ = steps.append_child(&li);
     }
-    append(
-        &bar,
-        &[
-            &create("strong", "", label),
-            &steps,
-            &create("span", "keys", "Esc cancels · Alt draws freely"),
-        ],
-    );
+    let keys = match state.step {
+        DrawStep::Outline if state.points >= 3 => {
+            "Shift+click: corner · click the first point or Enter: close · Backspace: undo · Esc cancels"
+        }
+        DrawStep::Outline => {
+            "Shift+click: corner · Backspace: undo · Esc cancels · Alt draws freely"
+        }
+        DrawStep::Level => "Click to set · Backspace: reopen · Esc cancels",
+        _ => "Esc cancels · Alt draws freely",
+    };
+    let title = create("strong", "", label);
+    if let DrawKind::Terrain { color } = state.kind {
+        let swatch = html(create("i", "swatch", ""));
+        let _ = swatch.style().set_property("background", &hex(color));
+        let _ = title.prepend_with_node_1(&swatch);
+    }
+    append(&bar, &[&title, &steps, &create("span", "keys", keys)]);
     let _ = bar.set_attribute("data-step", &state.step.number().to_string());
     bar.set_hidden(false);
 }
@@ -152,7 +201,28 @@ pub fn install(viewer: &WebViewer) -> Vec<Listener> {
                 let asset = item.get_attribute("data-draw").unwrap_or_default();
                 set_open(false);
                 report(v.perform(&Action::DrawAsset { asset }));
+            } else if let Some(item) = target_closest(&e, "[data-terrain-color]") {
+                let color = item.get_attribute("data-terrain-color");
+                set_open(false);
+                report(v.perform(&Action::DrawTerrain { color }));
             }
+        }));
+    }
+    {
+        // Any color: the picker draws terrain in it.
+        let v = viewer.clone();
+        let input: HtmlElement = el("terrain-color");
+        out.push(Listener::new(input.as_ref(), "change", None, move |e| {
+            let Some(input) = e
+                .target()
+                .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
+            else {
+                return;
+            };
+            set_open(false);
+            report(v.perform(&Action::DrawTerrain {
+                color: Some(input.value()),
+            }));
         }));
     }
     {

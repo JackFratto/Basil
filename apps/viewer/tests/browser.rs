@@ -355,31 +355,11 @@ struct Canvas {
 }
 
 impl Canvas {
-    /// Luminance (0..255) of the darkest device pixel within `reach` CSS pixels of a canvas
-    /// point given in CSS pixels.
-    fn darkest_near(&self, (x, y): (f64, f64), reach: f64) -> f64 {
-        let (lo, hi) = ((-reach * self.scale).round(), (reach * self.scale).round());
-        let (cx, cy) = ((x * self.scale).round(), (y * self.scale).round());
-        let mut darkest = f64::MAX;
-        let mut dy = lo;
-        while dy <= hi {
-            let mut dx = lo;
-            while dx <= hi {
-                let (px, py) = (cx + dx, cy + dy);
-                if px >= 0.0
-                    && py >= 0.0
-                    && px < f64::from(self.width)
-                    && py < f64::from(self.height)
-                {
-                    let i = ((py as u32 * self.width + px as u32) * 4) as usize;
-                    let [r, g, b] = [0, 1, 2].map(|k| f64::from(self.rgba[i + k]));
-                    darkest = darkest.min(0.2126 * r + 0.7152 * g + 0.0722 * b);
-                }
-                dx += 1.0;
-            }
-            dy += 1.0;
-        }
-        darkest
+    /// The color of the device pixel at a canvas point given in CSS pixels.
+    fn rgb_at(&self, (x, y): (f64, f64)) -> [u8; 3] {
+        let px = |v: f64, max: u32| ((v * self.scale).round().max(0.0) as u32).min(max - 1);
+        let i = ((px(y, self.height) * self.width + px(x, self.width)) * 4) as usize;
+        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2]]
     }
 }
 
@@ -3354,101 +3334,111 @@ async fn axonometric_views_draw_vertical_edges_parallel() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn the_site_is_drawn_with_contours() {
-    // TER-001 and REN-019 end to end: the sample site loads with the project, and wherever the
-    // ground on screen crosses a contour elevation there is a line of ink: every 0.5 m a light
-    // one, every 2.5 m a heavier index line.
+async fn the_site_is_a_card_model() {
+    // REN-019 end to end: the sample site loads with the project, drawn as sheets of card, one
+    // per level: flat board on the tops (no contour lines across them), shaded where the
+    // ground steps down.
     let page = open().await;
-    let site = basil_sample::reference_terrain(DVec3::ZERO);
-    // Rows across the uncovered part of the view, each point picked in the page, with the row
-    // below it (the drawing measures its slope and line spacing in both screen directions).
-    let rows = page
-        .js("const [l, t, r, b] = window.__basil.freeArea(); const rows = [];
-             for (const f of [0.5, 0.6, 0.7, 0.8, 0.9]) {
-               const y = Math.round(t + (b - t) * f);
-               for (const dy of [0, 1]) {
-                 const row = [];
-                 for (let x = Math.ceil(l) + 3; x < r - 3; x++) row.push(window.__basil.pick(x, y + dy));
-                 rows.push([Math.ceil(l) + 3, y + dy, row]);
-               }
-             }
-             return rows;")
-        .await;
-    let [x0, y0, x1, y1] = site.extent();
-    let fade = (x1 - x0).min(y1 - y0) * 0.05;
-    // A point on the site's surface (not an element or the plane), clear of its faded edge.
-    let ground = |v: &Value| -> Option<DVec3> {
-        let p = DVec3::from(serde_json::from_value::<[f64; 3]>(v.clone()).ok()?);
-        let inset = (p.x - x0).min(p.y - y0).min(x1 - p.x).min(y1 - p.y);
-        ((p.z - site.height_at(p.x, p.y)?).abs() < 1e-6 && inset > fade).then_some(p)
+    page.frames(2).await;
+    let (_, _, img) = page.canvas_rgba().await;
+    let card = basil_render::SITE_COLOR.map(|c| (c * 255.0).round() as i32);
+    let px: Vec<[i32; 3]> = img
+        .chunks(4)
+        .map(|p| [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])])
+        .collect();
+    let near = |p: &[i32; 3], d: i32| (0..3).all(|i| (p[i] - card[i]).abs() <= d);
+    // Board-toned but darker: the steps' edges and the shadows they cast.
+    let shaded = |p: &[i32; 3]| {
+        let k = f64::from(p[0] + p[1] + p[2]) / f64::from(card[0] + card[1] + card[2]);
+        let toned = (0..3).all(|i| (f64::from(p[i]) - f64::from(card[i]) * k).abs() < 10.0);
+        toned && (0.55..0.93).contains(&k)
     };
-    let canvas = page.canvas().await;
-    let lum = |x: f64, y: f64| canvas.darkest_near((x, y), 0.0);
-    let rows = rows.as_array().unwrap();
-    // (how much darker the line is than the paper around it, an index line?)
-    let mut lines: Vec<(f64, bool)> = Vec::new();
-    for pair in rows.chunks(2) {
-        let (left, y) = (pair[0][0].as_f64().unwrap(), pair[0][1].as_f64().unwrap());
-        let here: Vec<_> = pair[0][2].as_array().unwrap().iter().map(ground).collect();
-        let below: Vec<_> = pair[1][2].as_array().unwrap().iter().map(ground).collect();
-        for i in 0..here.len() - 1 {
-            let (Some(p), Some(right), Some(down)) = (here[i], here[i + 1], below[i]) else {
-                continue;
-            };
-            let level = |z: f64| (z / 0.5).floor();
-            if level(p.z) == level(right.z) {
-                continue;
-            }
-            // Where the drawing promises a full line: the slope and spacing as the shader
-            // measures them (screen derivatives), well past its fades.
-            let dz = (right.z - p.z).abs() + (down.z - p.z).abs();
-            let dsite = ((right - p).truncate().abs() + (down - p).truncate().abs()).length();
-            if dz / dsite < 0.012 || dz / 0.5 > 0.08 {
-                continue;
-            }
-            let x = left + i as f64;
-            let line = lum(x, y).min(lum(x + 1.0, y));
-            // The paper either side, beyond the line's reach: the brighter half of a few pixels
-            // (the paper has grain).
-            let mut paper: Vec<f64> = (4..=7)
-                .flat_map(|d| [lum(x - f64::from(d), y), lum(x + 1.0 + f64::from(d), y)])
-                .collect();
-            paper.sort_by(f64::total_cmp);
-            let paper = paper[paper.len() / 2];
-            let crossed = level(p.z).max(level(right.z)) * 0.5;
-            let index = (crossed / 2.5).round() * 2.5 == crossed;
-            lines.push((paper - line, index));
-        }
-    }
+    let n = px.len() as f64;
+    let flat = px.iter().filter(|p| near(p, 2)).count() as f64 / n;
+    let steps = px.iter().filter(|p| shaded(p)).count() as f64 / n;
     page.save_screenshot("site.png").await;
-    // Measured: index lines 38 to 55 levels darker than the paper, minor ones 8 to 20 (median
-    // 17); with no contours drawn, both within 2 of the paper (its grain).
-    let median = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v.get(v.len() / 2).copied().unwrap_or(0.0)
-    };
-    let (index, minor): (Vec<_>, Vec<_>) = lines.iter().partition(|(_, index)| *index);
-    let index: Vec<f64> = index.iter().map(|(d, _)| *d).collect();
-    let minor: Vec<f64> = minor.iter().map(|(d, _)| *d).collect();
+    assert!(flat > 0.15, "only {flat:.3} of the view is flat card");
     assert!(
-        index.len() >= 2 && minor.len() >= 10,
-        "too few contour crossings in view: {} index, {} minor",
-        index.len(),
-        minor.len()
+        steps > 0.005,
+        "only {steps:.4} of the view is a step or its shadow"
     );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn draw_terrain_in_a_curve_and_raise_it() {
+    let page = open().await;
+    assert_eq!(page.hook("landforms()").await.as_f64(), Some(0.0));
+    // Draw → a terrain color.
+    page.click_css("#draw").await;
+    let colors = page
+        .js("return [...document.querySelectorAll('#draw-menu [data-terrain-color]')].map(b => b.dataset.terrainColor)")
+        .await;
+    assert_eq!(
+        colors,
+        json!(["grass", "earth", "sand", "water", "paving", "card"])
+    );
+    page.click_css("#draw-menu [data-terrain-color=grass]")
+        .await;
+    assert_eq!(page.hook("drawing()").await, json!(true));
+    assert_eq!(page.hook("drawState()").await["asset"], json!("terrain"));
+    assert_eq!(page.text("draw").await.trim(), "Terrain");
+    let now = "return document.querySelector('#draw-hint li.now').textContent";
+    assert_eq!(page.js(now).await, json!("1Outline"));
+
+    // Four points on the level ground south of the building, then the first again to close.
+    let slab = page.pose("Roof slab").await;
+    let (cx, south) = (slab.origin.x, slab.origin.y - slab.size.y / 2.0);
+    let pts = [
+        DVec3::new(cx - 7.0, south - 5.0, 0.0),
+        DVec3::new(cx + 7.0, south - 5.0, 0.0),
+        DVec3::new(cx + 6.0, south - 14.0, 0.0),
+        DVec3::new(cx - 6.0, south - 13.0, 0.0),
+    ];
+    for p in pts {
+        let at = page.screen_of_point(p).await;
+        page.move_canvas(at).await;
+        page.click_canvas(at.0, at.1).await;
+    }
+    assert_eq!(page.hook("drawState()").await["points"].as_f64(), Some(4.0));
     assert!(
-        index.iter().all(|d| *d >= 20.0),
-        "index contours should be drawn: {index:?}"
+        page.text("gizmo-readout").await.contains("m\u{b2}"),
+        "its area"
     );
-    let drawn = minor.iter().filter(|d| **d >= 5.0).count();
+    let first = page.screen_of_point(pts[0]).await;
+    page.move_canvas(first).await;
+    page.click_canvas(first.0, first.1).await;
+    assert_eq!(page.js(now).await, json!("2Level"));
+    // Up the screen, then click: a landform, in grass, stood on the site.
+    let up = (first.0, first.1 - 40.0);
+    page.move_canvas(up).await;
+    page.frames(2).await;
+    let top = page.hook("drawState()").await["point"][2].as_f64().unwrap();
     assert!(
-        drawn * 10 >= minor.len() * 9 && median(minor.clone()) >= 10.0,
-        "minor contours should be drawn: {minor:?}"
+        top >= 0.5 && (top / 0.5).fract() == 0.0,
+        "whole sheets: {top}"
     );
+    page.save_screenshot("terrain-draw.png").await;
+    page.click_canvas(up.0, up.1).await;
+    assert_eq!(page.hook("landforms()").await.as_f64(), Some(1.0));
+    assert_eq!(page.js(now).await, json!("1Outline"), "ready for the next");
+    page.press(ESCAPE).await;
+    assert_eq!(page.hook("drawing()").await, json!(false));
+    page.frames(3).await;
+    let middle = (pts[0] + pts[2]) * 0.5;
+    let at = page
+        .screen_of_point(DVec3::new(middle.x, middle.y, top))
+        .await;
+    let green = page.canvas().await.rgb_at(at);
     assert!(
-        median(index.clone()) > median(minor.clone()) + 15.0,
-        "index contours should be heavier than minor ones: {index:?} vs {minor:?}"
+        green[1] > green[0] + 20 && green[1] > green[2] + 20,
+        "the top is grass green: {green:?}"
     );
+    page.save_screenshot("terrain.png").await;
+    // One undo step takes it away.
+    page.chord(&[CONTROL, "z"]).await;
+    assert_eq!(page.hook("landforms()").await.as_f64(), Some(0.0));
     page.close().await;
 }
 

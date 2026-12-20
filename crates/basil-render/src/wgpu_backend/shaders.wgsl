@@ -40,12 +40,12 @@ struct Globals {
     hull: vec4<f32>,
     // xyz: terrain mesh origin relative to the eye; w: 1 if there is a terrain
     terrain_a: vec4<f32>,
-    // x: contour interval; y: index contour interval; z: the mesh origin's height modulo the
-    // index interval (so contours sit on absolute elevations)
+    // x: level interval; y: the mesh origin's height modulo it (so sheet edges sit on
+    // absolute elevations)
     terrain_b: vec4<f32>,
-    // xy: the mesh's extent east and north; z: how far in from its edges it fades to paper
+    // xy: the mesh's extent east and north
     terrain_c: vec4<f32>,
-    // rgb: ink for hatching, contours and the marker (sRGB)
+    // rgb: ink for hatching and the marker (sRGB)
     ink: vec4<f32>,
     // rgb: what face colors are laid on (sRGB); a: 1 to use it, 0 to multiply into the paper
     pigment_base: vec4<f32>,
@@ -394,72 +394,78 @@ fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
 
 // ------------------------------------------------------------------ terrain
 
-// The site's ground, drawn topographically: the paper in a faint neutral tone, a little
-// hillshade, and contour lines at every interval (heavier on index contours), fading into the
-// paper at the edges of the site. Contextualism: you read the land before the building on it,
-// and it leaves the color to the design.
+// The site's ground as an architect's site model: a sheet of card for every level, each cut
+// where the ground drops below it, stacked on a board. Tops are flat; each step shows its cut
+// edge in shade with a crease where every sheet meets the next, and casts a soft shadow on the
+// sheet below it, so level changes read from any angle (straight down too). Drawn ground is the
+// same, in its own color. No contour lines: the steps are the levels.
 struct TerrainOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    // Elevation relative to a multiple of the index interval (meters).
+    // Height above a multiple of the level interval (meters).
     @location(2) height: f32,
-    // Position on the site east and north of its south-west corner (meters).
-    @location(3) site: vec2<f32>,
+    @location(3) color: vec3<f32>,
+    // Height of the vertex (`pos.z`) and of the surface under it, relative to the mesh origin.
+    @location(4) z: f32,
+    @location(5) ground: f32,
 };
 
 @vertex
-fn vs_terrain(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>) -> TerrainOut {
+fn vs_terrain(
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec3<f32>,
+    @location(3) ground: f32,
+) -> TerrainOut {
     var out: TerrainOut;
     let rel = pos + g.terrain_a.xyz;
     out.clip = g.view_proj * vec4(rel, 1.0);
     out.rel = rel;
     out.normal = normal;
-    out.height = pos.z + g.terrain_b.z;
-    out.site = pos.xy;
+    out.height = pos.z + g.terrain_b.y;
+    out.color = color;
+    out.z = pos.z;
+    out.ground = ground;
     return out;
 }
 
-/// Coverage (0..1) of lines every `interval` of `height`, `width` logical px wide. They fade
-/// out where they would crowd closer than a few pixels apart, rather than turn to moiré.
-fn contour(height: f32, interval: f32, width: f32) -> f32 {
+/// Coverage (0..1) of lines every `interval` of `height`, `width` logical px wide, fading out
+/// where they would crowd closer than a few pixels apart rather than turn to moiré.
+fn lines_every(height: f32, interval: f32, width: f32) -> f32 {
     let f = height / interval;
     let per_px = max(fwidth(f), 1e-6) / g.target_info.w; // intervals per logical pixel
     let px = abs(fract(f + 0.5) - 0.5) / per_px; // distance to the nearest line, logical px
     let line = 1.0 - smoothstep(width * 0.5 - 0.5, width * 0.5 + 0.5, px);
-    let crowd = 1.0 - smoothstep(0.1, 0.25, per_px);
+    let crowd = 1.0 - smoothstep(0.15, 0.3, per_px);
     return line * crowd;
 }
 
-/// How much of the site shows here: 1 inside, easing to 0 at its edges.
-fn site_edge(site: vec2<f32>) -> f32 {
-    let inset = min(min(site.x, site.y), min(g.terrain_c.x - site.x, g.terrain_c.y - site.y));
-    return smoothstep(0.0, g.terrain_c.z, inset);
-}
-
-/// The terrain's drawing: paper toned and hillshaded, with contours.
-fn terrain_drawing(in: TerrainOut, ink_strength: f32) -> vec3<f32> {
+/// The model's card: lit tops, shaded cut edges with a crease at every sheet, and the shadow
+/// each step casts on the sheet below it.
+fn terrain_drawing(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
-    // Lit from the north-west, as maps are: slopes away from the light a touch darker.
+    let card = srgb_to_linear(in.color);
+    let side = 1.0 - smoothstep(0.3, 0.7, abs(n.z));
+    // Lit from the north-west, as maps are: edges facing away from it darker.
     let light = normalize(vec3(-0.5, 0.5, 0.75));
-    let shade = mix(0.9, 1.0, clamp(dot(n, light), 0.0, 1.0));
-    let edge = site_edge(in.site);
-    let tone = mix(vec3(1.0), vec3(0.975, 0.972, 0.962) * shade, edge);
-    let minor = contour(in.height, g.terrain_b.x, 0.8) * 0.2;
-    let index = contour(in.height, g.terrain_b.y, 1.3) * 0.45;
-    // Contours mark where the ground crosses an elevation: on level ground (a building pad at
-    // exactly a contour's height) there is no line to draw. The slope is measured in world
-    // units, so zooming doesn't change it.
-    let grade = fwidth(in.height) / max(length(fwidth(in.site)), 1e-6);
-    // (Below about 1:150 they'd be more than 75 m apart and wander across the facets.)
-    let sloped = smoothstep(0.003, 0.009, grade);
-    let ink = max(minor, index) * edge * sloped * ink_strength;
-    return mix(paper(in.clip.xy) * tone, srgb_to_linear(g.ink.rgb), ink);
+    let lit = clamp(dot(n, light), 0.0, 1.0);
+    var c = card * mix(1.0, mix(0.6, 0.86, lit), side);
+    // Creases where the sheets of an edge meet.
+    let crease = lines_every(in.height, g.terrain_b.x, 1.5) * side;
+    c = c * (1.0 - 0.45 * crease);
+    // On a top: how far (logical px) to the foot of the next step up, where the surface reaches
+    // the next level. The sheet darkens toward it, like card in the shadow of the one above.
+    let rise = max(in.z + g.terrain_b.x - in.ground, 0.0);
+    let per_px = max(fwidth(in.ground), 1e-7) / g.target_info.w;
+    let shadow = (1.0 - smoothstep(0.0, 7.0, rise / per_px)) * (1.0 - side);
+    c = c * (1.0 - 0.28 * shadow);
+    return c;
 }
 
 @fragment
 fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
-    return emit(terrain_drawing(in, 1.0), 1.0);
+    return emit(terrain_drawing(in), 1.0);
 }
 
 // Render mode: in sunlight, receiving the buildings' shadows as hatching.
@@ -468,8 +474,8 @@ fn fs_terrain_lit(in: TerrainOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let sun = max(dot(n, g.sun.xyz), 0.0);
     let visibility = sun_visibility(in.rel, n);
-    let dark = (1.0 - visibility) * site_edge(in.site);
-    var c = terrain_drawing(in, 0.7) * mix(0.86, 1.0, sun) * (1.0 - 0.2 * dark);
+    let dark = 1.0 - visibility;
+    var c = terrain_drawing(in) * mix(0.86, 1.0, sun) * (1.0 - 0.2 * dark);
     c = mix(c, srgb_to_linear(g.ink.rgb), hatch(in.clip.xy, dark * 0.75) * 0.42);
     return emit(c, 1.0);
 }

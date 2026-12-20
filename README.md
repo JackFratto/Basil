@@ -158,13 +158,15 @@ sets it as `data-theme` on the page, and `style.css` takes every color from that
 variables.
 
 **The site comes first** (contextualism, [vision](docs/vision.md)). The project stands on its
-terrain, drawn the way a site plan draws it: the paper in a faint neutral tone with a little
-hillshade, a contour every 0.5 m and a heavier index contour every 2.5 m, fading into the paper
-at the site's edges and on level ground (a building pad has no contours across it). Clicking,
-zooming, orbiting and inserting land on the ground you see, inserted elements stand upright at
-grade on a slope, and in Render mode the buildings' shadows fall on it as hatching. The terrain
-is a height field in the scene (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003 and
-REN-019). The sample site is neutral on purpose: a gentle rise to the north-east, a soft swale
+terrain, drawn as an architect's site model in card: a flat sheet for every 0.5 m level the
+ground reaches, cut where the ground drops below it and stacked on a board one sheet thick. Each
+level change is a step, its cut edge in shade with a crease at every sheet, and it casts a soft
+shadow on the sheet below, so levels read from any angle, straight down included. There are no
+contour lines: the steps are the levels. Clicking, zooming, orbiting and inserting land on the
+ground, inserted elements stand upright at grade on a slope (on the surveyed height, which can sit
+up to one sheet above the card), and in Render mode the buildings' shadows fall on it as
+hatching. The terrain is a height field in the scene (`Terrain`, set with `Command::SetTerrain`;
+TER-001 to TER-003 and REN-019), with drawn ground (`Landform`s) on top. The sample site is neutral on purpose: a gentle rise to the north-east, a soft swale
 to the south and a level pad under the building. **Local/UTM** moves it with the project.
 
 **Axonometric views** draw the building in its context the way architects present it: a
@@ -329,11 +331,20 @@ corners, edge midpoints and face centers; the cell grows as you zoom out so it s
 comfortable size on screen (0.1 m to 10 m), and is fixed, lined up with the first corner, once
 you click. The outline always shows what the next click makes, and a readout beside the pointer
 gives the grid, then the footprint ("6.00 m × 4.50 m"), then the height. A footprint drawn as a
-line takes the element's standard thickness about it (a wall along its centerline), one drawn as
-a point its standard footprint (a column), and a third click without lifting the height its
-standard height (a slab's thickness). The new element is priced like an inserted one, selected,
-and one undo step; the tool stays on for the next. **Esc** cancels at any step; Alt draws freely
-(`basil_session::draw`, or `{ type: "drawAsset", asset: "wall" }` from scripts).
+line is as narrow as the element goes, its thinnest standard side, centered on the line (a wall's
+200 mm, a floor's 250 mm), and one drawn as a point is that wide both ways (a 400 × 400 column);
+a third click without lifting the height gives its standard height (a slab's thickness). The new
+element is priced like an inserted one, selected, and one undo step; the tool stays on for the
+next. **Esc** cancels at any step; Alt draws freely (`basil_session::draw`, or
+`{ type: "drawAsset", asset: "wall" }` from scripts).
+
+**Terrain** is drawn from the same menu, in a color (grass, earth, sand, water, paving, card, or
+any): click points for its outline, a smooth curve through them (Shift+click for a sharp corner,
+Backspace to take a point back), then click the first point again or press **Enter** to close it.
+Then move up for its level, a sheet of card at a time (at least one above the sheet it stands
+on), and click. It becomes a `Landform` on the site, a stack of card cut to the curve in its
+color, that you can build on, and one undo step (`{ type: "drawTerrain", color: "grass" }`; with
+no site yet it makes one).
 
 **Scaling stretches one face** (SCL-001): the Scale tool has a grip on each of the six faces,
 along the element's own axes. Dragging one moves that face only; the opposite face stays exactly

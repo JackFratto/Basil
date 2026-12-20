@@ -46,6 +46,7 @@ fn render() -> String {
         KeyBindings::decl(&cfg),
         KeyChord::decl(&cfg),
         Keymap::decl(&cfg),
+        Landform::decl(&cfg),
         Lifespan::decl(&cfg),
         Modifiers::decl(&cfg),
         Pose::decl(&cfg),

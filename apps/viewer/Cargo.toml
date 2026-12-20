@@ -57,6 +57,7 @@ web-sys = { workspace = true, features = [
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 basil-core.workspace = true
+basil-render.workspace = true
 basil-sample.workspace = true
 thirtyfour.workspace = true
 tokio.workspace = true

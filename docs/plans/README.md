@@ -35,3 +35,6 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   snapping grid, Esc to cancel (implemented at the user's request; plan awaiting approval)
 - [Themes](active/themes.md): Light (pure white, the default), Dark and Paper, chosen in
   Settings or following the system, for the drawing and the panels (draft; implemented)
+- [Drawn terrain and the card model](active/draw-terrain.md): draw ground in curves and colors,
+  the site drawn as stacked sheets of card instead of contours, narrow lines in the Draw tool
+  (draft; implemented, changes REN-019)

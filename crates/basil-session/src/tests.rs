@@ -611,7 +611,11 @@ fn draw_shapes_an_element_in_three_clicks() {
     s.perform(&Action::Draw).unwrap();
     assert!(s.is_drawing());
     assert_eq!(s.cursor(), Cursor::Place);
-    assert_eq!(s.draw_state().unwrap().asset.id, "slab", "floors first");
+    assert_eq!(
+        s.draw_state().unwrap().asset().map(|a| a.id),
+        Some("slab"),
+        "floors first"
+    );
     assert_eq!(step(&s), Some(DrawStep::Corner));
     // 1. The corner snaps onto the grid shown around the pointer.
     let (start, g) = draw_start(&mut s);
@@ -706,7 +710,8 @@ fn esc_cancels_the_draw_at_any_step() {
         for p in &at[..clicks] {
             click_at(&mut s, *p);
         }
-        assert_eq!(step(&s), Some(DrawStep::ALL[clicks]));
+        let kind = s.draw_state().unwrap().kind;
+        assert_eq!(step(&s), Some(kind.steps()[clicks]));
         s.take_outbox();
         let esc = s.key_action("Escape", none(), false).unwrap();
         s.perform(&esc).unwrap();
@@ -819,6 +824,135 @@ fn draw_corners_snap_to_elements_and_alt_draws_freely() {
     let e = s.engine().scene().get(EntityId(3)).unwrap();
     assert_eq!(e.group, Some(g));
     assert!((e.world_bounds().min.z - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn draw_terrain_in_a_curved_outline_then_its_level() {
+    let mut s = session();
+    draw_view(&mut s);
+    s.perform(&Action::DrawTerrain {
+        color: Some("water".into()),
+    })
+    .unwrap();
+    let d = s.draw_state().unwrap();
+    assert_eq!(d.kind.steps(), &[DrawStep::Outline, DrawStep::Level]);
+    assert_eq!(d.step, DrawStep::Outline);
+    let (start, g) = draw_start(&mut s);
+    // Four points round a square on the ground, the second clicked with Shift (a corner).
+    let pts = [
+        start,
+        start + DVec3::new(8.0, 0.0, 0.0) * g,
+        start + DVec3::new(8.0, 6.0, 0.0) * g,
+        start + DVec3::new(0.0, 6.0, 0.0) * g,
+    ];
+    for (i, p) in pts.iter().enumerate() {
+        let at = screen(&s, *p);
+        mv(&mut s, at, none());
+        down(&mut s, at, if i == 1 { shift() } else { none() });
+        up(&mut s);
+    }
+    let d = s.draw_state().unwrap();
+    assert_eq!((d.step, d.points), (DrawStep::Outline, 4));
+    // Backspace takes the last point back; it goes in again.
+    s.perform(&s.key_action("Backspace", none(), false).unwrap())
+        .unwrap();
+    assert_eq!(s.draw_state().unwrap().points, 3);
+    assert_eq!(s.engine().scene().len(), 2, "and deletes nothing");
+    click_at(&mut s, pts[3]);
+    // A curve: smooth points round off, the corner stays; it reads out its area.
+    let d = s.draw_state().unwrap();
+    assert!(d.outline.len() > 12, "{}", d.outline.len());
+    assert!(d.outline.iter().any(|p| (*p - pts[1]).length() < 1e-9));
+    assert!(s.gizmo_readout().unwrap().text.ends_with("m\u{b2}"));
+    // Back over the first point, a click closes it; on to the level, one sheet up at first.
+    click_at(&mut s, pts[0]);
+    let d = s.draw_state().unwrap();
+    assert_eq!(d.step, DrawStep::Level);
+    assert!((d.point.unwrap().z - 0.5).abs() < 1e-9, "{:?}", d.point);
+    // Up the screen: whole sheets of 0.5 m.
+    let up_at = |k: f64| pts[0] + DVec3::Z * k;
+    mv_at(&mut s, up_at(1.6), none());
+    let top = s.draw_state().unwrap().point.unwrap().z;
+    assert!((top - 1.5).abs() < 1e-9, "{top}");
+    assert_eq!(s.gizmo_readout().unwrap().text, "H +1.50 m");
+    click_at(&mut s, up_at(1.6));
+    // A site appears (there was none), with the landform on it, as one undo step.
+    let t = s.engine().scene().terrain().expect("a site").clone();
+    assert_eq!(t.landforms.len(), 1);
+    let l = &t.landforms[0];
+    assert_eq!(l.top, 1.5);
+    assert_eq!(l.color, draw::terrain::parse_color("water").unwrap());
+    assert_eq!(l.corners, vec![false, true, false, false]);
+    let middle = (pts[0] + pts[2]) * 0.5;
+    assert_eq!(t.ground_at(middle.x, middle.y), Some(1.5));
+    assert_eq!(s.undo_label(), Some("Draw terrain"));
+    assert_eq!(
+        s.draw_state().unwrap().step,
+        DrawStep::Outline,
+        "ready for the next"
+    );
+    // An element inserted on it stands on its top.
+    s.perform(&Action::Insert).unwrap();
+    click_at(&mut s, DVec3::new(middle.x, middle.y, 1.5));
+    let block = s.engine().scene().get(EntityId(3)).expect("placed").clone();
+    assert!((block.world_bounds().min.z - 1.5).abs() < 1e-9, "{block:?}");
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(
+        s.engine().scene().terrain(),
+        None,
+        "undo takes the site away again"
+    );
+    s.redo().unwrap();
+    assert_eq!(s.engine().scene().terrain(), Some(&t));
+    // Colors by name or hex; anything else is refused.
+    s.perform(&Action::DrawTerrain {
+        color: Some("#336699".into()),
+    })
+    .unwrap();
+    assert_eq!(s.terrain_color(), [0.2, 0.4, 0.6]);
+    assert!(
+        s.perform(&Action::DrawTerrain {
+            color: Some("plaid".into())
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn enter_closes_an_outline_and_esc_cancels_terrain_at_any_step() {
+    let mut s = session();
+    draw_view(&mut s);
+    let (start, g) = {
+        s.perform(&Action::DrawTerrain { color: None }).unwrap();
+        draw_start(&mut s)
+    };
+    // Enter does nothing with fewer than three points.
+    click_at(&mut s, start);
+    click_at(&mut s, start + DVec3::X * 6.0 * g);
+    s.perform(&s.key_action("Enter", none(), false).unwrap())
+        .unwrap();
+    assert_eq!(s.draw_state().unwrap().step, DrawStep::Outline);
+    click_at(&mut s, start + DVec3::Y * 6.0 * g);
+    s.perform(&Action::CloseOutline).unwrap();
+    assert_eq!(s.draw_state().unwrap().step, DrawStep::Level);
+    // Backspace reopens it.
+    s.perform(&Action::DeleteSelection).unwrap();
+    assert_eq!(s.draw_state().unwrap().step, DrawStep::Outline);
+    assert_eq!(s.draw_state().unwrap().points, 3);
+    s.perform(&Action::CloseOutline).unwrap();
+    // Esc: nothing made.
+    s.perform(&s.key_action("Escape", none(), false).unwrap())
+        .unwrap();
+    assert!(!s.is_drawing());
+    assert_eq!(s.engine().scene().terrain(), None);
+    assert!(!s.can_undo());
+    // B draws terrain again (the last kind drawn).
+    s.perform(&Action::Draw).unwrap();
+    assert!(matches!(
+        s.draw_state().unwrap().kind,
+        DrawKind::Terrain { .. }
+    ));
 }
 
 #[test]

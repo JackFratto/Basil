@@ -1030,10 +1030,10 @@ fn ren_018_colorings_apply_in_every_mode() {
 }
 
 #[test]
-fn ren_019_terrain_draws_contours_at_their_elevations() {
+fn ren_019_terrain_is_a_card_model_of_its_levels() {
     let Some(mut r) = renderer(W, H) else { return };
-    // A plane rising 1 m in 10 to the east, seen from (almost) straight above: contours every
-    // 0.5 m are north-south lines every 5 m, an index contour every 25 m.
+    // A plane rising 1 m in 10 to the east, seen from (almost) straight above: a sheet for
+    // every 0.5 m, so a step every 5 m along x, each one where the ground reaches the next level.
     let site = |at: DVec3| -> Engine {
         let terrain = Terrain::from_fn([at.x - 30.0, at.y - 30.0], 2.0, 31, 31, |x, _| {
             at.z + 0.1 * (x - at.x)
@@ -1071,10 +1071,10 @@ fn ren_019_terrain_draws_contours_at_their_elevations() {
     };
     let e = site(DVec3::ZERO);
     let img = drawn(&mut r, &e);
-    save("ren_019_contours", &img, W, H);
+    save("ren_019_card_model", &img, W, H);
     let (o, vp) = (e.observe(), e.viewport());
-    // The darkest pixel within a pixel of where a world point lands.
-    let ink_at = |x: f64, z: f64| {
+    // Brightness at a world point on a sheet (the darkest pixel within one of it).
+    let at = |x: f64, z: f64| {
         let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
         let (sx, sy) = (sx.round() as i64, sy.round() as i64);
         (-1..=1)
@@ -1082,26 +1082,95 @@ fn ren_019_terrain_draws_contours_at_their_elevations() {
             .map(|(x, y)| luminance(pixel(&img, W, x as u32, y as u32)))
             .fold(f32::MAX, f32::min)
     };
-    let paper_at = |x: f64, z: f64| {
-        let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
-        luminance(pixel(&img, W, sx.round() as u32, sy.round() as u32))
-    };
-    for k in -3..=3 {
-        let (x, z) = (5.0 * f64::from(k), 0.5 * f64::from(k));
-        let (line, between) = (ink_at(x, z), paper_at(x + 2.5, z + 0.25));
+    for k in -3..=2 {
+        // The sheet at level 0.5 k runs from x = 5 k to the step up at 5 (k + 1).
+        let (x0, z) = (5.0 * f64::from(k), 0.5 * f64::from(k));
+        let (open, near, foot) = (at(x0 + 1.5, z), at(x0 + 3.0, z), at(x0 + 4.85, z));
         assert!(
-            line + 8.0 < between,
-            "contour at {z} m: {line} vs {between} halfway to the next"
+            (open - near).abs() <= 2.0,
+            "sheet at {z} m is flat: {open} vs {near} (no lines across it)"
+        );
+        assert!(
+            foot + 8.0 < open,
+            "the step up from {z} m shades the sheet below: {foot} vs {open}"
         );
     }
-    assert!(
-        ink_at(0.0, 0.0) + 3.0 < ink_at(5.0, 0.5),
-        "the index contour (0 m) is heavier than a minor one (0.5 m)"
-    );
-    // At survey coordinates, the same drawing: the contours stay on their elevations.
+    // At survey coordinates, the same drawing: the steps stay on their elevations.
     let far = drawn(&mut r, &site(DVec3::new(5.0e6, -5.0e6, 1000.0)));
-    save("ren_019_contours_far", &far, W, H);
+    save("ren_019_card_model_far", &far, W, H);
     assert_images_match(&img, &far, "terrain at a 5e6 m offset");
+}
+
+/// Drawn ground stands on the site as a stack of card in its own color, its edge shaded.
+#[test]
+fn landforms_stand_on_the_site_in_their_own_color() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let mut terrain = Terrain::from_fn([-30.0, -30.0], 2.0, 31, 31, |_, _| 0.0);
+    terrain.landforms.push(basil_core::Landform {
+        points: vec![[-6.0, -5.0], [6.0, -6.0], [7.0, 5.0], [-5.0, 6.0]],
+        corners: Vec::new(),
+        top: 2.0,
+        color: [0.30, 0.55, 0.25],
+    });
+    let mut e = new_engine();
+    for c in [
+        Command::SetViewport {
+            width: W as f64,
+            height: H as f64,
+        },
+        Command::SetTerrain {
+            terrain: Some(terrain),
+        },
+        Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: DVec3::new(16.0, -22.0, 16.0),
+                target: DVec3::ZERO,
+            },
+        },
+    ] {
+        e.dispatch(&c).unwrap();
+    }
+    let opts = FrameOptions {
+        palette: PAPER,
+        terrain: e
+            .scene()
+            .terrain()
+            .map(|t| std::sync::Arc::new(TerrainMesh::build(t))),
+        ..FrameOptions::default()
+    };
+    let img = draw_with(&mut r, &e, &opts);
+    save("landform", &img, W, H);
+    let (o, vp) = (e.observe(), e.viewport());
+    let px = |p: DVec3| {
+        let (x, y) = o.project_to_screen(p, &vp).unwrap();
+        pixel(&img, W, x.round() as u32, y.round() as u32)
+    };
+    let top = px(DVec3::new(0.0, 0.0, 2.0));
+    assert!(
+        top[1] > top[0] + 30 && top[1] > top[2] + 30,
+        "the top is green: {top:?}"
+    );
+    // Its south side, facing the camera: the same green, in shade. (Just outside the curve
+    // where it crosses x = 0, halfway up.)
+    let outline = e.scene().terrain().unwrap().landforms[0].outline();
+    let south = outline
+        .iter()
+        .filter(|p| p[1] < 0.0)
+        .min_by(|a, b| a[0].abs().total_cmp(&b[0].abs()))
+        .unwrap();
+    let side = px(DVec3::new(south[0], south[1] - 0.02, 1.0));
+    assert!(
+        side[1] > side[0] && side[1] > side[2],
+        "the side is green: {side:?}"
+    );
+    assert!(
+        luminance(side) + 15.0 < luminance(top),
+        "{side:?} vs {top:?}"
+    );
+    // The site around it is the board.
+    let board = px(DVec3::new(-20.0, -20.0, 0.0));
+    let site = rgb8(basil_render::SITE_COLOR);
+    assert!(diff(board, site) <= 6, "{board:?} vs {site:?}");
 }
 
 /// The render invariants again, in a parallel (axonometric) view. REN-003 checks its own
@@ -1128,10 +1197,7 @@ fn render_invariants_hold_in_a_parallel_view() {
         ("REN-016", ren_016_hidden_entities_leave_no_trace),
         ("REN-017", ren_017_glass_hides_nothing_behind_it),
         ("REN-018", ren_018_colorings_apply_in_every_mode),
-        (
-            "REN-019",
-            ren_019_terrain_draws_contours_at_their_elevations,
-        ),
+        ("REN-019", ren_019_terrain_is_a_card_model_of_its_levels),
     ];
     let failed: Vec<&str> = invariants
         .into_iter()

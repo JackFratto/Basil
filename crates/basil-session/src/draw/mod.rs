@@ -8,10 +8,15 @@
 //! zooming in draws finer; it is fixed for the rest of the draw at the first click, and lines
 //! up with that corner. Alt draws freely. Esc cancels at any step.
 //!
-//! A footprint drawn as a line takes the element's standard thickness (a wall along its
-//! centerline), one drawn as a point its standard footprint (a column), and a height left at
-//! zero its standard height (a slab's thickness). The outline always shows what a click would
-//! make.
+//! A footprint drawn as a line takes the element's minimum width, its thinnest standard side
+//! (a wall's 200 mm, a slab's 250 mm), centered on the line; one drawn as a point takes that
+//! width both ways (a 400 × 400 column); and a height left at zero takes its standard height (a
+//! slab's thickness). The outline always shows what a click would make.
+//!
+//! Terrain ([`DrawKind::Terrain`], see [`terrain`]) is drawn the same way in two steps: an
+//! outline of as many points as it takes, a smooth curve through them, then its level.
+
+pub mod terrain;
 
 use crate::catalog::{self, Asset};
 use crate::{GizmoReadout, Session, face_normal, signed_length};
@@ -45,6 +50,40 @@ pub const DRAWABLE: [(&str, &str); 6] = [
     ("block", "Mass"),
 ];
 
+/// What the Draw tool makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DrawKind {
+    /// A catalog element, drawn to size as a box in three clicks.
+    Element(&'static Asset),
+    /// Ground in this color (sRGB): a curved outline raised to a level.
+    Terrain { color: [f32; 3] },
+}
+
+impl DrawKind {
+    /// The steps, in order.
+    pub fn steps(self) -> &'static [DrawStep] {
+        match self {
+            DrawKind::Element(_) => &[DrawStep::Corner, DrawStep::Footprint, DrawStep::Height],
+            DrawKind::Terrain { .. } => &[DrawStep::Outline, DrawStep::Level],
+        }
+    }
+
+    /// The element it draws, if it draws one.
+    pub fn asset(self) -> Option<&'static Asset> {
+        match self {
+            DrawKind::Element(a) => Some(a),
+            DrawKind::Terrain { .. } => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DrawKind::Element(a) => a.name,
+            DrawKind::Terrain { .. } => "Terrain",
+        }
+    }
+}
+
 /// Which click the Draw tool is waiting for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DrawStep {
@@ -54,16 +93,18 @@ pub enum DrawStep {
     Footprint,
     /// The height.
     Height,
+    /// Terrain: the outline's points, until it closes.
+    Outline,
+    /// Terrain: its level.
+    Level,
 }
 
 impl DrawStep {
-    pub const ALL: [DrawStep; 3] = [DrawStep::Corner, DrawStep::Footprint, DrawStep::Height];
-
-    /// 1, 2 or 3.
+    /// Its place among its kind's [`steps`](DrawKind::steps), from 1.
     pub fn number(self) -> usize {
         match self {
-            DrawStep::Corner => 1,
-            DrawStep::Footprint => 2,
+            DrawStep::Corner | DrawStep::Outline => 1,
+            DrawStep::Footprint | DrawStep::Level => 2,
             DrawStep::Height => 3,
         }
     }
@@ -73,34 +114,49 @@ impl DrawStep {
             DrawStep::Corner => "Corner",
             DrawStep::Footprint => "Size",
             DrawStep::Height => "Height",
+            DrawStep::Outline => "Outline",
+            DrawStep::Level => "Level",
         }
     }
 }
 
 /// The Draw tool as hosts show it ([`Session::draw_state`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DrawState {
     /// What it draws.
-    pub asset: &'static Asset,
+    pub kind: DrawKind,
     /// The click it is waiting for.
     pub step: DrawStep,
-    /// The grid cell it snaps to now (meters): across the footprint, then up the height.
+    /// The grid cell it snaps to now (meters): across the footprint or outline, then up the
+    /// height (terrain levels step by [`LEVEL_INTERVAL`](basil_render::LEVEL_INTERVAL)).
     pub grid: f64,
     /// The snapped point under the pointer: where the next click goes.
     pub point: Option<Vec3>,
     /// The box drawn so far: flat while sizing the footprint, then the element the third
-    /// click would make.
+    /// click would make. Terrain: the outline's extent, then up to its level.
     pub bounds: Option<Aabb>,
+    /// Terrain: the outline a click would close (through the points so far and the pointer),
+    /// on its level, then at its top.
+    pub outline: Vec<Vec3>,
+    /// Terrain: the points placed so far.
+    pub points: usize,
+}
+
+impl DrawState {
+    /// The element it draws, if it draws one.
+    pub fn asset(&self) -> Option<&'static Asset> {
+        self.kind.asset()
+    }
 }
 
 /// The Draw tool in progress.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Drawing {
-    asset: &'static Asset,
+    kind: DrawKind,
     stage: Stage,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Stage {
     /// Waiting for the first corner: where it would go now.
     Corner { at: Option<Spot> },
@@ -113,6 +169,21 @@ enum Stage {
         corner: Vec3,
         grid: f64,
         height: f64,
+    },
+    /// Terrain: the outline's points so far, on the first one's level (`start`: where the first
+    /// goes, until it is placed), where the next would go, and whether a click there closes it.
+    Outline {
+        start: Option<Spot>,
+        points: Vec<(Vec3, bool)>,
+        next: Option<Vec3>,
+        closes: bool,
+    },
+    /// Terrain: the outline closed, waiting for its top, up the vertical through the first point.
+    Level {
+        start: Spot,
+        points: Vec<[f64; 2]>,
+        corners: Vec<bool>,
+        top: f64,
     },
 }
 
@@ -132,11 +203,15 @@ pub fn grid_step(pixel: f64, min_px: f64) -> f64 {
         .unwrap_or(GRID_STEPS[GRID_STEPS.len() - 1])
 }
 
-/// The flat footprint from corner `a` to `b` (on `a`'s level): a line between them takes the
-/// asset's standard thickness (its thinner side), centered on the line; a point its standard
-/// width and depth.
+/// The narrowest an element is drawn: its thinnest standard side (meters).
+pub fn min_width(asset: &Asset) -> f64 {
+    asset.size.into_iter().fold(f64::INFINITY, f64::min)
+}
+
+/// The flat footprint from corner `a` to `b` (on `a`'s level). Where it has no width (a line,
+/// or a point), it takes the asset's [`min_width`], centered on the line or point.
 pub fn footprint(asset: &Asset, a: Vec3, b: Vec3) -> Aabb {
-    let [w, d, _] = asset.size;
+    let thin = min_width(asset);
     let (mut lo, mut hi) = (a.min(b), a.max(b));
     lo.z = a.z;
     hi.z = a.z;
@@ -145,14 +220,11 @@ pub fn footprint(asset: &Asset, a: Vec3, b: Vec3) -> Aabb {
         *lo = c - size * 0.5;
         *hi = c + size * 0.5;
     };
-    match (hi.x - lo.x < MIN_SIZE, hi.y - lo.y < MIN_SIZE) {
-        (true, true) => {
-            widen(&mut lo.x, &mut hi.x, w);
-            widen(&mut lo.y, &mut hi.y, d);
-        }
-        (true, false) => widen(&mut lo.x, &mut hi.x, w.min(d)),
-        (false, true) => widen(&mut lo.y, &mut hi.y, w.min(d)),
-        (false, false) => {}
+    if hi.x - lo.x < MIN_SIZE {
+        widen(&mut lo.x, &mut hi.x, thin);
+    }
+    if hi.y - lo.y < MIN_SIZE {
+        widen(&mut lo.y, &mut hi.y, thin);
     }
     Aabb::new(lo, hi)
 }
@@ -192,10 +264,10 @@ fn line_param(c: Vec3, u: Vec3, ray: &Ray) -> Option<f64> {
 }
 
 impl Session {
-    /// Start the Draw tool with the last element chosen (a floor slab at first).
+    /// Start the Draw tool with what it drew last (a floor slab at first).
     pub fn begin_draw(&mut self) {
         if self.drawing.is_none() {
-            self.begin_draw_asset(self.last_draw.id);
+            self.start_drawing(self.last_draw);
         }
     }
 
@@ -205,20 +277,54 @@ impl Session {
         let Some(asset) = catalog::asset_by_id(id) else {
             return false;
         };
+        self.start_drawing(DrawKind::Element(asset));
+        true
+    }
+
+    /// Start (or switch) the Draw tool to draw terrain, in `color` (sRGB) or else the last one
+    /// chosen.
+    pub fn begin_draw_terrain(&mut self, color: Option<[f32; 3]>) {
+        if let Some(c) = color {
+            self.terrain_color = c.map(|v| v.clamp(0.0, 1.0));
+        }
+        let color = self.terrain_color;
+        match &mut self.drawing {
+            // Already drawing terrain: keep the outline, change its color.
+            Some(d) if matches!(d.kind, DrawKind::Terrain { .. }) => {
+                d.kind = DrawKind::Terrain { color };
+                self.last_draw = d.kind;
+                self.outbox.changes.tool = true;
+                self.engine.request_redraw();
+            }
+            _ => self.start_drawing(DrawKind::Terrain { color }),
+        }
+    }
+
+    /// The color terrain is drawn in next (sRGB).
+    pub fn terrain_color(&self) -> [f32; 3] {
+        self.terrain_color
+    }
+
+    fn start_drawing(&mut self, kind: DrawKind) {
         self.cancel_insert();
         self.finish_drag();
-        self.last_draw = asset;
+        self.last_draw = kind;
         self.set_hover(None, None);
         self.handle_hover = None;
-        self.drawing = Some(Drawing {
-            asset,
-            stage: Stage::Corner { at: None },
-        });
+        let stage = match kind {
+            DrawKind::Element(_) => Stage::Corner { at: None },
+            DrawKind::Terrain { .. } => Stage::Outline {
+                start: None,
+                points: Vec::new(),
+                next: None,
+                closes: false,
+            },
+        };
+        self.drawing = Some(Drawing { kind, stage });
         self.update_draw();
         self.outbox.changes.tool = true;
         self.outbox.changes.cursor = true;
         self.engine.request_redraw();
-        true
     }
 
     /// Stop the Draw tool, dropping whatever was drawn so far.
@@ -237,35 +343,46 @@ impl Session {
 
     /// The Draw tool's step, grid and outline, if it is on.
     pub fn draw_state(&self) -> Option<DrawState> {
-        let d = self.drawing?;
+        let d = self.drawing.as_ref()?;
+        let state = |step, grid, point, bounds| DrawState {
+            kind: d.kind,
+            step,
+            grid,
+            point,
+            bounds,
+            outline: Vec::new(),
+            points: 0,
+        };
+        let asset = match d.kind {
+            DrawKind::Element(a) => a,
+            DrawKind::Terrain { .. } => return terrain::state(d.kind, &d.stage),
+        };
         Some(match d.stage {
-            Stage::Corner { at } => DrawState {
-                asset: d.asset,
-                step: DrawStep::Corner,
-                grid: at.map_or(GRID_STEPS[2], |s| s.grid),
-                point: at.map(|s| s.point),
-                bounds: None,
-            },
-            Stage::Footprint { start, corner } => DrawState {
-                asset: d.asset,
-                step: DrawStep::Footprint,
-                grid: start.grid,
-                point: corner,
-                bounds: corner.map(|c| footprint(d.asset, start.point, c)),
-            },
+            Stage::Corner { at } => state(
+                DrawStep::Corner,
+                at.map_or(GRID_STEPS[2], |s| s.grid),
+                at.map(|s| s.point),
+                None,
+            ),
+            Stage::Footprint { start, corner } => state(
+                DrawStep::Footprint,
+                start.grid,
+                corner,
+                corner.map(|c| footprint(asset, start.point, c)),
+            ),
             Stage::Height {
                 footprint,
                 corner,
                 grid,
                 height: h,
                 ..
-            } => DrawState {
-                asset: d.asset,
-                step: DrawStep::Height,
+            } => state(
+                DrawStep::Height,
                 grid,
-                point: Some(corner + Vec3::Z * height(d.asset, h)),
-                bounds: Some(extrude(d.asset, footprint, h)),
-            },
+                Some(corner + Vec3::Z * height(asset, h)),
+                Some(extrude(asset, footprint, h)),
+            ),
+            Stage::Outline { .. } | Stage::Level { .. } => return None,
         })
     }
 
@@ -273,11 +390,18 @@ impl Session {
     /// The third click adds the element (one undoable step) and selects it, and the tool
     /// starts over for the next one. Returns the new element's id after the third click.
     pub fn draw_click(&mut self, x: f64, y: f64) -> Result<Option<EntityId>, EngineError> {
-        let Some(mut d) = self.drawing else {
+        let Some(mut d) = self.drawing.clone() else {
             return Ok(None);
         };
         let snapping = !self.pointer.alt;
-        match d.stage {
+        let asset = match d.kind {
+            DrawKind::Element(a) => a,
+            DrawKind::Terrain { color } => {
+                self.terrain_click(d, color, x, y, snapping)?;
+                return Ok(None);
+            }
+        };
+        match d.stage.clone() {
             Stage::Corner { .. } => {
                 let Some((start, _)) = self.draw_start(x, y, snapping) else {
                     return Ok(None);
@@ -294,7 +418,7 @@ impl Session {
                 let (obs, vp) = (self.engine.observe(), self.engine.viewport());
                 d.stage = Stage::Height {
                     start,
-                    footprint: footprint(d.asset, start.point, corner),
+                    footprint: footprint(asset, start.point, corner),
                     corner,
                     grid: grid_step(obs.pixel_size(corner, &vp), HEIGHT_PX),
                     height: 0.0,
@@ -308,13 +432,13 @@ impl Session {
                 ..
             } => {
                 let (height, _) = self.draw_height(corner, grid, x, y, snapping);
-                let b = extrude(d.asset, footprint, height);
+                let b = extrude(asset, footprint, height);
                 let pose = Pose {
                     origin: b.center(),
                     rotation: glam::DQuat::IDENTITY,
                     size: b.size(),
                 };
-                let id = self.add_element(d.asset, pose, start.host, "Draw")?;
+                let id = self.add_element(asset, pose, start.host, "Draw")?;
                 self.select(Some(id));
                 d.stage = Stage::Corner { at: None };
                 self.drawing = Some(d);
@@ -322,6 +446,7 @@ impl Session {
                 self.outbox.changes.tool = true;
                 return Ok(Some(id));
             }
+            Stage::Outline { .. } | Stage::Level { .. } => {}
         }
         self.drawing = Some(d);
         self.update_draw();
@@ -332,12 +457,15 @@ impl Session {
 
     /// Follow the pointer (or the camera under it) with the step in progress.
     pub(crate) fn update_draw(&mut self) {
-        let Some(mut d) = self.drawing else {
+        let Some(mut d) = self.drawing.clone() else {
             return;
         };
         let snapping = !self.pointer.alt;
         let at = self.pointer.at;
         let snap = match &mut d.stage {
+            stage @ (Stage::Outline { .. } | Stage::Level { .. }) => {
+                self.follow_terrain(stage, at, snapping)
+            }
             Stage::Corner { at: spot } => {
                 let found = at.and_then(|(x, y)| self.draw_start(x, y, snapping));
                 *spot = found.map(|f| f.0);
@@ -383,7 +511,7 @@ impl Session {
                 !self.engine.is_hidden(e.id) && e.lifespan.contains(t)
             })
             .and_then(|(id, d)| Some((scene.get(id)?, d)));
-        let ground = scene.terrain().and_then(|g| g.raycast(&ray));
+        let ground = scene.terrain().and_then(|g| g.raycast_ground(&ray));
         match (hit, ground) {
             (Some((e, d)), g) if g.is_none_or(|g| d <= g) => {
                 let p = ray.at(d);
@@ -494,20 +622,27 @@ impl Session {
 
     /// The readout beside the pointer: the grid, then the footprint's sides, then the height.
     pub(crate) fn draw_readout(&self) -> Option<GizmoReadout> {
-        let d = self.drawing?;
+        let d = self.drawing.as_ref()?;
         let state = self.draw_state()?;
         let (x, y) = self.pointer.at?;
         let len = crate::annotate::format_length;
-        let (text, axis) = match (d.stage, state.bounds) {
+        let asset = match d.kind {
+            DrawKind::Element(a) => a,
+            DrawKind::Terrain { .. } => {
+                let (text, axis) = terrain::readout(&d.stage, &state)?;
+                return Some(GizmoReadout { text, axis, x, y });
+            }
+        };
+        let (text, axis) = match (&d.stage, state.bounds) {
             (Stage::Corner { .. }, _) => (format!("{} grid", len(state.grid)), None),
             (Stage::Footprint { .. }, Some(b)) => {
                 let s = b.size();
                 (format!("{} \u{d7} {}", len(s.x), len(s.y)), None)
             }
             (Stage::Height { height: h, .. }, _) => {
-                (format!("H {}", signed_length(height(d.asset, h))), Some(2))
+                (format!("H {}", signed_length(height(asset, *h))), Some(2))
             }
-            (Stage::Footprint { .. }, None) => return None,
+            _ => return None,
         };
         Some(GizmoReadout { text, axis, x, y })
     }
@@ -515,14 +650,19 @@ impl Session {
     /// The Draw tool's overlay: the grid around the pointer, then the outline so far, then
     /// markers on top.
     pub(crate) fn draw_layers(&self, obs: &CameraObservation, vp: &Viewport) -> Vec<Vec<FlatTri>> {
-        let (Some(d), Some(state)) = (self.drawing, self.draw_state()) else {
+        let (Some(d), Some(state)) = (self.drawing.as_ref(), self.draw_state()) else {
             return Vec::new();
         };
         let mut grid = Sketch::new(obs, vp);
         let mut fill = Sketch::new(obs, vp);
         let mut pen = Inked::on(obs, vp, self.view.palette.paper);
         let color = |a: f32| rgba(DRAW_COLOR, a);
-        match d.stage {
+        match d.stage.clone() {
+            stage @ (Stage::Outline { .. } | Stage::Level { .. }) => {
+                if let DrawKind::Terrain { color } = d.kind {
+                    terrain::sketch(&stage, color, &mut grid, &mut fill, &mut pen);
+                }
+            }
             Stage::Corner { at } => {
                 if let Some(s) = at {
                     grid_patch(&mut grid, s.point, s.grid);
@@ -659,6 +799,22 @@ mod tests {
     }
 
     #[test]
+    fn lines_and_points_are_as_narrow_as_the_element_goes() {
+        // A floor or a roof drawn as a line is a strip as wide as it is thick, not a 6 m slab.
+        for id in ["slab", "roof", "block", "beam"] {
+            let a = asset(id);
+            let b = footprint(a, Vec3::ZERO, Vec3::new(0.0, 5.0, 0.0));
+            assert!((b.size().x - min_width(a)).abs() < 1e-12, "{id}: {b:?}");
+            assert_eq!(b.size().y, 5.0, "{id}");
+            assert!(min_width(a) <= 1.0, "{id}");
+            let p = footprint(a, Vec3::ZERO, Vec3::ZERO);
+            assert!((p.size().x - min_width(a)).abs() < 1e-12, "{id}");
+            assert!((p.size().y - min_width(a)).abs() < 1e-12, "{id}");
+        }
+        assert_eq!(min_width(asset("slab")), 0.25);
+    }
+
+    #[test]
     fn lines_points_and_zero_heights_take_the_standard_size() {
         let wall = asset("wall");
         // A wall drawn as a line along X: 200 mm thick about it.
@@ -672,6 +828,18 @@ mod tests {
         let b = extrude(column, footprint(column, p, p), 0.0);
         assert!((b.size() - Vec3::new(0.4, 0.4, 3.0)).length() < 1e-12);
         assert_eq!(b.center().truncate(), p.truncate());
+    }
+
+    #[test]
+    fn steps_are_numbered_within_their_kind() {
+        for kind in [
+            DrawKind::Element(asset("wall")),
+            DrawKind::Terrain { color: [0.0; 3] },
+        ] {
+            for (i, step) in kind.steps().iter().enumerate() {
+                assert_eq!(step.number(), i + 1, "{step:?}");
+            }
+        }
     }
 
     #[test]

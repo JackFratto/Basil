@@ -1237,6 +1237,17 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
     );
     let v = viewer.clone();
     set(
+        "landforms",
+        Closure::<dyn Fn() -> f64>::new(move || {
+            v.engine()
+                .scene()
+                .terrain()
+                .map_or(0.0, |t| t.landforms.len() as f64)
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
         "drawing",
         Closure::<dyn Fn() -> bool>::new(move || v.session().is_drawing()).into_js_value(),
     );
@@ -1253,7 +1264,9 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 let xyz = |p: DVec3| -> JsValue {
                     js_sys::Array::of3(&p.x.into(), &p.y.into(), &p.z.into()).into()
                 };
-                put("asset", d.asset.id.into());
+                put("asset", d.asset().map_or("terrain", |a| a.id).into());
+                put("points", (d.points as f64).into());
+                put("outline", (d.outline.len() as f64).into());
                 put("step", (d.step.number() as f64).into());
                 put("grid", d.grid.into());
                 put("point", d.point.map_or(JsValue::NULL, xyz));

@@ -260,73 +260,256 @@ pub struct ShadowParams {
 }
 
 /// Everything a backend needs to draw a frame. No f64, no world coordinates.
-/// Height between the terrain's contour lines (meters).
-pub const CONTOUR_INTERVAL: f64 = 0.5;
-/// Height between index contours, drawn heavier (meters; a multiple of [`CONTOUR_INTERVAL`]).
-pub const INDEX_CONTOUR_INTERVAL: f64 = 2.5;
+/// Height between the terrain's levels (meters): the thickness of each sheet of card the
+/// terrain is drawn as, like an architect's site model.
+pub const LEVEL_INTERVAL: f64 = 0.5;
+/// The board the site is cut from (sRGB). Drawn ground ([`basil_core::Landform`]) has its own.
+pub const SITE_COLOR: [f32; 3] = [0.90, 0.89, 0.86];
 
-/// A vertex of the terrain mesh: position relative to [`TerrainMesh::origin`], and normal.
+/// A vertex of the terrain mesh, relative to [`TerrainMesh::origin`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct TerrainVertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
+    /// sRGB.
+    pub color: [f32; 3],
+    /// On a sheet's top: the surface's own height here (relative to the origin), which rises
+    /// toward the next sheet's edge, so the step above can shade the sheet it stands on. On a
+    /// side: its own height.
+    pub ground: f32,
 }
 
 /// The terrain as triangles for the GPU, built once each time it changes and shared between
-/// frames. Positions are relative to [`TerrainMesh::origin`] in f32 (ADR 0003), so they stay
-/// exact at survey coordinates; the frame places the mesh relative to the eye.
+/// frames: a model in card. Positions are relative to [`TerrainMesh::origin`] in f32 (ADR 0003),
+/// so they stay exact at survey coordinates; the frame places the mesh relative to the eye.
+///
+/// Each level ([`LEVEL_INTERVAL`]) is a flat sheet covering everywhere the surface
+/// ([`basil_core::Terrain::height_at`]) reaches it, with a vertical edge one sheet thick along
+/// its outline, where the ground steps down to the sheet below. The site sits on a board one
+/// sheet thick. Each landform is a stack of sheets cut to its outline, from the site up to its
+/// top, in its own color.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainMesh {
-    /// The world position of the vertices' zero: the grid's south-west corner, at its lowest
-    /// height.
+    /// The world position of the vertices' zero: the grid's south-west corner, at the bottom of
+    /// the board (a whole number of levels).
     pub origin: DVec3,
     /// Extent east and north from the origin (meters).
     pub size: [f32; 2],
     pub vertices: Vec<TerrainVertex>,
-    /// Two triangles per cell, split from south-west to north-east like
-    /// [`basil_core::Terrain::height_at`], counter-clockwise seen from above.
     pub indices: Vec<u32>,
+}
+
+/// A plan point with the surface's height there.
+#[derive(Clone, Copy)]
+struct Node {
+    x: f64,
+    y: f64,
+    h: f64,
+}
+
+struct MeshBuilder {
+    origin: DVec3,
+    vertices: Vec<TerrainVertex>,
+    indices: Vec<u32>,
+}
+
+impl MeshBuilder {
+    fn vertex(&mut self, x: f64, y: f64, z: f64, normal: DVec3, color: [f32; 3], ground: f64) {
+        let o = self.origin;
+        self.vertices.push(TerrainVertex {
+            pos: [(x - o.x) as f32, (y - o.y) as f32, (z - o.z) as f32],
+            normal: f32x3(normal),
+            color,
+            ground: (ground - o.z) as f32,
+        });
+    }
+
+    /// A flat polygon at height `z` (a fan, so convex), each corner's surface height its `h`.
+    fn top(&mut self, poly: &[Node], z: f64, color: [f32; 3]) {
+        if poly.len() < 3 {
+            return;
+        }
+        let first = self.vertices.len() as u32;
+        for p in poly {
+            self.vertex(p.x, p.y, z, DVec3::Z, color, p.h);
+        }
+        for k in 1..poly.len() as u32 - 1 {
+            self.indices.extend([first, first + k, first + k + 1]);
+        }
+    }
+
+    /// A vertical face from `a` to `b` (plan), between heights `z0` and `z1`, facing `out`.
+    fn side(&mut self, a: [f64; 2], b: [f64; 2], z0: f64, z1: f64, out: DVec3, color: [f32; 3]) {
+        if z1 <= z0 || (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9 {
+            return;
+        }
+        let first = self.vertices.len() as u32;
+        for (p, z) in [(a, z0), (b, z0), (b, z1), (a, z1)] {
+            self.vertex(p[0], p[1], z, out, color, z);
+        }
+        self.indices
+            .extend([first, first + 1, first + 2, first, first + 2, first + 3]);
+    }
+}
+
+/// `h` down to its level (a multiple of [`LEVEL_INTERVAL`]).
+fn level_of(h: f64) -> f64 {
+    (h / LEVEL_INTERVAL).floor() * LEVEL_INTERVAL
+}
+
+/// The part of triangle `tri` where the surface is at `level` or above (convex, in order).
+fn clip_above(tri: &[Node; 3], level: f64) -> Vec<Node> {
+    let mut out = Vec::with_capacity(4);
+    for i in 0..3 {
+        let (a, b) = (tri[i], tri[(i + 1) % 3]);
+        if a.h >= level {
+            out.push(a);
+        }
+        if (a.h >= level) != (b.h >= level) {
+            let t = (level - a.h) / (b.h - a.h);
+            out.push(Node {
+                x: a.x + (b.x - a.x) * t,
+                y: a.y + (b.y - a.y) * t,
+                h: level,
+            });
+        }
+    }
+    out
 }
 
 impl TerrainMesh {
     pub fn build(t: &basil_core::Terrain) -> TerrainMesh {
-        let base = t.bounds().min.z;
-        let (cols, rows) = (t.columns, t.rows);
-        // Smooth normals from the neighbors' heights (one-sided at the edges).
-        let slope = |c: u32, r: u32| {
-            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(cols - 1));
-            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(rows - 1));
-            let dx = (t.height(c1, r) - t.height(c0, r)) / (f64::from(c1 - c0) * t.cell);
-            let dy = (t.height(c, r1) - t.height(c, r0)) / (f64::from(r1 - r0) * t.cell);
-            DVec3::new(-dx, -dy, 1.0).normalize()
-        };
-        let vertices = (0..rows)
-            .flat_map(|r| (0..cols).map(move |c| (c, r)))
-            .map(|(c, r)| TerrainVertex {
-                pos: [
-                    (f64::from(c) * t.cell) as f32,
-                    (f64::from(r) * t.cell) as f32,
-                    (t.height(c, r) - base) as f32,
-                ],
-                normal: f32x3(slope(c, r)),
-            })
-            .collect();
-        let indices = (0..rows - 1)
-            .flat_map(|r| (0..cols - 1).map(move |c| (c, r)))
-            .flat_map(|(c, r)| {
-                let i00 = r * cols + c;
-                let (i10, i01) = (i00 + 1, i00 + cols);
-                let i11 = i01 + 1;
-                [i00, i10, i11, i00, i11, i01]
-            })
-            .collect();
+        let lowest = t.heights.iter().copied().fold(f64::INFINITY, f64::min);
+        let ground_level = level_of(lowest);
+        let board = ground_level - LEVEL_INTERVAL;
         let [x0, y0, x1, y1] = t.extent();
+        let mut m = MeshBuilder {
+            origin: DVec3::new(t.origin[0], t.origin[1], board),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
+        let node = |c: u32, r: u32| {
+            let p = t.node(c, r);
+            Node {
+                x: p.x,
+                y: p.y,
+                h: p.z,
+            }
+        };
+        // Each cell's two triangles (as the surface splits them): a sheet's top for every level
+        // they reach, and an edge wherever the surface steps down past a level inside them.
+        for r in 0..t.rows - 1 {
+            for c in 0..t.columns - 1 {
+                let (n00, n10) = (node(c, r), node(c + 1, r));
+                let (n01, n11) = (node(c, r + 1), node(c + 1, r + 1));
+                for tri in [[n00, n10, n11], [n00, n11, n01]] {
+                    let lo = tri.iter().map(|n| n.h).fold(f64::INFINITY, f64::min);
+                    let hi = tri.iter().map(|n| n.h).fold(f64::NEG_INFINITY, f64::max);
+                    // Downhill, across the triangle: where its edges face.
+                    let e1 = DVec3::new(
+                        tri[1].x - tri[0].x,
+                        tri[1].y - tri[0].y,
+                        tri[1].h - tri[0].h,
+                    );
+                    let e2 = DVec3::new(
+                        tri[2].x - tri[0].x,
+                        tri[2].y - tri[0].y,
+                        tri[2].h - tri[0].h,
+                    );
+                    let n = e1.cross(e2);
+                    let downhill = DVec3::new(n.x, n.y, 0.0).normalize_or_zero()
+                        * if n.z < 0.0 { -1.0 } else { 1.0 };
+                    let mut level = level_of(lo);
+                    while level <= hi + 1e-9 {
+                        let above = clip_above(&tri, level);
+                        m.top(&above, level, SITE_COLOR);
+                        if lo < level && downhill != DVec3::ZERO {
+                            // The step: the crossings of this level on the triangle's edges.
+                            let cross: Vec<[f64; 2]> = (0..3)
+                                .filter_map(|i| {
+                                    let (a, b) = (tri[i], tri[(i + 1) % 3]);
+                                    ((a.h >= level) != (b.h >= level)).then(|| {
+                                        let s = (level - a.h) / (b.h - a.h);
+                                        [a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s]
+                                    })
+                                })
+                                .collect();
+                            if let [a, b] = cross[..] {
+                                m.side(a, b, level - LEVEL_INTERVAL, level, downhill, SITE_COLOR);
+                            }
+                        }
+                        level += LEVEL_INTERVAL;
+                    }
+                }
+            }
+        }
+        // Around the site: the edge of every sheet that reaches it, down to the board.
+        let (cols, rows) = (t.columns - 1, t.rows - 1);
+        let edges = (0..cols)
+            .map(|c| ((c, 0), (c + 1, 0), -DVec3::Y))
+            .chain((0..cols).map(|c| ((c, rows), (c + 1, rows), DVec3::Y)))
+            .chain((0..rows).map(|r| ((0, r), (0, r + 1), -DVec3::X)))
+            .chain((0..rows).map(|r| ((cols, r), (cols, r + 1), DVec3::X)));
+        for ((ca, ra), (cb, rb), out) in edges {
+            let (a, b) = (node(ca, ra), node(cb, rb));
+            let mut level = ground_level;
+            while level <= a.h.max(b.h) + 1e-9 {
+                // The stretch of this edge at or above the level.
+                let at = |s: f64| [a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s];
+                let cut = (level - a.h) / (b.h - a.h);
+                let (from, to) = match (a.h >= level, b.h >= level) {
+                    (true, true) => (0.0, 1.0),
+                    (true, false) => (0.0, cut),
+                    (false, true) => (cut, 1.0),
+                    (false, false) => (0.0, 0.0),
+                };
+                m.side(
+                    at(from),
+                    at(to),
+                    level - LEVEL_INTERVAL,
+                    level,
+                    out,
+                    SITE_COLOR,
+                );
+                level += LEVEL_INTERVAL;
+            }
+        }
+        // Drawn ground: a stack of sheets cut to each outline, from the site under it up.
+        for l in &t.landforms {
+            let mut poly = l.outline();
+            if basil_core::outline::signed_area2(&poly) < 0.0 {
+                poly.reverse();
+            }
+            let tris = basil_core::outline::triangulate(&poly);
+            let under = poly
+                .iter()
+                .filter_map(|p| t.height_at(p[0], p[1]))
+                .fold(f64::INFINITY, f64::min);
+            let from = if under.is_finite() {
+                level_of(under).min(l.top)
+            } else {
+                l.top - LEVEL_INTERVAL
+            };
+            let first = m.vertices.len() as u32;
+            for p in &poly {
+                m.vertex(p[0], p[1], l.top, DVec3::Z, l.color, l.top);
+            }
+            for tri in tris {
+                m.indices.extend(tri.map(|i| first + i as u32));
+            }
+            for i in 0..poly.len() {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                // Counter-clockwise: outward is to the right of each edge.
+                let out = DVec3::new(b[1] - a[1], a[0] - b[0], 0.0).normalize_or_zero();
+                m.side(a, b, from, l.top, out, l.color);
+            }
+        }
         TerrainMesh {
-            origin: DVec3::new(t.origin[0], t.origin[1], base),
+            origin: m.origin,
             size: [(x1 - x0) as f32, (y1 - y0) as f32],
-            vertices,
-            indices,
+            vertices: m.vertices,
+            indices: m.indices,
         }
     }
 }
@@ -337,9 +520,9 @@ pub struct TerrainDraw {
     pub mesh: Arc<TerrainMesh>,
     /// The mesh origin relative to the eye.
     pub offset: [f32; 3],
-    /// `[interval, index interval, phase, 0]` (meters): the phase is the mesh origin's height
-    /// modulo the index interval, so contours land on absolute elevations.
-    pub contours: [f32; 4],
+    /// `[interval, phase, 0, 0]` (meters): the level interval, and the mesh origin's height
+    /// modulo it, so sheet edges land on absolute elevations.
+    pub levels: [f32; 4],
     /// The mesh's extent east and north (meters), to fade its edges into the paper.
     pub size: [f32; 2],
 }
@@ -900,13 +1083,13 @@ impl FrameData {
             grid,
             terrain: options.terrain.as_ref().map(|mesh| TerrainDraw {
                 offset: f32x3(mesh.origin - eye),
-                contours: [
-                    CONTOUR_INTERVAL as f32,
-                    INDEX_CONTOUR_INTERVAL as f32,
-                    // Contours land on absolute elevations at any coordinates: the mesh's
+                levels: [
+                    LEVEL_INTERVAL as f32,
+                    // Sheet edges land on absolute elevations at any coordinates: the mesh's
                     // heights are relative to its origin, whose own height is reduced modulo
-                    // the index interval here, in f64.
-                    mesh.origin.z.rem_euclid(INDEX_CONTOUR_INTERVAL) as f32,
+                    // the interval here, in f64.
+                    mesh.origin.z.rem_euclid(LEVEL_INTERVAL) as f32,
+                    0.0,
                     0.0,
                 ],
                 size: mesh.size,

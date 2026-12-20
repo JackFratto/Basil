@@ -480,9 +480,9 @@ pub const INVARIANTS: &[Invariant] = &[
     inv!(
         "REN-019",
         Render,
-        "ren_019_terrain_draws_contours_at_their_elevations",
-        "The terrain is drawn topographically: a contour line at every multiple of the contour interval (heavier on index contours) with paper between them, at the same elevations at survey-scale coordinates.",
-        "Contextualism: the land is read before the building on it, as a site plan reads, and its contours must be the surveyed heights wherever the site is."
+        "ren_019_terrain_is_a_card_model_of_its_levels",
+        "The terrain is drawn as a model in card: a flat sheet at every multiple of the level interval the ground reaches, and wherever it crosses one a step, whose edge is shaded and whose shadow falls on the sheet below (no lines across the flat tops), at the same elevations at survey-scale coordinates.",
+        "Contextualism: the land is read before the building on it, as a site model reads, and its levels must be the surveyed heights wherever the site is."
     ),
     inv!(
         "DIM-001",

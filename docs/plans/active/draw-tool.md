@@ -40,7 +40,9 @@ No invariant or fixture changes.
 - A fixed 0.1 m grid is too dense to see or hit at site scale, and a coarse one can't draw a
   200 mm wall. So the grid adapts to the zoom (the finest of 0.1 to 10 m at least 14 px on
   screen), is fixed at the first click, and lines, points and zero heights take the asset's
-  standard thickness, footprint and height.
+  standard thickness, footprint and height. (Since the terrain plan: a line or point is as
+  narrow as the element goes, its thinnest side, so a floor drawn as a line no longer becomes a
+  6 m slab.)
 
 ## Steps
 

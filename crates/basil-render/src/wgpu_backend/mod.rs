@@ -493,7 +493,8 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &sketch_attrs,
         })];
-        let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let terrain_attrs =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
         let terrain_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<crate::TerrainVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -899,12 +900,11 @@ impl WgpuRenderer {
                 .terrain
                 .as_ref()
                 .map_or([0.0; 4], |t| [t.offset[0], t.offset[1], t.offset[2], 1.0]),
-            terrain_b: frame.terrain.as_ref().map_or([0.0; 4], |t| t.contours),
-            terrain_c: frame.terrain.as_ref().map_or([0.0; 4], |t| {
-                // The last twentieth of the site fades into the paper.
-                let fade = (t.size[0].min(t.size[1]) * 0.05).max(1e-3);
-                [t.size[0], t.size[1], fade, 0.0]
-            }),
+            terrain_b: frame.terrain.as_ref().map_or([0.0; 4], |t| t.levels),
+            terrain_c: frame
+                .terrain
+                .as_ref()
+                .map_or([0.0; 4], |t| [t.size[0], t.size[1], 0.0, 0.0]),
             ink: {
                 let [r, g, b] = frame.palette.ink;
                 [r, g, b, 1.0]

@@ -63,12 +63,22 @@ pub enum Action {
     DrawAsset {
         asset: String,
     },
+    /// Start the Draw tool on terrain: a curved outline, then its level. In `color`, one of
+    /// the [terrain colors](crate::draw::terrain::TERRAIN_COLORS) by id (`"grass"`) or any as
+    /// `"#rrggbb"`, else the last one chosen; while drawing terrain, change its color.
+    DrawTerrain {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        color: Option<String>,
+    },
+    /// Close the terrain outline being drawn (three points or more), on to its level.
+    CloseOutline,
     /// Move the selection one step (Shift: a large step).
     Nudge {
         direction: NudgeDirection,
         large: bool,
     },
-    /// Delete the selected element.
+    /// Delete the selected element (while drawing a terrain outline: its last point).
     DeleteSelection,
     /// Copy the selected element beside itself (and select the copy).
     DuplicateSelection,
@@ -139,6 +149,8 @@ impl Action {
                 | Action::InsertAsset { .. }
                 | Action::Draw
                 | Action::DrawAsset { .. }
+                | Action::DrawTerrain { .. }
+                | Action::CloseOutline
                 | Action::DeleteSelection
                 | Action::DuplicateSelection
         )
@@ -253,7 +265,7 @@ pub struct Keymap {
 impl Default for Keymap {
     /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
     /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
-    /// G cycle edit tool · I insert · B draw · arrows / Page Up / Page Down nudge the selection (Shift:
+    /// G cycle edit tool · I insert · B draw (Enter closes a terrain outline) · arrows / Page Up / Page Down nudge the selection (Shift:
     /// 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it · Esc deselect · H hide the
     /// selection · Shift+H
     /// show all · Ctrl/⌘+Z undo · Ctrl/⌘+Shift+Z or Ctrl/⌘+Y redo.
@@ -310,6 +322,7 @@ impl Default for Keymap {
                 bind(k("KeyH").shift(true), Action::ShowAll),
                 bind(k("KeyI"), Action::Insert),
                 bind(k("KeyB"), Action::Draw),
+                bind(k("Enter"), Action::CloseOutline),
                 bind(k("Delete"), Action::DeleteSelection),
                 bind(k("Backspace"), Action::DeleteSelection),
                 bind(k("KeyD").command(), Action::DuplicateSelection),

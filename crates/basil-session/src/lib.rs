@@ -10,7 +10,8 @@
 //! - the **Insert** tool: a ready-made element from the [`catalog`] (doorway, column, strut,
 //!   duct, ...) follows the pointer over surfaces, snapping, until a click places it,
 //! - the **Draw** tool ([`draw`]): shape a floor, roof, wall, column or mass in three clicks
-//!   (a corner, the opposite corner, the height) on a snapping grid,
+//!   (a corner, the opposite corner, the height) on a snapping grid, or terrain (a curved
+//!   outline, then its level),
 //! - **building systems**: adding and recoloring them, and coloring the model by them,
 //! - **editing** with **undo/redo**: gizmo drags (one whole drag per step), details, groups and
 //!   install logic, each recorded as the commands that revert and re-apply it,
@@ -40,7 +41,7 @@ pub use action::{
 };
 pub use annotate::{Dimension, DimensionLabel};
 pub use basil_core::snap::SnapKind;
-pub use draw::{DrawState, DrawStep};
+pub use draw::{DrawKind, DrawState, DrawStep};
 pub use kind::Kind;
 pub use select::{Marquee, SelectMode};
 
@@ -230,6 +231,14 @@ impl Change {
     /// restored by id. `None` if nothing changed.
     fn between(label: &str, before: &Scene, after: &Scene) -> Option<Change> {
         let (mut undo, mut redo) = (Vec::new(), Vec::new());
+        if before.terrain() != after.terrain() {
+            undo.push(Command::SetTerrain {
+                terrain: before.terrain().cloned(),
+            });
+            redo.push(Command::SetTerrain {
+                terrain: after.terrain().cloned(),
+            });
+        }
         if before.systems() != after.systems() {
             undo.push(Command::SetSystems {
                 systems: before.systems().to_vec(),
@@ -350,8 +359,10 @@ pub struct Session {
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
     last_asset: &'static Asset,
-    /// What the Draw key draws (the last asset chosen).
-    last_draw: &'static Asset,
+    /// What the Draw key draws (the last chosen).
+    last_draw: draw::DrawKind,
+    /// The color terrain is drawn in next.
+    terrain_color: [f32; 3],
 }
 
 impl Default for Session {
@@ -396,7 +407,10 @@ impl Session {
             drawing: None,
             nudging: None,
             last_asset: catalog::block(),
-            last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
+            last_draw: draw::DrawKind::Element(
+                catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
+            ),
+            terrain_color: draw::terrain::TERRAIN_COLORS[0].2,
         }
     }
 
@@ -1739,8 +1753,25 @@ impl Session {
                     });
                 }
             }
+            Action::DrawTerrain { color } => {
+                let rgb = match color.as_deref() {
+                    None => None,
+                    Some(c) => Some(draw::terrain::parse_color(c).ok_or_else(|| {
+                        EngineError::InvalidEdit {
+                            reason: format!("no terrain color {c:?}: a name or \"#rrggbb\""),
+                        }
+                    })?),
+                };
+                self.begin_draw_terrain(rgb);
+            }
+            Action::CloseOutline => drop(self.close_outline()),
             Action::Nudge { direction, large } => self.nudge(*direction, *large)?,
-            Action::DeleteSelection => self.delete_selection()?,
+            // While drawing an outline, the last point goes instead.
+            Action::DeleteSelection => {
+                if !self.undo_outline_point() {
+                    self.delete_selection()?;
+                }
+            }
             Action::DuplicateSelection => drop(self.duplicate_selection()?),
             Action::Undo => drop(self.undo()?),
             Action::Redo => drop(self.redo()?),
@@ -2157,7 +2188,7 @@ impl Session {
             .and_then(|(id, d)| Some((scene.get(id)?, d)));
         let terrain = scene
             .terrain()
-            .and_then(|g| g.raycast(&ray).map(|d| (g, d)));
+            .and_then(|g| g.raycast_ground(&ray).map(|d| (g, d)));
         // On the terrain, the highest ground under the element's footprint (for `contact`).
         let on_terrain = terrain.filter(|(_, d)| hit.is_none_or(|(_, e)| *d < e));
         let ground_under = |contact: Vec3| -> f64 {
@@ -2170,8 +2201,8 @@ impl Session {
             });
             // Off the edge of the grid, the point hit.
             corners
-                .filter_map(|c| g.height_at(contact.x + c.x, contact.y + c.y))
-                .chain(g.height_at(contact.x, contact.y))
+                .filter_map(|c| g.ground_at(contact.x + c.x, contact.y + c.y))
+                .chain(g.ground_at(contact.x, contact.y))
                 .reduce(f64::max)
                 .unwrap_or(contact.z)
         };
