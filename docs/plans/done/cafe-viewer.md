@@ -1,9 +1,9 @@
 # Open the café and replay the installation decision
 
-- Status: Approved scope for LAYOUT-03 and LAYOUT-04 by Nick
+- Status: Done in [#16](https://github.com/JackFratto/Basil/pull/16), scope approved by Nick
 - Owner: Codex with Nick
 - Epic: [LAYOUT](../../backlog/layout.md)
-- Links: [Café sample](../done/cafe-sample.md), [coordination study](cafe-coordination.md)
+- Links: [Café sample](cafe-sample.md), [coordination study](../active/cafe-coordination.md)
 
 ## Goal
 

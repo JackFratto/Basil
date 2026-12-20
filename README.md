@@ -105,6 +105,24 @@ running. Append `?sample=cafe` to a deployed viewer URL for the same scene.
 The café opens on the last installation day. Click the sink to see its system.
 The root URL and unknown sample names open the original three-storey project.
 
+### Try the café counter move
+
+1. Press **C** for system colors. Hover over the counter and hold **Alt** to see
+   its dimensions (2.80 m × 800 mm × 900 mm).
+2. Drag a tight box from left to right around the counter, sink and outlet.
+   Check the selection says **3 elements**. Press **Shift+Right** once, then
+   **Esc**. The sink and outlet are now one metre from the ends of the brown
+   waste run and yellow cable tray. Undo and redo to compare.
+3. Reload the café for a separate installation check. Press **3** to show
+   installed parts only. Select **Service counter** in Entities and remove
+   both **After** links with **×**. In Sequence, drag the counter five days
+   earlier to March 4. Scrub to March 4 to see the counter in place before
+   either service run arrives.
+4. In **+ Installs after…**, choose **Waste run**, then **Cable tray** under
+   **Fixed services**. Watch the counter date move to March 7, then March 9.
+   Scrub from March 8 to 9 to see both runs in place before the counter.
+   Undo twice to return the counter to March 4.
+
 ### Viewer controls
 
 | Input | Action |
