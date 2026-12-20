@@ -586,9 +586,48 @@ pub fn systems_are_valid(systems: &[System]) -> bool {
         .all(|s| s.is_valid() && seen.insert(s.name.to_lowercase()))
 }
 
+/// Stable identity of one of a run's two contacts, independent of bend count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteSide {
+    Start,
+    End,
+}
+
+/// A missing intended component has no measurable gap.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrokenConnection {
+    pub run: EntityId,
+    pub side: RouteSide,
+    pub component: EntityId,
+    /// World distance in metres, or None if the component is missing.
+    pub gap: Option<f64>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn read_tolerance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let metres = f64::deserialize(d)?;
+    if metres.is_finite() && metres >= 0.0 {
+        Ok(metres)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected a finite, non-negative connection tolerance",
+        ))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     entities: Vec<Entity>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_default",
+        deserialize_with = "read_tolerance"
+    )]
+    connection_tolerance: f64,
     #[serde(default)]
     groups: Vec<Group>,
     #[serde(default = "System::conventional")]
@@ -602,6 +641,7 @@ impl Default for Scene {
     fn default() -> Self {
         Scene {
             entities: Vec::new(),
+            connection_tolerance: 0.0,
             groups: Vec::new(),
             systems: System::conventional(),
             terrain: None,
@@ -669,6 +709,27 @@ impl Scene {
         last.checked_add(1).map(EntityId)
     }
 
+    /// Components absent when these particular runs were recorded, sorted and unique.
+    pub fn missing_route_targets(&self, entities: &[Entity]) -> Vec<EntityId> {
+        Self::missing_targets(entities, |id| self.get(id).is_some())
+    }
+
+    pub(crate) fn missing_targets(
+        entities: &[Entity],
+        exists: impl Fn(EntityId) -> bool,
+    ) -> Vec<EntityId> {
+        entities
+            .iter()
+            .filter_map(|e| e.route.as_ref())
+            .flat_map(|r| [r.start.attach, r.end.attach])
+            .flatten()
+            .map(|a| a.entity)
+            .filter(|id| !exists(*id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// Every entity, to edit in one pass (ids must not change).
     pub(crate) fn entities_mut(&mut self) -> &mut [Entity] {
         &mut self.entities
@@ -696,6 +757,66 @@ impl Scene {
         self.entities.clear();
         self.groups.clear();
         self.terrain = None;
+    }
+
+    /// Maximum connected gap in metres. Exact contact by default.
+    pub fn connection_tolerance(&self) -> f64 {
+        self.connection_tolerance
+    }
+
+    pub(crate) fn set_connection_tolerance(&mut self, metres: f64) {
+        self.connection_tolerance = metres;
+    }
+
+    /// Check intended physical contacts across the whole design, independent of playback.
+    /// Reports are ordered by run ID, start before end (CON-001).
+    pub fn broken_connections(&self) -> Vec<BrokenConnection> {
+        let mut broken = Vec::new();
+        let mut index = None;
+        for run in &self.entities {
+            let Some(route) = &run.route else { continue };
+            let parts = index.get_or_insert_with(|| {
+                self.entities
+                    .iter()
+                    .map(|e| (e.id, e))
+                    .collect::<HashMap<_, _>>()
+            });
+            for (side, end) in [(RouteSide::Start, route.start), (RouteSide::End, route.end)] {
+                let Some(Attachment { entity, at }) = end.attach else {
+                    continue;
+                };
+                let gap = if let Some(part) = parts.get(&entity) {
+                    // Subtract origins first so local offsets retain their precision.
+                    let delta = (run.origin - part.origin)
+                        + (run.rotation * end.point - part.rotation * at);
+                    let distance = delta.length();
+                    // Allow a few units of floating-point roundoff at the placement scale.
+                    // At 10^7 m this is under 10 nm, even with a zero project tolerance.
+                    let scale = run
+                        .origin
+                        .abs()
+                        .max(part.origin.abs())
+                        .max(end.point.abs())
+                        .max(at.abs())
+                        .max_element()
+                        .max(1.0);
+                    if distance <= self.connection_tolerance + 4.0 * f64::EPSILON * scale {
+                        continue;
+                    }
+                    Some(distance)
+                } else {
+                    None
+                };
+                broken.push(BrokenConnection {
+                    run: run.id,
+                    side,
+                    component: entity,
+                    gap,
+                });
+            }
+        }
+        broken.sort_by_key(|b| b.run);
+        broken
     }
 
     // ------------------------------------------------------------------ systems

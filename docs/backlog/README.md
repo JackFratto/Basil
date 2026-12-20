@@ -135,7 +135,7 @@ sets it to `Done`.
 | [LAYOUT-04](layout.md#layout-04-replay-the-café-installation-decision-in-chrome) | Replay the café installation decision in Chrome | agent-ready | S | LAYOUT-02, LAYOUT-03 | Done (#16) |
 | [LAYOUT-05](layout.md#layout-05-plan-editable-service-connections) | Plan editable service connections | needs-plan | S | none | Done (#17) |
 | [LAYOUT-06](layout.md#layout-06-edit-a-service-path-through-commands) | Edit a service path through commands | agent-ready | M | LAYOUT-05 | Done (#17) |
-| [LAYOUT-07](layout.md#layout-07-report-disconnected-endpoints) | Report disconnected endpoints | agent-ready | S | LAYOUT-06, LAYOUT-02 | Todo |
+| [LAYOUT-07](layout.md#layout-07-report-disconnected-endpoints) | Report disconnected endpoints | agent-ready | S | LAYOUT-06, LAYOUT-02 | Done (#17) |
 | [LAYOUT-08](layout.md#layout-08-sketch-service-routes-in-the-viewer) | Sketch service routes in the viewer | agent-ready | M | LAYOUT-06, LAYOUT-03 | Todo |
 | [LAYOUT-09](layout.md#layout-09-repair-flagged-connections-manually) | Repair flagged connections manually | agent-ready | M | LAYOUT-07, LAYOUT-08 | Todo |
 | [LAYOUT-10](layout.md#layout-10-round-trip-the-café-connections) | Round-trip the café connections | agent-ready | S | LAYOUT-07, SAVE-02 | Todo |

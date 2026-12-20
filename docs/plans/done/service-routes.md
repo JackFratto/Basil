@@ -1,9 +1,9 @@
 # Editable service routes
 
-- Status: Approved by Nick with a project-specific tolerance (LAYOUT-05, [#17](https://github.com/JackFratto/Basil/pull/17))
+- Status: Done in [#17](https://github.com/JackFratto/Basil/pull/17). Nick approved the plan with a project-specific tolerance.
 - Owner: Nick with Codex, continuing the plan drafted with Claude
 - Epic: [LAYOUT](../../backlog/layout.md), tasks LAYOUT-05 to LAYOUT-07
-- Links: [Café coordination](cafe-coordination.md), [café sample](../done/cafe-sample.md),
+- Links: [Café coordination](../active/cafe-coordination.md), [café sample](cafe-sample.md),
   [ADR 0002](../../decisions/0002-commands-in-observations-out.md),
   [ADR 0003](../../decisions/0003-f64-core-camera-relative-f32.md),
   [ADR 0010](../../decisions/0010-keep-routes-on-runs.md)
@@ -89,8 +89,11 @@ and the point `at` on that component.
 
 ### Undo, save and proposals
 
-- **Undo.** `Session::edit` diffs entities by value, so a `SetRoute` is one undoable step with
-  no session code change. A new test in `crates/basil-session/tests/` shows it.
+- **Undo.** `Session::edit` diffs entities by value, so a `SetRoute` is one undoable step.
+  Deleting the outlet and then its tray revealed a special case. Undo must restore the
+  tray with the outlet still missing. For these snapshots history uses `RestoreEntities`
+  with the exact list of missing target IDs. Regular upserts still reject new missing
+  targets. Tests in `crates/basil-session/tests/routes.rs` cover both paths.
 - **Save.** `route` is optional and omitted when absent. A project without routes serializes
   exactly as before, so fixtures don't change. SAVE-02 saves routes with their entities, and
   LAYOUT-10 checks the round trip.
@@ -109,8 +112,8 @@ each broken end.
 ### API, invariants and fixtures
 
 - `types.d.ts` gains `Route`, `RouteEnd`, `Attachment`, an optional `Entity.route` and
-  `SetRoute`, plus the tolerance command and change event.
-- A new CON invariant, for approval: a run's end is reported broken exactly when its intended
+  `SetRoute`, `RestoreEntities`, plus the tolerance command and change event.
+- The new CON-001 invariant requires reporting a broken end exactly when its intended
   component is missing or the gap exceeds the scene limit after accounting for roundoff.
   The report changes nothing, lists ends by run and then start before end, and is the same at
   survey coordinates.
@@ -122,18 +125,18 @@ each broken end.
 2. **LAYOUT-06.** Add `Route`, `RouteEnd`, `Attachment`, `Entity.route` and `SetRoute` in
    `crates/basil-core/src/scene.rs` and `crates/basil-core/src/engine.rs`. Give the café's waste
    run and cable tray routes in `crates/basil-sample/src/lib.rs`, each with one bend at its
-   midpoint. Regenerate `types.d.ts` with `cargo xtask bless`. Tests: move one bend at both
+   midpoint. Regenerate `types.d.ts` with the TypeScript test in bless mode. Move one bend at both
    offsets and compare complete entities. Check rejections leave the scene unchanged. Remove the
    sink, restore it, and check the attachment survives. Undo a `SetRoute` through a session.
 3. **LAYOUT-07.** Add the scene tolerance and `Scene::broken_connections` in
-   `crates/basil-core/src/scene.rs`. Register the CON invariant with a property test in
+   `crates/basil-core/src/scene.rs`. Register CON-001 with a property test in
    `crates/basil-conformance`. Tests in `crates/basil-sample/src/lib.rs`: no breaks at the
    start, two ordered breaks after the move, every row of the cases table, reconnecting the
    waste end, and restoring.
 
 Run `cargo xtask lint` and `cargo xtask test --native` on every commit. Run
 `cargo xtask test --browser` for binding changes. Keep session changes to history
-for the project setting and reserving referenced IDs. Test both without the viewer.
+and reserving referenced IDs. Test both without the viewer.
 Leave `apps/viewer`, `crates/basil-web` and `crates/basil-render` alone.
 
 ## Risks and open questions

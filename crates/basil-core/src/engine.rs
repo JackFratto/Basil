@@ -58,6 +58,12 @@ pub enum Command {
     UpsertEntities {
         entities: Vec<Entity>,
     },
+    /// Restore a snapshot containing explicitly missing route targets, e.g. on undo.
+    /// Ordinary edits use `UpsertEntities` and cannot create dangling attachments.
+    RestoreEntities {
+        entities: Vec<Entity>,
+        missing: Vec<EntityId>,
+    },
     /// Delete entities, and every install link to them (other dates stay where they are).
     /// Unknown ids are ignored.
     RemoveEntities {
@@ -74,6 +80,10 @@ pub enum Command {
     SetRoute {
         id: EntityId,
         route: Option<Route>,
+    },
+    /// Inclusive gap limit for explicit service contacts in this scene.
+    SetConnectionTolerance {
+        metres: f64,
     },
     /// Install logic: `to` installs after `from`, at least `lag` seconds later (default one
     /// day). Re-linking changes the lag. Rejected if it would close a cycle (SCH-002). Dates
@@ -214,6 +224,9 @@ pub enum Event {
     /// The site's ground was set, changed or cleared.
     TerrainChanged {
         present: bool,
+    },
+    ConnectionToleranceChanged {
+        metres: f64,
     },
 }
 
@@ -630,7 +643,7 @@ impl<M: CameraModel> Engine<M> {
                     present: terrain.is_some(),
                 }])
             }
-            Command::UpsertEntities { entities } => {
+            Command::UpsertEntities { entities } | Command::RestoreEntities { entities, .. } => {
                 if let Some(bad) = entities.iter().find(|e| !e.is_valid()) {
                     return Err(EngineError::InvalidEntity { id: bad.id });
                 }
@@ -642,13 +655,26 @@ impl<M: CameraModel> Engine<M> {
                     }
                 }
                 let ids: std::collections::HashSet<EntityId> = next.iter().map(|e| e.id).collect();
+                // Undoing deletion of a run may restore a previously broken connection.
+                // Require an exact accounting of missing components in that snapshot.
+                let restoring = if let Command::RestoreEntities { missing, .. } = command {
+                    if *missing != Scene::missing_targets(entities, |id| ids.contains(&id)) {
+                        return Err(invalid(
+                            "missing components must match the recorded attachments",
+                        ));
+                    }
+                    true
+                } else {
+                    false
+                };
                 if let Some(bad) = entities.iter().find(|e| {
                     e.predecessors.iter().any(|p| !ids.contains(&p.id))
-                        || e.route.as_ref().is_some_and(|route| {
-                            let previous =
-                                self.scene.get(e.id).and_then(|old| old.route.as_deref());
-                            !route.references_valid(previous, |id| ids.contains(&id))
-                        })
+                        || !restoring
+                            && e.route.as_ref().is_some_and(|route| {
+                                let previous =
+                                    self.scene.get(e.id).and_then(|old| old.route.as_deref());
+                                !route.references_valid(previous, |id| ids.contains(&id))
+                            })
                 }) {
                     return Err(EngineError::InvalidEntity { id: bad.id });
                 }
@@ -693,6 +719,19 @@ impl<M: CameraModel> Engine<M> {
                     events.push(Event::VisibilityChanged { hidden: vec![] });
                 }
                 Ok(events)
+            }
+            Command::SetConnectionTolerance { metres } => {
+                if !metres.is_finite() || *metres < 0.0 {
+                    return Err(invalid(
+                        "connection tolerance must be finite and non-negative",
+                    ));
+                }
+                if self.scene.connection_tolerance() == *metres {
+                    return Ok(vec![]);
+                }
+                self.scene.set_connection_tolerance(*metres);
+                self.dirty = true;
+                Ok(vec![Event::ConnectionToleranceChanged { metres: *metres }])
             }
             Command::SetRoute { id, route } => {
                 let run = self

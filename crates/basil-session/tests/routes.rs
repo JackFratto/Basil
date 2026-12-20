@@ -153,3 +153,111 @@ fn deletion_keeps_intent_and_new_parts_do_not_take_the_missing_id() {
     assert!(s.undo().unwrap());
     assert_eq!(path(s.engine(), TRAY).end, route.end);
 }
+
+#[test]
+fn undo_restores_a_route_even_when_its_component_is_still_missing() {
+    for remove in [
+        Command::RemoveEntities { ids: vec![TRAY] },
+        Command::SetRoute {
+            id: TRAY,
+            route: None,
+        },
+    ] {
+        let mut s = cafe(DVec3::ZERO);
+        s.edit(
+            "Delete outlet",
+            &[Command::RemoveEntities { ids: vec![OUTLET] }],
+        )
+        .unwrap();
+        let missing = s.engine().scene().broken_connections();
+        assert_eq!(missing.len(), 1);
+        let tray = s.engine().scene().get(TRAY).unwrap().clone();
+        s.edit("Remove route", &[remove]).unwrap();
+        assert!(s.engine().scene().broken_connections().is_empty());
+        // A regular insertion or an inaccurate restore cannot create the missing reference.
+        for command in [
+            Command::UpsertEntities {
+                entities: vec![tray.clone()],
+            },
+            Command::RestoreEntities {
+                entities: vec![tray],
+                missing: vec![SINK],
+            },
+        ] {
+            assert!(s.dispatch(&command).is_err());
+            assert!(s.engine().scene().broken_connections().is_empty());
+        }
+        assert!(s.undo().unwrap());
+        assert_eq!(s.engine().scene().broken_connections(), missing);
+        assert!(s.undo().unwrap());
+        assert!(s.engine().scene().broken_connections().is_empty());
+        assert!(s.redo().unwrap());
+        assert_eq!(s.engine().scene().broken_connections(), missing);
+    }
+}
+
+#[test]
+fn project_tolerance_is_serializable_undoable_and_independent() {
+    let mut s = cafe(SURVEY_OFFSET);
+    let baseline = s.engine().scene().clone();
+    let other = cafe(DVec3::ZERO);
+    let legacy = serde_json::to_value(&baseline).unwrap();
+    assert!(legacy.get("connection_tolerance").is_none());
+    let restored: basil_core::Scene = serde_json::from_value(legacy).unwrap();
+    assert_eq!(restored.connection_tolerance(), 0.0);
+    for metres in [-0.1, f64::NAN, f64::INFINITY] {
+        assert!(
+            s.dispatch(&Command::SetConnectionTolerance { metres })
+                .is_err()
+        );
+        assert_eq!(s.engine().scene(), &baseline);
+    }
+    let change = Command::SetConnectionTolerance { metres: 0.005 };
+    s.edit("Change gap limit", std::slice::from_ref(&change))
+        .unwrap();
+    assert!(s.dispatch(&change).unwrap().is_empty());
+    assert_eq!(s.engine().scene().connection_tolerance(), 0.005);
+    assert_eq!(other.engine().scene().connection_tolerance(), 0.0);
+    let mut saved = serde_json::to_value(s.engine().scene()).unwrap();
+    let restored: basil_core::Scene = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(restored.connection_tolerance(), 0.005);
+    saved["connection_tolerance"] = serde_json::json!(-1.0);
+    assert!(serde_json::from_value::<basil_core::Scene>(saved).is_err());
+    assert!(s.undo().unwrap());
+    assert_eq!(s.engine().scene(), &baseline);
+    assert!(s.redo().unwrap());
+    assert_eq!(s.engine().scene().connection_tolerance(), 0.005);
+    assert_eq!(s.engine().scene().entities(), baseline.entities());
+}
+
+#[test]
+fn reading_breaks_leaves_repair_undo_and_redo_intact() {
+    let mut s = cafe(DVec3::ZERO);
+    s.edit(
+        "Move sink",
+        &[Command::MoveEntities {
+            ids: vec![SINK],
+            delta: DVec3::X,
+        }],
+    )
+    .unwrap();
+    let breaks = s.engine().scene().broken_connections();
+    assert_eq!(breaks.len(), 1);
+    let mut route = path(s.engine(), WASTE).clone();
+    route.end.point += DVec3::X;
+    s.edit(
+        "Repair waste",
+        &[Command::SetRoute {
+            id: WASTE,
+            route: Some(route),
+        }],
+    )
+    .unwrap();
+    assert!(s.engine().scene().broken_connections().is_empty());
+    assert!(s.undo().unwrap());
+    assert_eq!(s.engine().scene().broken_connections(), breaks);
+    assert_eq!(s.undo_label(), Some("Move sink"));
+    assert_eq!(s.redo_label(), Some("Repair waste"));
+    assert!(s.redo().unwrap());
+    assert!(s.engine().scene().broken_connections().is_empty());
+}

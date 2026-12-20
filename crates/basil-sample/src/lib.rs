@@ -878,7 +878,9 @@ fn site_around(entities: &[Entity]) -> Terrain {
 #[cfg(test)]
 mod cafe_tests {
     use super::*;
-    use basil_core::{Command, Engine, EntityPatch, EntityPose, Scene};
+    use basil_core::{
+        BrokenConnection, Command, Engine, EntityPatch, EntityPose, RouteSide, Scene,
+    };
 
     const WASTE_RUN: EntityId = EntityId(5);
     const CABLE_TRAY: EntityId = EntityId(6);
@@ -1018,6 +1020,136 @@ mod cafe_tests {
             for (fixture, run) in contacts(engine.scene()) {
                 assert!(fixture.distance(run) < EPS);
             }
+        }
+    }
+
+    #[test]
+    fn cafe_broken_connections_follow_intent_through_one_repair() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let mut engine = load(offset);
+            let original = engine.scene().clone();
+            assert!(original.broken_connections().is_empty());
+            let assembly = vec![COUNTER, SINK, OUTLET];
+            engine
+                .dispatch(&Command::MoveEntities {
+                    ids: assembly.clone(),
+                    delta: DVec3::X,
+                })
+                .unwrap();
+            let moved = engine.scene().clone();
+            let reports = engine.scene().broken_connections();
+            assert_eq!(reports.len(), 2);
+            for (b, (run, component)) in reports
+                .iter()
+                .zip([(WASTE_RUN, SINK), (CABLE_TRAY, OUTLET)])
+            {
+                assert_eq!(
+                    (b.run, b.side, b.component),
+                    (run, RouteSide::End, component)
+                );
+                assert!((b.gap.unwrap() - 1.0).abs() < EPS);
+            }
+            assert_eq!(engine.scene(), &moved);
+
+            // A different sink at the old contact cannot stand in for the intended one.
+            let mut other = original.get(SINK).unwrap().clone();
+            other.id = EntityId(10);
+            engine
+                .dispatch(&Command::UpsertEntities {
+                    entities: vec![other],
+                })
+                .unwrap();
+            assert_eq!(engine.scene().broken_connections(), reports);
+            engine
+                .dispatch(&Command::RemoveEntities {
+                    ids: vec![EntityId(10)],
+                })
+                .unwrap();
+
+            let initial = original.get(WASTE_RUN).unwrap().route.as_deref().unwrap();
+            let mut repair = initial.clone();
+            repair.end.point += DVec3::X;
+            let set = |route| Command::SetRoute {
+                id: WASTE_RUN,
+                route: Some(route),
+            };
+            engine.dispatch(&set(repair)).unwrap();
+            assert_eq!(engine.scene().broken_connections(), reports[1..]);
+            engine.dispatch(&set(initial.clone())).unwrap();
+            assert_eq!(engine.scene(), &moved);
+            engine
+                .dispatch(&Command::MoveEntities {
+                    ids: assembly,
+                    delta: -DVec3::X,
+                })
+                .unwrap();
+            assert!(engine.scene().broken_connections().is_empty());
+
+            let sink = original.get(SINK).unwrap().clone();
+            engine
+                .dispatch(&Command::RemoveEntities { ids: vec![SINK] })
+                .unwrap();
+            assert_eq!(
+                engine.scene().broken_connections(),
+                [BrokenConnection {
+                    run: WASTE_RUN,
+                    side: RouteSide::End,
+                    component: SINK,
+                    gap: None,
+                }]
+            );
+            engine
+                .dispatch(&Command::UpsertEntities {
+                    entities: vec![sink],
+                })
+                .unwrap();
+            assert!(engine.scene().broken_connections().is_empty());
+        }
+    }
+
+    #[test]
+    fn cafe_tolerance_is_inclusive_at_both_offsets() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let mut engine = load(offset);
+            let initial = engine.scene().get(SINK).unwrap().pose();
+            for (metres, gap, broken) in [
+                (0.0, 0.0, false),
+                (0.0, 0.000_001, true),
+                (0.001, 0.000_999, false),
+                (0.001, 0.001, false),
+                (0.001, 0.001_001, true),
+            ] {
+                engine
+                    .dispatch(&Command::SetConnectionTolerance { metres })
+                    .unwrap();
+                let mut pose = initial;
+                pose.origin.y += gap;
+                engine
+                    .dispatch(&Command::SetPose { id: SINK, pose })
+                    .unwrap();
+                let warnings = engine.scene().broken_connections();
+                assert_eq!(warnings.len(), usize::from(broken), "{offset:?} at {gap}");
+                if broken {
+                    assert_eq!(warnings[0].component, SINK);
+                    assert!((warnings[0].gap.unwrap() - gap).abs() < EPS);
+                }
+            }
+            engine
+                .dispatch(&Command::SetPose {
+                    id: SINK,
+                    pose: initial,
+                })
+                .unwrap();
+            engine
+                .dispatch(&Command::SetConnectionTolerance { metres: 0.0 })
+                .unwrap();
+            engine
+                .dispatch(&Command::MoveEntities {
+                    ids: vec![EntityId(3), WASTE_RUN, SINK],
+                    delta: DVec3::new(1.0, 0.3, 0.2),
+                })
+                .unwrap();
+            assert!(engine.scene().broken_connections().is_empty());
         }
     }
 
