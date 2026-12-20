@@ -19,6 +19,10 @@ expose Basil's existing commands as tools that any model can call.
    first.
 3. No model provider's SDK goes into `basil-core`, `basil-render` or `basil-session`. A host
    may offer a model picker, and credentials stay with the user.
+4. Each collaborator can connect their own agent. Basil detects broken connections
+   independently of AI. A connected agent automatically proposes a repair. The
+   proposal is a preview until the person accepts it, optionally after edits.
+   Declining leaves the project unchanged and manual repair remains available.
 
 ## Consequences
 
