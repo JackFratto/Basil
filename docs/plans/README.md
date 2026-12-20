@@ -35,3 +35,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   itself, proven with a benchmark (approved; implemented, awaiting review)
 - [Draw tool](active/draw-tool.md): shape floors, roofs and structure in three clicks on a
   snapping grid, Esc to cancel (implemented at the user's request; plan awaiting approval)
+
+## Done
+
+- [Editable service routes](done/service-routes.md) covers editing a path, setting the
+  scene tolerance and checking for broken connections (LAYOUT-05 through LAYOUT-07).

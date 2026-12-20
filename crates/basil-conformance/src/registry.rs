@@ -303,6 +303,13 @@ pub const INVARIANTS: &[Invariant] = &[
         "Stretching a beam to meet a column must not pull its other end away from the column it already meets."
     ),
     inv!(
+        "CON-001",
+        Engine,
+        "con_001_only_broken_intended_contacts",
+        "An attached end is broken when its component is missing or its world gap exceeds the scene tolerance (default zero), allowing for floating-point roundoff. Reading the report changes nothing. It lists runs in ID order, start before end, including at survey offsets.",
+        "Moving a fixture must reveal its disconnected service even if a different component is nearby."
+    ),
+    inv!(
         "SYS-001",
         Engine,
         "sys_001_systems_are_unique_and_valid",

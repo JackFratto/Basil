@@ -229,6 +229,14 @@ impl Change {
     /// restored by id. `None` if nothing changed.
     fn between(label: &str, before: &Scene, after: &Scene) -> Option<Change> {
         let (mut undo, mut redo) = (Vec::new(), Vec::new());
+        if before.connection_tolerance() != after.connection_tolerance() {
+            undo.push(Command::SetConnectionTolerance {
+                metres: before.connection_tolerance(),
+            });
+            redo.push(Command::SetConnectionTolerance {
+                metres: after.connection_tolerance(),
+            });
+        }
         if before.systems() != after.systems() {
             undo.push(Command::SetSystems {
                 systems: before.systems().to_vec(),
@@ -260,11 +268,18 @@ impl Change {
             .filter(|e| after.get(e.id).is_some_and(|a| a != *e))
             .map(|e| e.id)
             .collect();
-        let pick = |scene: &Scene, ids: &[&[EntityId]]| -> Vec<Entity> {
-            ids.iter()
+        let restore = |scene: &Scene, ids: &[&[EntityId]]| {
+            let entities: Vec<_> = ids
+                .iter()
                 .flat_map(|ids| ids.iter())
                 .filter_map(|id| scene.get(*id).cloned())
-                .collect()
+                .collect();
+            let missing = scene.missing_route_targets(&entities);
+            if missing.is_empty() {
+                Command::UpsertEntities { entities }
+            } else {
+                Command::RestoreEntities { entities, missing }
+            }
         };
         // Removals first, then one upsert (so restored links find their elements).
         if !added.is_empty() {
@@ -276,14 +291,10 @@ impl Change {
             });
         }
         if !changed.is_empty() || !removed.is_empty() {
-            undo.push(Command::UpsertEntities {
-                entities: pick(before, &[&removed, &changed]),
-            });
+            undo.push(restore(before, &[&removed, &changed]));
         }
         if !changed.is_empty() || !added.is_empty() {
-            redo.push(Command::UpsertEntities {
-                entities: pick(after, &[&added, &changed]),
-            });
+            redo.push(restore(after, &[&added, &changed]));
         }
         (!undo.is_empty()).then(|| Change {
             label: label.into(),
@@ -456,6 +467,7 @@ impl Session {
                     | Event::EntitiesMoved { .. }
                     | Event::GroupsChanged { .. }
                     | Event::SystemsChanged { .. }
+                    | Event::ConnectionToleranceChanged { .. }
             )
         });
         if events
@@ -2242,14 +2254,11 @@ impl Session {
         verb: &str,
     ) -> Result<EntityId, EngineError> {
         let scene = self.engine.scene();
-        let id = EntityId(
-            scene
-                .entities()
-                .iter()
-                .map(|e| e.id.0 + 1)
-                .max()
-                .unwrap_or(1),
-        );
+        let id = scene
+            .next_entity_id()
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "no more entity IDs".into(),
+            })?;
         let name = (1..=scene.entities().len() + 1)
             .map(|n| format!("{} {n}", asset.name))
             .find(|n| !scene.entities().iter().any(|e| e.name == *n))
@@ -2376,14 +2385,11 @@ impl Session {
             return Ok(None);
         };
         let scene = self.engine.scene();
-        let id = EntityId(
-            scene
-                .entities()
-                .iter()
-                .map(|e| e.id.0 + 1)
-                .max()
-                .unwrap_or(1),
-        );
+        let id = scene
+            .next_entity_id()
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "no more entity IDs".into(),
+            })?;
         // "Doorway 1" → "Doorway 2"; "Roof plant" → "Roof plant 2".
         let base = match source.name.rsplit_once(' ') {
             Some((b, n))

@@ -37,8 +37,8 @@ pub use hull::{Hull, convex_hull};
 pub use input::{InputBindings, InputEvent, Modifiers, PointerButton};
 pub use manipulator::{Edit, Handle, Manipulator, Tool};
 pub use scene::{
-    Appearance, Entity, EntityId, EntityPatch, Geometry, Group, GroupId, Pose, Predecessor,
-    PropertyValue, Scene, System, props,
+    Appearance, Attachment, BrokenConnection, Entity, EntityId, EntityPatch, Geometry, Group,
+    GroupId, Pose, Predecessor, PropertyValue, Route, RouteEnd, RouteSide, Scene, System, props,
 };
 pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};

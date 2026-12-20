@@ -123,6 +123,23 @@ The root URL and unknown sample names open the original three-storey project.
    Scrub from March 8 to 9 to see both runs in place before the counter.
    Undo twice to return the counter to March 4.
 
+### Check the café connections in Rust
+
+Each run owns an optional `Route`. Pass `Command::SetRoute` the run ID and
+the complete path in local metres. Each end names its intended component
+and a point in that component's frame. Editing bends preserves the run's
+system and installation links. The viewer still draws the straight boxes.
+
+`engine.scene().broken_connections()` reports gaps in metres for the full
+design, ordered by run ID and then start before end. A missing component
+has no measurable gap. The scene defaults to exact contact within numerical
+precision. For example, `Command::SetConnectionTolerance { metres: 0.001 }`
+allows gaps up to and including 1 mm in this scene. This is a model review
+setting. It cannot establish installation or code compliance.
+
+Run `cargo test -p basil-sample cafe_broken_connections` to replay the
+one-metre move, repair the waste connection alone, then restore both runs.
+
 ### Viewer controls
 
 | Input | Action |

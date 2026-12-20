@@ -19,6 +19,8 @@
 #[cfg(feature = "suite")]
 pub mod camera;
 #[cfg(feature = "suite")]
+pub mod connections;
+#[cfg(feature = "suite")]
 pub mod engine;
 pub mod fixtures;
 pub mod registry;
@@ -260,6 +262,10 @@ macro_rules! engine_conformance {
         #[test]
         fn scl_001_scaling_moves_one_face() {
             $crate::snap::scl_001(&$model)
+        }
+        #[test]
+        fn con_001_only_broken_intended_contacts() {
+            $crate::connections::con_001(&$model)
         }
         #[test]
         fn sys_001_systems_are_unique_and_valid() {
