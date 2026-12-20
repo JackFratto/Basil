@@ -131,7 +131,7 @@ sets it to `Done`.
 |---|---|---|---|---|---|
 | [LAYOUT-01](layout.md#layout-01-build-a-small-café-sample) | Build a small café sample | agent-ready | S | none | Done (#15) |
 | [LAYOUT-02](layout.md#layout-02-replay-the-counter-move-through-core-commands) | Replay the counter move through core commands | agent-ready | S | LAYOUT-01 | Done (#15) |
-| [LAYOUT-03](layout.md#layout-03-open-the-café-in-the-viewer) | Open the café in the viewer | agent-ready | S | LAYOUT-01 | Todo |
+| [LAYOUT-03](layout.md#layout-03-open-the-café-in-the-viewer) | Open the café in the viewer | agent-ready | S | LAYOUT-01 | Done (#16) |
 | [LAYOUT-04](layout.md#layout-04-replay-the-café-installation-decision-in-chrome) | Replay the café installation decision in Chrome | agent-ready | S | LAYOUT-02, LAYOUT-03 | Todo |
 | [LAYOUT-05](layout.md#layout-05-plan-editable-service-connections) | Plan editable service connections | needs-plan | S | none | Todo |
 | [LAYOUT-06](layout.md#layout-06-edit-a-service-path-through-commands) | Edit a service path through commands | agent-ready | M | LAYOUT-05 | Todo |

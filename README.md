@@ -100,6 +100,11 @@ cargo xtask setup   # installs wasm-bindgen-cli (matching Cargo.lock) and trunk;
 cargo xtask dev     # http://localhost:5173 with live reload
 ```
 
+Open the [café sample](http://localhost:5173/?sample=cafe) with the dev server
+running. Append `?sample=cafe` to a deployed viewer URL for the same scene.
+The café opens on the last installation day. Click the sink to see its system.
+The root URL and unknown sample names open the original three-storey project.
+
 ### Viewer controls
 
 | Input | Action |

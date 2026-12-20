@@ -147,6 +147,10 @@ fn sweep_profiles() {
 }
 
 async fn open() -> Page {
+    open_at("").await
+}
+
+async fn open_at(query: &str) -> Page {
     sweep_profiles();
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -206,7 +210,7 @@ async fn open() -> Page {
             );
         }
     };
-    driver.goto(base_url()).await.unwrap();
+    driver.goto(format!("{}{query}", base_url())).await.unwrap();
     let page = Page { driver, profile };
     assert_eq!(
         page.js("return matchMedia('(hover: hover) and (pointer: fine)').matches")
@@ -431,6 +435,49 @@ async fn boots_and_renders_a_non_blank_frame() {
         page.driver.screenshot_as_png().await.unwrap(),
     )
     .unwrap();
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn cafe_opens_complete_and_scrubs_back_before_installation() {
+    let page = open_at("?sample=cafe").await;
+    assert_eq!(page.count().await, 9);
+    page.save_screenshot("cafe-open.png").await;
+    page.select_by_click("Sink").await;
+    page.frames(2).await;
+    let tip = page.text("tooltip").await;
+    assert!(
+        tip.contains("Sink") && tip.contains("Sanitary waste"),
+        "{tip}"
+    );
+    page.save_screenshot("cafe-sink.png").await;
+    // Two days before the fixtures, both runs are installed and the counter isn't.
+    let ruler = page.ruler().await;
+    for _ in 0..2 {
+        ruler.send_keys(Key::Left).await.unwrap();
+    }
+    page.frames(2).await;
+    assert_eq!(page.count().await, 6);
+    assert!(page.text("tooltip").await.contains("Not yet installed"));
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn unknown_sample_keeps_the_default_project_and_camera() {
+    let page = open().await;
+    let camera = page.observe().await;
+    let time = page.hook("time()").await;
+    let groups = page.group_names().await;
+    page.driver
+        .goto(format!("{}?sample=other#sample=cafe", base_url()))
+        .await
+        .unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.observe().await, camera);
+    assert_eq!(page.hook("time()").await, time);
+    assert_eq!(page.group_names().await, groups);
     page.close().await;
 }
 
