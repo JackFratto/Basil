@@ -173,7 +173,7 @@ sets it to `Done`.
 | [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |
 | [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Done (#19) |
 | [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Todo |
-| [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Todo |
+| [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Done (#21) |
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-06](save.md) | Open a file by dropping it on the viewport | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-07](save.md) | Expose save and load in the JavaScript API | agent-ready | S | SAVE-02 | Todo |
