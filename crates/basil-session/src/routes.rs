@@ -51,6 +51,23 @@ fn contact_and_neighbor(path: &Route, side: RouteSide) -> (RouteEnd, Vec3) {
     }
 }
 
+pub(super) fn target_point(run: &Entity, part: &Entity, at: Vec3) -> Vec3 {
+    // Subtract the origins first to retain precision at survey coordinates.
+    run.rotation.inverse() * ((part.origin - run.origin) + part.rotation * at)
+}
+
+pub(super) fn valid_segments(route: &Route) -> bool {
+    let mut previous = route.start.point;
+    for &p in route.bends.iter().chain(std::iter::once(&route.end.point)) {
+        let length = p.distance(previous);
+        if !length.is_finite() || length < 1e-8 {
+            return false;
+        }
+        previous = p;
+    }
+    true
+}
+
 impl Session {
     pub fn broken_connections(&self) -> &[BrokenConnection] {
         self.breaks
@@ -73,10 +90,9 @@ impl Session {
         let path = run.route.as_ref().ok_or_else(|| invalid("Missing route"))?;
         let (end, neighbor) = contact_and_neighbor(path, side);
         let attach = end.attach.ok_or_else(|| invalid("No intended contact"))?;
-        let target = scene.get(attach.entity).map(|part| {
-            // Subtract the origins first to retain precision at survey coordinates.
-            run.rotation.inverse() * ((part.origin - run.origin) + part.rotation * attach.at)
-        });
+        let target = scene
+            .get(attach.entity)
+            .map(|part| target_point(run, part, attach.at));
         let tool = RouteTool::Repair { warning, target };
         let vp = self.engine.viewport();
         let [l, t, r, b] = self.engine.insets().free(&vp);
@@ -218,12 +234,8 @@ impl Session {
             .selected_run()
             .ok_or_else(|| invalid("Select a service run"))?
             .id;
-        let mut previous = route.start.point;
-        for &p in route.bends.iter().chain(std::iter::once(&route.end.point)) {
-            if p.distance(previous) < 1e-8 {
-                return Err(invalid("Route points must be distinct"));
-            }
-            previous = p;
+        if !valid_segments(&route) {
+            return Err(invalid("Route points must be finite and distinct"));
         }
         self.edit(
             label,

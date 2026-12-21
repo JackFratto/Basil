@@ -141,7 +141,7 @@ sets it to `Done`.
 | [LAYOUT-10](layout.md#layout-10-round-trip-the-café-connections) | Round-trip the café connections | agent-ready | S | LAYOUT-07, SAVE-02 | Done (#19) |
 | [LAYOUT-11](layout.md#layout-11-plan-the-personal-agent-connection) | Plan the personal agent connection | needs-plan | S | none | Done (#19) |
 | [LAYOUT-12](layout.md#layout-12-connect-a-personal-agent-to-the-live-session) | Connect a personal agent to the live session | agent-ready | M | LAYOUT-11, LAYOUT-10 | Done (#19) |
-| [LAYOUT-13](layout.md#layout-13-request-a-repair-when-a-connection-breaks) | Request a repair when a connection breaks | agent-ready | M | LAYOUT-12, LAYOUT-07 | Todo |
+| [LAYOUT-13](layout.md#layout-13-request-a-repair-when-a-connection-breaks) | Request a repair when a connection breaks | agent-ready | M | LAYOUT-12, LAYOUT-07 | Done (#19) |
 | [LAYOUT-14](layout.md#layout-14-review-a-proposed-repair-in-the-viewer) | Review a proposed repair in the viewer | agent-ready | M | LAYOUT-09, LAYOUT-13 | Todo |
 | [LAYOUT-15](layout.md#layout-15-replay-the-café-with-mixed-editing) | Replay the café with mixed editing | agent-ready | S | LAYOUT-04, LAYOUT-14, LAYOUT-10, SAVE-04 | Todo |
 | [LAYOUT-16](layout.md#layout-16-observe-a-café-review-with-trades) | Observe a café review with trades | person | S | LAYOUT-04 | Todo |

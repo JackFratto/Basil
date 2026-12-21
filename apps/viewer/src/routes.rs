@@ -82,6 +82,15 @@ fn warnings(s: &Session, root: &Element) {
             ],
         );
         append(&list, &[&row]);
+        if let Some((_, state)) = s.proposal(warning) {
+            use basil_web::session::agent::Proposal;
+            let label = match state {
+                Proposal::Waiting => "Asking your agent…",
+                Proposal::Unavailable => "No suggestion. Select the gap to repair manually.",
+                Proposal::Ready(_) => "Suggestion ready",
+            };
+            append(&list, &[&create("span", "suggestion", label)]);
+        }
     }
     append(root, &[&list]);
 }

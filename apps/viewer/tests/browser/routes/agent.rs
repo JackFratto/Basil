@@ -72,6 +72,7 @@ impl Adapter {
             match req["type"].as_str().unwrap_or_default() {
                 "hello" => json!({"version":1}),
                 "move" => json!({"id":req["id"],"delta":[1,0,0]}),
+                "repair" => json!({"id":req["id"],"bends":[[0,0,0],[req["target"][0],0,0]]}),
                 _ => Value::Null,
             }
             .to_string()
@@ -155,5 +156,42 @@ async fn cafe_agent_confirms_move_undo_and_handoff() {
     page.click_css("#agent-off").await;
     page.click_css("#redo").await;
     assert_eq!(page.run_data("Sink").await, moved);
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn cafe_agent_receives_two_breaks_once_without_editing() {
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    let adapter = Adapter::start();
+    let original = page.run_data("Waste run").await;
+    let tray = page.run_data("Cable tray").await;
+    page.click_css("#agent-toggle").await;
+    page.connect(&adapter).await;
+    page.click_css("#agent-toggle").await;
+    page.move_counter_one_metre().await;
+    page.press(ESCAPE).await;
+    page.await_text("route-tools", "Suggestion ready").await;
+    page.press("c").await;
+    page.frames(5).await;
+    let mut requests = adapter.requests("repair");
+    requests.sort_by_key(|r| r["run"].as_u64());
+    assert_eq!(requests.len(), 2);
+    for (request, run, component) in [(&requests[0], 5, 8), (&requests[1], 6, 9)] {
+        assert_eq!(request["run"], run);
+        assert_eq!(request["side"], "end");
+        assert_eq!(request["component"], component);
+        assert_eq!(request["end"], json!([0., -0.6, 0.]));
+        assert_eq!(request["bends"], json!([[0., 0., 0.]]));
+        let target: DVec3 = serde_json::from_value(request["target"].clone()).unwrap();
+        assert!(target.distance(DVec3::new(1., -0.6, 0.)) < 1e-10);
+        assert!(request.get("properties").is_none());
+    }
+    assert_eq!(page.run_data("Waste run").await, original);
+    assert_eq!(page.run_data("Cable tray").await, tray);
+    page.save_screenshot("agent-requests.png").await;
+    page.click_css("#undo").await;
+    assert_eq!(page.text("route-tools").await, "");
+    assert_eq!(adapter.requests("repair").len(), 2);
     page.close().await;
 }

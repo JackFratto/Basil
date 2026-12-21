@@ -48,3 +48,5 @@
 #route-tools .labels { display: grid; gap: 2px; white-space: normal; overflow-wrap: anywhere; }
 #route-tools .labels span { color: #64564e; font-weight: 400; font-size: 11px; }
 #route-tools .distance { color: #94340b; font: 600 12px var(--mono); }
+
+#route-tools .suggestion { color: #0b5263; font-size: 11px; padding: 0 2px 4px; }

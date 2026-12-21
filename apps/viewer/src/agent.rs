@@ -57,6 +57,19 @@ struct Bridge {
 }
 
 impl Bridge {
+    fn request_repairs(&self, viewer: &WebViewer) {
+        let Some(port) = self.port.get() else { return };
+        for request in viewer.update(basil_web::Session::repair_requests) {
+            let v = viewer.clone();
+            spawn_local(async move {
+                let reply = post::<basil_web::session::agent::RepairReply>(port, &request)
+                    .await
+                    .ok();
+                v.update(|s| s.receive_repair(request.id, reply));
+            });
+        }
+    }
+
     fn sync(&self, v: &WebViewer) {
         let s = v.session();
         let active = s.agent_connected();
@@ -122,6 +135,7 @@ impl Bridge {
                     }
                     if hello.ok() == Some(json!({"version":1})) {
                         viewer.update(|s| s.set_agent_connected(true));
+                        bridge.request_repairs(&viewer);
                     } else {
                         bridge.port.set(None);
                         bridge
@@ -202,6 +216,7 @@ pub fn install(viewer: &WebViewer) -> Listener {
         if dirty.replace(false) && v.session().agent_connected() {
             frame.notice.set("");
             frame.sync(&v);
+            frame.request_repairs(&v);
         }
     });
     let v = viewer.clone();

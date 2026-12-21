@@ -516,6 +516,7 @@ impl Session {
         }
         if edited {
             self.breaks.take();
+            self.agent.invalidate_repairs(self.engine.scene());
             self.dismiss_agent_move();
             self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
