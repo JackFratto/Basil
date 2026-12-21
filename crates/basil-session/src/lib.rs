@@ -25,12 +25,14 @@
 //! engine [`Event`]s, finished [`Edit`]s, and which session state [`Changes`]d.
 
 pub mod action;
+pub mod agent;
 pub mod annotate;
 pub mod blueprint;
 pub mod catalog;
 pub mod describe;
 pub mod draw;
 pub mod kind;
+pub mod project;
 pub mod routes;
 pub mod select;
 pub mod sequence;
@@ -324,6 +326,7 @@ struct Playback {
 /// See the [crate docs](crate).
 pub struct Session {
     engine: Engine,
+    agent: agent::Connection,
     view: FrameOptions,
     /// The selected elements, in the order they were picked.
     selected: Vec<EntityId>,
@@ -380,6 +383,7 @@ impl Session {
     pub fn with_engine(engine: Engine) -> Self {
         Session {
             engine,
+            agent: agent::Connection::default(),
             view: FrameOptions::default(),
             selected: Vec::new(),
             marquee: None,
@@ -512,6 +516,8 @@ impl Session {
         }
         if edited {
             self.breaks.take();
+            self.agent.invalidate_repairs(self.engine.scene());
+            self.dismiss_agent_move();
             self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
                 self.history = History::default();
@@ -933,6 +939,7 @@ impl Session {
     }
 
     fn set_selection(&mut self, ids: Vec<EntityId>) {
+        self.dismiss_agent_move();
         self.cancel_route();
         if !ids.is_empty() && self.group.take().is_some() {
             self.hull = None;
@@ -1715,6 +1722,10 @@ impl Session {
             Action::CancelRoute => self.cancel_route(),
             Action::PreviewRouteRepair { run, side } => self.preview_repair(*run, *side)?,
             Action::ReconnectRoute => self.reconnect_route()?,
+            Action::ReviewRepair { ticket } => self.review_repair(*ticket)?,
+            Action::AdjustRepair { index } => self.adjust_repair(*index)?,
+            Action::AcceptRepair { ticket } => self.accept_repair(*ticket)?,
+            Action::DeclineRepair { ticket } => self.decline_repair(*ticket)?,
             Action::ClearSelection if self.routing.is_some() => self.cancel_route(),
             Action::ClearSelection => {
                 if self.placing.is_some() {

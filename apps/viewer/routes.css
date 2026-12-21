@@ -1,3 +1,24 @@
+#agent { padding: 4px; font-size: 12px; }
+#agent button { padding: 5px 9px; }
+#agent-toggle[aria-expanded="true"], #agent-apply, #agent-connect {
+  background: #164d58; color: white; border-color: #123e47;
+}
+#agent-toggle.connected::before {
+  content: ""; display: inline-block; background: #42b991;
+  width: 7px; height: 7px; border-radius: 50%; margin-right: 6px;
+}
+#agent-card {
+  position: absolute; z-index: 4; top: calc(100% + 8px); right: 0;
+  width: 252px; background: var(--panel); border: 1px solid var(--tile-border);
+  border-radius: var(--radius); box-shadow: var(--tile-shadow); padding: 12px;
+}
+#agent-card strong { font-size: 14px; }
+#agent-card p { margin: 6px 0 10px; line-height: 1.45; color: #42535a; overflow-wrap: anywhere; }
+#agent-card p:empty { display: none; }
+#agent-card input { width: 65px; margin: 0 4px; padding: 5px; }
+#agent-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
+#agent-card [hidden] { display: none; }
+
 /* Scoped to the route card below the existing tools. */
 #route-tools {
   position: absolute; z-index: 2; left: 0; top: calc(100% + 8px);
@@ -27,3 +48,15 @@
 #route-tools .labels { display: grid; gap: 2px; white-space: normal; overflow-wrap: anywhere; }
 #route-tools .labels span { color: #64564e; font-weight: 400; font-size: 11px; }
 #route-tools .distance { color: #94340b; font: 600 12px var(--mono); }
+
+#route-tools .suggestion { color: #0b5263; font-size: 11px; padding: 0 2px 4px; }
+
+#route-tools .review {
+  background: #e5f3f5; color: #124958; border: 1px solid #a9cdd1;
+  margin-bottom: 5px; text-align: left;
+}
+#route-tools .review:hover { background: #d3ecef; }
+#route-tools .adjustments {
+  display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 5px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--tile-border);
+}

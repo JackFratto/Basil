@@ -1,6 +1,9 @@
 //! Chrome proof through the existing café controls, with read-only observations.
 use super::*;
 
+#[path = "routes/agent.rs"]
+mod agent;
+
 impl Page {
     pub(super) async fn move_counter_one_metre(&self) {
         // A left-to-right window encloses the three parts without catching either run.

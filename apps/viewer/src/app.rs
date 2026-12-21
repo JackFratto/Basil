@@ -464,8 +464,12 @@ pub async fn run() -> Result<(), String> {
                 blueprint.render();
             }
             if poses && !model {
-                // A scale drag: the editor's size fields follow, without rebuilding it.
-                panel.sync_size();
+                if v.is_editing() {
+                    panel.sync_size();
+                } else {
+                    // A completed translation also changes the read-only position.
+                    panel.render_detail();
+                }
             }
         });
     }
@@ -566,6 +570,7 @@ pub async fn run() -> Result<(), String> {
     panel.update_history();
 
     let mut listeners = Vec::new();
+    listeners.push(crate::agent::install(&viewer));
     let perform = |action: Action| {
         let v = viewer.clone();
         move || report(v.perform(&action))

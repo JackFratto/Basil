@@ -13,6 +13,13 @@ fn button(key: &str, label: &str, class: &str) -> Element {
     )
 }
 
+fn proposal_button(key: &str, label: &str, class: &str, ticket: u32) -> Element {
+    with(
+        button(key, label, class),
+        &[("data-ticket", &ticket.to_string())],
+    )
+}
+
 fn swatch(s: &Session, run: &Entity) -> Element {
     let color = run
         .text(props::SYSTEM)
@@ -82,6 +89,24 @@ fn warnings(s: &Session, root: &Element) {
             ],
         );
         append(&list, &[&row]);
+        if let Some((ticket, state)) = s.proposal(warning) {
+            use basil_web::session::agent::Proposal;
+            let label = match state {
+                Proposal::Waiting => "Asking your agent…",
+                Proposal::Unavailable => "No suggestion. Select the gap to repair manually.",
+                Proposal::Declined => "Declined · Select the gap to repair manually.",
+                Proposal::Ready(_) => {
+                    let review = proposal_button("review", "Review suggestion", "review", ticket);
+                    let _ = review.set_attribute(
+                        "aria-label",
+                        &format!("Review suggestion for {}", run.name),
+                    );
+                    append(&list, &[&review]);
+                    continue;
+                }
+            };
+            append(&list, &[&create("span", "suggestion", label)]);
+        }
     }
     append(root, &[&list]);
 }
@@ -108,6 +133,57 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
                 format!("{} → {}", name(path.start.attach), name(path.end.attach))
             } else {
                 "Connect two components through this run.".into()
+            }
+        }
+        Some(RouteTool::Review {
+            ticket,
+            warning,
+            path,
+            moving,
+            modified,
+        }) => {
+            let state = if *modified {
+                "Adjusted"
+            } else {
+                "Agent suggestion"
+            };
+            meta = format!("{state} · {} gap", distance(warning.gap));
+            if let Some(index) = moving {
+                format!(
+                    "Click in the view to place bend {} at the same height. The original route stays in place.",
+                    index + 1
+                )
+            } else {
+                let bends = create("div", "adjustments", "");
+                for i in 0..path.bends.len().max(1) {
+                    let label = if path.bends.is_empty() {
+                        "Add bend".into()
+                    } else {
+                        format!("Move bend {}", i + 1)
+                    };
+                    let b = with(
+                        button("adjust", &label, ""),
+                        &[("data-index", &i.to_string())],
+                    );
+                    append(&bends, &[&b]);
+                }
+                let accept = if *modified {
+                    "Accept changes"
+                } else {
+                    "Accept repair"
+                };
+                append(
+                    &actions,
+                    &[
+                        &bends,
+                        &proposal_button("accept", accept, "primary", *ticket),
+                        &proposal_button("decline", "Decline", "", *ticket),
+                    ],
+                );
+                format!(
+                    "Blue shows the proposed path to {}. The current route stays in place until you accept.",
+                    component(s, warning)
+                )
             }
         }
         Some(RouteTool::Repair { warning, target }) => {
@@ -140,7 +216,12 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
     };
     let active = s.route_tool().is_some();
     if active {
-        append(&actions, &[&button("cancel", "Cancel", "")]);
+        let label = if matches!(s.route_tool(), Some(RouteTool::Review { .. })) {
+            "Back"
+        } else {
+            "Cancel"
+        };
+        append(&actions, &[&button("cancel", label, "")]);
     }
     append(
         root,
@@ -217,6 +298,22 @@ pub fn install(viewer: &WebViewer) -> Listener {
                         run: EntityId(id),
                         side,
                     }
+                }
+                Some(key @ ("review" | "accept" | "decline")) => {
+                    let Some(ticket) = data_u32(&b, "ticket") else {
+                        return;
+                    };
+                    match key {
+                        "review" => Action::ReviewRepair { ticket },
+                        "accept" => Action::AcceptRepair { ticket },
+                        _ => Action::DeclineRepair { ticket },
+                    }
+                }
+                Some("adjust") => {
+                    let Some(i) = data_u32(&b, "index") else {
+                        return;
+                    };
+                    Action::AdjustRepair { index: i as usize }
                 }
                 Some("reconnect") => Action::ReconnectRoute,
                 Some("sketch") => Action::SketchRoute,

@@ -17,6 +17,13 @@ pub enum RouteTool {
     Move {
         index: usize,
     },
+    Review {
+        ticket: u32,
+        warning: BrokenConnection,
+        path: Box<Route>,
+        moving: Option<usize>,
+        modified: bool,
+    },
     Repair {
         warning: BrokenConnection,
         /// New endpoint in run-local coordinates. A deleted component has no target.
@@ -51,7 +58,136 @@ fn contact_and_neighbor(path: &Route, side: RouteSide) -> (RouteEnd, Vec3) {
     }
 }
 
+pub(super) fn target_point(run: &Entity, part: &Entity, at: Vec3) -> Vec3 {
+    // Subtract the origins first to retain precision at survey coordinates.
+    run.rotation.inverse() * ((part.origin - run.origin) + part.rotation * at)
+}
+
+pub(super) fn valid_segments(route: &Route) -> bool {
+    let mut previous = route.start.point;
+    for &p in route.bends.iter().chain(std::iter::once(&route.end.point)) {
+        let length = p.distance(previous);
+        if !length.is_finite() || length < 1e-8 {
+            return false;
+        }
+        previous = p;
+    }
+    true
+}
+
+/// Include the existing run and every preview point if any fall outside the viewport.
+fn repair_frame(
+    engine: &basil_core::Engine,
+    run: &Entity,
+    points: impl Iterator<Item = Vec3>,
+) -> Option<Command> {
+    let vp = engine.viewport();
+    let [l, t, r, b] = engine.insets().free(&vp);
+    let obs = engine.observe();
+    let mut bounds = run.world_bounds();
+    let mut reframe = false;
+    for point in points {
+        let p = world(run, point);
+        bounds = bounds.union(&Aabb::from_center_size(p, Vec3::splat(0.3)));
+        reframe |= !obs
+            .project_to_screen(p, &vp)
+            .is_some_and(|(x, y)| x > l + 12. && x < r - 12. && y > t + 12. && y < b - 12.);
+    }
+    reframe.then_some(Command::FrameBounds { bounds })
+}
+
 impl Session {
+    pub(super) fn review_repair(&mut self, ticket: u32) -> Result<(), EngineError> {
+        let (warning, path) = self
+            .broken_connections()
+            .iter()
+            .find_map(|w| {
+                let (id, crate::agent::Proposal::Ready(path)) = self.proposal(w)? else {
+                    return None;
+                };
+                (id == ticket).then(|| (*w, path.clone()))
+            })
+            .ok_or_else(|| invalid("This suggestion has expired"))?;
+        if self.is_editing() || self.engine.is_hidden(warning.run) {
+            return Err(invalid(
+                "Finish editing and show the run before reviewing it",
+            ));
+        }
+        let run = self
+            .engine
+            .scene()
+            .get(warning.run)
+            .ok_or_else(|| invalid("Missing run"))?;
+        let points = std::iter::once(path.start.point)
+            .chain(path.bends.iter().copied())
+            .chain([path.end.point]);
+        if let Some(frame) = repair_frame(&self.engine, run, points) {
+            self.dispatch(&frame)?;
+        }
+        self.select(Some(warning.run));
+        self.start_route_tool(RouteTool::Review {
+            ticket,
+            warning,
+            path,
+            moving: None,
+            modified: false,
+        });
+        Ok(())
+    }
+
+    pub(super) fn adjust_repair(&mut self, index: usize) -> Result<(), EngineError> {
+        let Some(RouteTool::Review { path, moving, .. }) = &mut self.routing else {
+            return Err(invalid("Review a suggestion first"));
+        };
+        if index >= path.bends.len().max(1) {
+            return Err(invalid("No such bend"));
+        }
+        *moving = Some(index);
+        self.route_changed();
+        Ok(())
+    }
+
+    pub(super) fn accept_repair(&mut self, ticket: u32) -> Result<(), EngineError> {
+        let Some(RouteTool::Review {
+            ticket: id,
+            warning,
+            path,
+            moving: None,
+            ..
+        }) = &self.routing
+        else {
+            return Err(invalid("Finish reviewing the suggestion first"));
+        };
+        if ticket != *id
+            || self.selection() != Some(warning.run)
+            || !matches!(self.proposal(warning), Some((current, crate::agent::Proposal::Ready(_))) if current == ticket)
+        {
+            return Err(invalid("This suggestion has expired"));
+        }
+        self.commit_route((**path).clone(), "Accept service repair")?;
+        self.select(None);
+        Ok(())
+    }
+
+    fn adjusted_path(
+        &self,
+        run: &Entity,
+        path: &Route,
+        index: usize,
+        x: f64,
+        y: f64,
+    ) -> Option<Box<Route>> {
+        let p = path.bends.get(index).copied().unwrap_or(path.start.point);
+        let point = self.bend_at(run, world(run, p).z, x, y)?;
+        let mut draft = Box::new(path.clone());
+        if draft.bends.is_empty() {
+            draft.bends.push(point);
+        } else {
+            *draft.bends.get_mut(index)? = point;
+        }
+        valid_segments(&draft).then_some(draft)
+    }
+
     pub fn broken_connections(&self) -> &[BrokenConnection] {
         self.breaks
             .get_or_init(|| self.engine.scene().broken_connections())
@@ -73,23 +209,13 @@ impl Session {
         let path = run.route.as_ref().ok_or_else(|| invalid("Missing route"))?;
         let (end, neighbor) = contact_and_neighbor(path, side);
         let attach = end.attach.ok_or_else(|| invalid("No intended contact"))?;
-        let target = scene.get(attach.entity).map(|part| {
-            // Subtract the origins first to retain precision at survey coordinates.
-            run.rotation.inverse() * ((part.origin - run.origin) + part.rotation * attach.at)
-        });
+        let target = scene
+            .get(attach.entity)
+            .map(|part| target_point(run, part, attach.at));
         let tool = RouteTool::Repair { warning, target };
-        let vp = self.engine.viewport();
-        let [l, t, r, b] = self.engine.insets().free(&vp);
-        let obs = self.engine.observe();
-        let points = [end.point, neighbor, target.unwrap_or(end.point)].map(|p| world(run, p));
-        if points.iter().any(|p| {
-            !obs.project_to_screen(*p, &vp)
-                .is_some_and(|(x, y)| x > l + 12. && x < r - 12. && y > t + 12. && y < b - 12.)
-        }) {
-            let bounds = points.iter().fold(run.world_bounds(), |bounds, &p| {
-                bounds.union(&Aabb::from_center_size(p, Vec3::splat(0.3)))
-            });
-            self.dispatch(&Command::FrameBounds { bounds })?;
+        let points = [end.point, neighbor, target.unwrap_or(end.point)];
+        if let Some(frame) = repair_frame(&self.engine, run, points.into_iter()) {
+            self.dispatch(&frame)?;
         }
         self.select(Some(id));
         self.start_route_tool(tool);
@@ -218,12 +344,8 @@ impl Session {
             .selected_run()
             .ok_or_else(|| invalid("Select a service run"))?
             .id;
-        let mut previous = route.start.point;
-        for &p in route.bends.iter().chain(std::iter::once(&route.end.point)) {
-            if p.distance(previous) < 1e-8 {
-                return Err(invalid("Route points must be distinct"));
-            }
-            previous = p;
+        if !valid_segments(&route) {
+            return Err(invalid("Route points must be finite and distinct"));
         }
         self.edit(
             label,
@@ -241,7 +363,27 @@ impl Session {
             return Err(invalid("Start a route edit first"));
         };
         match tool {
-            RouteTool::Repair { .. } => return Ok(()),
+            RouteTool::Review {
+                path,
+                moving: Some(index),
+                ..
+            } => {
+                let Some(draft) = self.adjusted_path(run, path, *index, x, y) else {
+                    return Ok(());
+                };
+                if let Some(RouteTool::Review {
+                    path,
+                    moving,
+                    modified,
+                    ..
+                }) = &mut self.routing
+                {
+                    *path = draft;
+                    *moving = None;
+                    *modified = true;
+                }
+            }
+            RouteTool::Repair { .. } | RouteTool::Review { .. } => return Ok(()),
             RouteTool::Start => {
                 if let Some(start) = self.contact(run, x, y) {
                     self.routing = Some(RouteTool::Sketch {
@@ -303,7 +445,7 @@ impl Session {
             pen.disc(p, 7., alert);
             pen.disc(p, 3., rgba([1., 1., 1.], 1.));
         };
-        if self.routing.is_none() {
+        if matches!(self.routing, None | Some(RouteTool::Review { .. })) {
             for warning in self.broken_connections() {
                 if let Some(run) = self.engine.scene().get(warning.run)
                     && !self.engine.is_hidden(run.id)
@@ -315,7 +457,6 @@ impl Session {
                     mark(pen, world(run, end.point));
                 }
             }
-            return;
         }
         let (Some(tool), Some(run)) = (&self.routing, self.selected_run()) else {
             return;
@@ -323,6 +464,14 @@ impl Session {
         let cursor = self.pointer.at;
         let mut points = Vec::new();
         match tool {
+            RouteTool::Review { path, moving, .. } => {
+                let draft = moving
+                    .and_then(|i| cursor.and_then(|(x, y)| self.adjusted_path(run, path, i, x, y)));
+                let proposed = draft.as_ref().unwrap_or(path);
+                points.push(proposed.start.point);
+                points.extend(&proposed.bends);
+                points.push(proposed.end.point);
+            }
             RouteTool::Repair { warning, target } => {
                 let Some(path) = &run.route else { return };
                 let (end, neighbor) = contact_and_neighbor(path, warning.side);

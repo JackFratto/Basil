@@ -38,5 +38,7 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Done
 
+- [Café persistence and personal agent review](done/cafe-agent.md) covers LAYOUT-10 through LAYOUT-14.
+
 - [Editable service routes](done/service-routes.md) covers editing a path, setting the
   scene tolerance and checking for broken connections (LAYOUT-05 through LAYOUT-07).
