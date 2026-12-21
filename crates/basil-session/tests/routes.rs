@@ -4,7 +4,7 @@
 
 use basil_core::{Command, Engine, EntityId, Event, Route};
 use basil_sample::{SURVEY_OFFSET, cafe_project};
-use basil_session::Session;
+use basil_session::{Action, Session};
 use glam::DVec3;
 
 const WASTE: EntityId = EntityId(5);
@@ -77,6 +77,61 @@ fn serialized_bend_edit_is_one_undoable_change_at_both_offsets() {
             *run
         );
         assert!(s.dispatch(&clear).unwrap().is_empty());
+    }
+}
+
+fn perform(s: &mut Session, action: &Action) {
+    let wire = serde_json::to_string(action).unwrap();
+    s.perform(&serde_json::from_str(&wire).unwrap()).unwrap();
+}
+
+#[test]
+fn bend_tool_changes_bounds_and_picking_with_one_history_step() {
+    use basil_core::{CameraCommand, Ray};
+    for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+        let mut s = cafe(offset);
+        s.set_viewport(1200., 800.).unwrap();
+        s.dispatch(&Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: offset + DVec3::new(2.3, -5.5, 6.7),
+                target: offset + DVec3::new(0., 0., 1.1),
+            },
+        })
+        .unwrap();
+        let before = s.engine().scene().clone();
+        s.select(Some(WASTE));
+        let dest = offset + DVec3::new(-0.7, 0.8, 1.2);
+        let (x, y) = s
+            .engine()
+            .observe()
+            .project_to_screen(dest, &s.engine().viewport())
+            .unwrap();
+        let click = Action::RouteClick {
+            x: x.round() as i32,
+            y: y.round() as i32,
+        };
+        perform(&mut s, &Action::MoveRouteBend { index: 0 });
+        perform(&mut s, &click);
+        let run = s.engine().scene().get(WASTE).unwrap();
+        assert_eq!(run.solids().count(), 2);
+        assert!(run.world_bounds().max.x > dest.x);
+        let above = |x| Ray::new(offset + DVec3::new(x, 1.1, 4.), -DVec3::Z);
+        assert!(run.intersect_ray(&above(-0.95)).is_some());
+        assert!(run.intersect_ray(&above(-1.2)).is_none());
+        let after = s.engine().scene().clone();
+        assert!(s.undo().unwrap());
+        assert_eq!(s.engine().scene(), &before);
+        assert!(!s.can_undo());
+        assert!(s.redo().unwrap());
+        assert_eq!(s.engine().scene(), &after);
+        perform(&mut s, &Action::SketchRoute);
+        perform(&mut s, &Action::ClearSelection);
+        assert!(s.route_tool().is_none());
+        assert_eq!(s.engine().scene(), &after);
+        perform(&mut s, &Action::MoveRouteBend { index: 0 });
+        assert!(s.undo().unwrap());
+        assert!(s.perform(&click).is_err());
+        assert_eq!(s.engine().scene(), &before);
     }
 }
 

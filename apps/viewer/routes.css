@@ -1,0 +1,18 @@
+/* Scoped to the route card below the existing tools. */
+#route-tools {
+  position: absolute; z-index: 2; left: 0; top: calc(100% + 8px);
+  width: min(254px, 100%); max-height: 48vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--tile-border);
+  box-shadow: var(--tile-shadow); border-radius: var(--radius);
+  padding: 12px; font-size: 12px; pointer-events: auto;
+}
+#route-tools h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+#route-tools .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+#route-tools p { margin: 5px 0 10px; color: #51575e; overflow-wrap: anywhere; }
+#route-tools .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+#route-tools button { padding: 5px 9px; font-weight: 550; }
+#route-tools .primary { background: #164d58; color: white; border-color: #123e47; }
+#route-tools .primary:hover { background: #0b3943; }
+#route-tools button:focus-visible { outline: 2px solid var(--annotation); outline-offset: 1px; }
+#route-tools .meta { font: 11px var(--mono); color: var(--muted); margin: 5px 0 8px; }
+#route-tools .hint { color: #0b5263; }

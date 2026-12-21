@@ -1,0 +1,115 @@
+//! Chrome proof through the existing café controls, with read-only observations.
+use super::*;
+
+impl Page {
+    async fn run_data(&self, name: &str) -> Value {
+        self.hook(&format!("run('{name}')")).await
+    }
+
+    async fn route_button(&self, key: &str) {
+        self.click_css(&format!("#route-tools [data-route='{key}']"))
+            .await;
+        self.frames(2).await;
+    }
+
+    async fn route_point(&self, world: DVec3) {
+        let (x, y) = self.screen_of_point(world).await;
+        self.click_canvas(x, y).await;
+        self.frames(2).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn cafe_route_sketch_both_systems_adjust_undo_and_cancel() {
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    page.press("c").await;
+    let runs = [
+        ("Waste run", "Fixed drain", "Sink", -1.2, -0.53),
+        ("Cable tray", "Electrical panel", "Power outlet", 0.4, 0.54),
+    ];
+    for (name, source, target, x, dx) in runs {
+        let original = page.run_data(name).await;
+        page.click_row(name).await;
+        page.route_button("sketch").await;
+        page.select_by_click(source).await;
+        page.route_point(DVec3::new(x + dx, 0.80, 1.20)).await;
+        assert_eq!(page.run_data(name).await, original);
+        page.route_button("end").await;
+        page.select_by_click(target).await;
+        page.frames(2).await;
+        let edited = page.run_data(name).await;
+        assert_eq!(
+            edited["route"]["start"]["attach"],
+            original["route"]["start"]["attach"]
+        );
+        assert_eq!(
+            edited["route"]["end"]["attach"],
+            original["route"]["end"]["attach"]
+        );
+        assert_eq!(edited["route"]["bends"].as_array().unwrap().len(), 1);
+        assert!(
+            (edited["route"]["bends"][0][0].as_f64().unwrap() - dx).abs() < 0.02,
+            "{edited}"
+        );
+        assert_eq!(edited["properties"], original["properties"]);
+        page.press(ESCAPE).await;
+        page.frames(2).await;
+        // Click a visible new segment well away from the original straight box.
+        let mid = DVec3::new(x + dx * 0.5, 1.1, 1.2);
+        page.route_point(mid).await;
+        assert_eq!(page.text("detail-name").await, name);
+        page.press(ESCAPE).await;
+    }
+    page.frames(2).await;
+    assert_eq!(page.hook("coloring()").await, json!("systems"));
+    // Sample the new segments away from the fixtures and the old straight boxes.
+    // Both are warm against the neutral floor. The tray is more yellow than the pipe.
+    let canvas = page.canvas().await;
+    for (x, electrical) in [(-1.465, false), (0.67, true)] {
+        let (u, v) = page.screen_of_point(DVec3::new(x, 1.1, 1.2)).await;
+        let mut matched = 0;
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let px = ((u + f64::from(dx)) * canvas.scale).round() as u32;
+                let py = ((v + f64::from(dy)) * canvas.scale).round() as u32;
+                let i = ((py * canvas.width + px) * 4) as usize;
+                let [r, g, b] = [0, 1, 2].map(|k| i32::from(canvas.rgba[i + k]));
+                if r - b > 15 && (g - b > 20) == electrical {
+                    matched += 1;
+                }
+            }
+        }
+        assert!(matched >= 5, "missing service color at {u}, {v}");
+    }
+    page.save_screenshot("routes-sketch.png").await;
+    let before = page.run_data("Waste run").await;
+    let tray = page.run_data("Cable tray").await;
+    page.click_row("Waste run").await;
+    page.route_button("bend").await;
+    let dest = DVec3::new(-0.64, 0.8, 1.2);
+    let (x, y) = page.screen_of_point(dest).await;
+    page.hover(x, y).await;
+    page.frames(2).await;
+    page.save_screenshot("routes-bend.png").await;
+    page.route_point(dest).await;
+    let after = page.run_data("Waste run").await;
+    let mut expected = before.clone();
+    expected["route"]["bends"] = after["route"]["bends"].clone();
+    assert_ne!(before, after);
+    assert_eq!(after, expected);
+    page.chord(&[CONTROL, "z"]).await;
+    assert_eq!(page.run_data("Waste run").await, before);
+    page.chord(&[CONTROL, SHIFT, "z"]).await;
+    assert_eq!(page.run_data("Waste run").await, after);
+    page.route_button("sketch").await;
+    page.select_by_click("Fixed drain").await;
+    page.route_point(DVec3::new(-1.7, 0.7, 1.2)).await;
+    page.press(ESCAPE).await;
+    page.frames(2).await;
+    assert_eq!(page.run_data("Waste run").await, after);
+    assert_eq!(page.run_data("Cable tray").await, tray);
+    assert_eq!(page.count().await, 9);
+    page.save_screenshot("routes-edited.png").await;
+    page.close().await;
+}

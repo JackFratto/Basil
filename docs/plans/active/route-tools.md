@@ -1,6 +1,6 @@
 # Sketch and repair café services
 
-- Status: Draft for LAYOUT-08 and LAYOUT-09
+- Status: Approved by Nick for LAYOUT-08 and LAYOUT-09 in [PR #18](https://github.com/JackFratto/Basil/pull/18)
 - Owner: Nick with Codex
 - Epic: [LAYOUT](../../backlog/layout.md)
 - Links: [Service routes](../done/service-routes.md), [café coordination](cafe-coordination.md)

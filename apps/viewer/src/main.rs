@@ -14,6 +14,8 @@ mod draw;
 #[cfg(target_arch = "wasm32")]
 mod panel;
 #[cfg(target_arch = "wasm32")]
+mod routes;
+#[cfg(target_arch = "wasm32")]
 mod sequence;
 #[cfg(target_arch = "wasm32")]
 mod ui;

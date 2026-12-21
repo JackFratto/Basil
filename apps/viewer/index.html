@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Basil Viewer</title>
     <link data-trunk rel="css" href="style.css" />
+    <link data-trunk rel="css" href="routes.css" />
     <!-- Measurements are set in DotGothic16, shipped with basil-session (OFL; see its README). -->
     <link data-trunk rel="copy-file" href="../../crates/basil-session/assets/fonts/DotGothic16.ttf" data-target-path="fonts" />
     <link data-trunk rel="rust" data-bin="basil-viewer" />
@@ -19,6 +20,7 @@
 
         <!-- Along the top of the uncovered view: tools left, display right (wrapping when narrow). -->
         <div class="view-bar">
+          <section id="route-tools" aria-label="Service routes" aria-live="polite" hidden></section>
           <div class="panel modebar">
             <div class="tools" role="group" aria-label="Edit tools (select an element first)">
               <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="true" disabled title="Move — drag an arrow along its axis, a square across a plane, or the center in the view (G cycles tools · Alt moves freely)">

@@ -24,6 +24,9 @@ use thirtyfour::common::command::{Actions, Command};
 use thirtyfour::manager::{BrowserKind, WebDriverManager};
 use thirtyfour::prelude::*;
 
+#[path = "browser/routes.rs"]
+mod routes;
+
 // ------------------------------------------------------------------ static file server
 
 fn dist() -> PathBuf {
