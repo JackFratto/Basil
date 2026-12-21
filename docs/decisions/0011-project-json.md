@@ -30,3 +30,8 @@ would add about 96 MB in text, before normals or material data. This is a
 planning estimate. Revisit shared meshes and a binary payload with MESH-01
 before committing to a mesh representation. A separate version lets readers
 reject unsupported files without changing an open project.
+
+The decision can be reversed. Only `basil_session::project` knows the format, so
+another one means a new ADR that supersedes this one and changes inside that module.
+It costs little until people have saved files. After that, the replacement also keeps
+a reader for version 1, so their projects still open.

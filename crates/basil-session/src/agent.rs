@@ -7,6 +7,10 @@ use basil_core::{
 };
 use serde::{Deserialize, Serialize};
 
+/// How far a reply may move a component, or place a bend from the points already sent, in
+/// metres. Anything farther is an adapter mistake, and reviewing it would lose the view.
+const MAX_REACH: f64 = 1_000.0;
+
 #[derive(Default)]
 pub(super) struct Connection {
     connected: bool,
@@ -91,12 +95,9 @@ impl Session {
         if m.request.id != ticket || m.delta.is_some() {
             return false;
         }
-        let Some(reply) = reply.filter(|r| {
-            r.id == ticket
-                && r.delta != Vec3::ZERO
-                && r.delta.length().is_finite()
-                && (m.request.origin + r.delta).is_finite()
-        }) else {
+        let Some(reply) = reply
+            .filter(|r| r.id == ticket && r.delta != Vec3::ZERO && r.delta.length() <= MAX_REACH)
+        else {
             self.dismiss_agent_move();
             return false;
         };
@@ -182,7 +183,14 @@ impl Repair {
     }
 
     fn preview(&self, reply: RepairReply) -> Option<Route> {
-        if reply.id != self.request.id || reply.bends.len() > 64 {
+        let sent = &self.request;
+        let near = |p: &Vec3| {
+            sent.bends
+                .iter()
+                .chain([&sent.start, &sent.end, &sent.target])
+                .any(|q| p.distance(*q) <= MAX_REACH)
+        };
+        if reply.id != sent.id || reply.bends.len() > 64 || !reply.bends.iter().all(near) {
             return None;
         }
         let mut route = self.original.clone();
@@ -295,6 +303,23 @@ impl Session {
 }
 
 impl Session {
+    /// Forget a failed request, so the host's next `repair_requests` sends a fresh one.
+    pub(super) fn retry_repair(&mut self, ticket: u32) -> Result<(), EngineError> {
+        let failed = self
+            .agent
+            .repairs
+            .iter()
+            .position(|r| r.request.id == ticket && r.proposal == Proposal::Unavailable)
+            .filter(|_| !self.is_editing())
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "Only a failed suggestion can be requested again, between edits".into(),
+            })?;
+        self.agent.repairs.remove(failed);
+        self.outbox.changes.tool = true;
+        self.request_redraw();
+        Ok(())
+    }
+
     pub(super) fn decline_repair(&mut self, ticket: u32) -> Result<(), EngineError> {
         if !matches!(self.route_tool(), Some(crate::routes::RouteTool::Review { ticket: id, .. }) if *id == ticket)
         {

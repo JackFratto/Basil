@@ -31,7 +31,9 @@ their authority. Reconnect to request fresh suggestions for outstanding breaks.
 Numbers in the examples are rounded. Echo the request ID once. Positions and
 translations use metres, dates use UTC seconds. Move deltas use world axes.
 Repair points use the run's local frame. Return the complete ordered list of
-interior bends, up to 64. An empty list means a straight connection. Basil
+interior bends, up to 64. An empty list means a straight connection. Keep each
+bend within 1,000 m of a point in the request, and each move within 1,000 m.
+Basil rejects anything farther. For a valid repair, Basil
 sets the broken end to the target, keeps the opposite end and both attachments,
 and checks that adjacent points are distinct. This checks contact only.
 The trades still assess clearance, slope and code compliance.
@@ -44,5 +46,6 @@ warnings after the counter move. The cable tray stays independent.
 The viewer sends a request once per affected contact revision after editing
 settles. Camera moves and redraws do not repeat it. A missing component has
 no target and needs manual attention. Invalid data, timeout or a failed
-request leaves the model and history intact. A repair reply cannot request
+request leaves the model and history intact. **Ask again** then sends a new
+request, with a new ID, for that break alone. A repair reply cannot request
 a move, approve a change or issue arbitrary commands.

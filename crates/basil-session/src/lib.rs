@@ -1726,6 +1726,7 @@ impl Session {
             Action::AdjustRepair { index } => self.adjust_repair(*index)?,
             Action::AcceptRepair { ticket } => self.accept_repair(*ticket)?,
             Action::DeclineRepair { ticket } => self.decline_repair(*ticket)?,
+            Action::RetryRepair { ticket } => self.retry_repair(*ticket)?,
             Action::ClearSelection if self.routing.is_some() => self.cancel_route(),
             Action::ClearSelection => {
                 if self.placing.is_some() {

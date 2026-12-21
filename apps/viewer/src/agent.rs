@@ -191,10 +191,15 @@ impl Bridge {
 pub fn install(viewer: &WebViewer) -> Listener {
     let bridge = Rc::new(Bridge::default());
     let dirty = Rc::new(Cell::new(false));
-    let changed = dirty.clone();
+    // Asking again changes only the route tool. Keep it apart from `dirty`, which clears notices.
+    let retry = Rc::new(Cell::new(false));
+    let (changed, tool) = (dirty.clone(), retry.clone());
     viewer.on_change(move |c| {
         if c.selection || c.history {
             changed.set(true);
+        }
+        if c.tool {
+            tool.set(true);
         }
     });
     let model = dirty.clone();
@@ -213,11 +218,15 @@ pub fn install(viewer: &WebViewer) -> Listener {
     });
     let (frame, v) = (bridge.clone(), viewer.clone());
     viewer.on_frame(move || {
-        if dirty.replace(false) && v.session().agent_connected() {
+        let (dirty, retry) = (dirty.replace(false), retry.replace(false));
+        if !(dirty || retry) || !v.session().agent_connected() {
+            return;
+        }
+        if dirty {
             frame.notice.set("");
             frame.sync(&v);
-            frame.request_repairs(&v);
         }
+        frame.request_repairs(&v);
     });
     let v = viewer.clone();
     Listener::new(

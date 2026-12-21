@@ -1,12 +1,15 @@
 //! Exercise the actual loopback bridge without credentials or a model.
 use super::*;
 use std::io::Read;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone)]
 struct Adapter {
     port: u16,
-    invalid: bool,
+    invalid: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -20,7 +23,7 @@ impl Adapter {
         let adapter = Self {
             port: listener.local_addr().unwrap().port(),
             log: Arc::default(),
-            invalid,
+            invalid: Arc::new(AtomicBool::new(invalid)),
         };
         let server = adapter.clone();
         std::thread::spawn(move || {
@@ -78,7 +81,7 @@ impl Adapter {
             match req["type"].as_str().unwrap_or_default() {
                 "hello" => json!({"version":1}),
                 "move" => json!({"id":req["id"],"delta":[1,0,0]}),
-                "repair" if self.invalid => {
+                "repair" if self.invalid.load(Ordering::Relaxed) => {
                     json!({"id":req["id"],"bends":[],"action":"acceptRepair"})
                 }
                 "repair" => json!({"id":req["id"],"bends":[[0,0,0],[req["target"][0],0,0]]}),
@@ -331,6 +334,23 @@ async fn cafe_agent_stale_preview_closes_and_a_failed_handoff_leaves_manual_repa
             .await
             .contains("2 disconnected ends")
     );
+    // The adapter recovers. Asking again sends one new request, for this break alone.
+    page.driver
+        .query(By::Css("[aria-label='Ask again for Waste run']"))
+        .first()
+        .await
+        .unwrap();
+    assert_eq!(invalid.requests("repair").len(), 2);
+    page.save_screenshot("agent-ask-again.png").await;
+    invalid.invalid.store(false, Ordering::Relaxed);
+    page.click_css("[aria-label='Ask again for Waste run']")
+        .await;
+    page.await_text("route-tools", "Review suggestion").await;
+    page.frames(5).await;
+    let requests = invalid.requests("repair");
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2]["run"], 5);
+    assert_eq!(page.run_data("Waste run").await, original);
     page.route_button("preview").await;
     page.route_button("reconnect").await;
     assert!(
