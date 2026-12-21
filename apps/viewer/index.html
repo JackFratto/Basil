@@ -52,6 +52,24 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
             </button>
           </div>
+          <div class="panel" id="agent">
+            <button type="button" id="agent-toggle" aria-expanded="false" aria-controls="agent-card">Agent</button>
+            <section id="agent-card" aria-label="Personal agent" hidden>
+              <strong>Personal agent</strong>
+              <div id="agent-setup">
+                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Selection details are shared only when you ask.</p>
+                <label>Local port <input id="agent-port" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="Port"></label>
+                <button type="button" id="agent-connect">Connect</button>
+              </div>
+              <p role="status" id="agent-status"></p>
+              <div id="agent-actions" hidden>
+                <button type="button" id="agent-ask">Ask for move</button>
+                <button type="button" id="agent-apply" hidden>Apply move</button>
+                <button type="button" id="agent-dismiss" hidden>Cancel</button>
+                <button type="button" id="agent-off">Disconnect</button>
+              </div>
+            </section>
+          </div>
           <div id="display" class="panel display" role="toolbar" aria-label="Display (Z opens the wheel)">
             <div class="segmented" role="group" aria-label="Draw">
               <button type="button" class="tool" data-mode="wireframe" aria-pressed="false" aria-label="Wireframe" title="Wireframe (1)">

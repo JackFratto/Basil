@@ -464,8 +464,12 @@ pub async fn run() -> Result<(), String> {
                 blueprint.render();
             }
             if poses && !model {
-                // A scale drag: the editor's size fields follow, without rebuilding it.
-                panel.sync_size();
+                if v.is_editing() {
+                    panel.sync_size();
+                } else {
+                    // A completed translation also changes the read-only position.
+                    panel.render_detail();
+                }
             }
         });
     }
@@ -653,6 +657,7 @@ pub async fn run() -> Result<(), String> {
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
     listeners.push(crate::routes::install(&viewer));
+    listeners.push(crate::agent::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
         let v = viewer.clone();

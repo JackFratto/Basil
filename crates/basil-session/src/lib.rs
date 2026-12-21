@@ -25,6 +25,7 @@
 //! engine [`Event`]s, finished [`Edit`]s, and which session state [`Changes`]d.
 
 pub mod action;
+pub mod agent;
 pub mod annotate;
 pub mod blueprint;
 pub mod catalog;
@@ -359,6 +360,7 @@ pub struct Session {
     routing: Option<routes::RouteTool>,
     // Derived on demand and shared between the overlay and warning list until the next edit.
     breaks: std::sync::OnceLock<Vec<basil_core::BrokenConnection>>,
+    agent: agent::Connection,
     /// The elements the last undo step nudged (arrow keys), so held keys make one step.
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
@@ -408,6 +410,7 @@ impl Session {
             drawing: None,
             routing: None,
             breaks: std::sync::OnceLock::new(),
+            agent: agent::Connection::default(),
             nudging: None,
             last_asset: catalog::block(),
             last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
@@ -513,6 +516,7 @@ impl Session {
         }
         if edited {
             self.breaks.take();
+            self.dismiss_agent_move();
             self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
                 self.history = History::default();
@@ -934,6 +938,7 @@ impl Session {
     }
 
     fn set_selection(&mut self, ids: Vec<EntityId>) {
+        self.dismiss_agent_move();
         self.cancel_route();
         if !ids.is_empty() && self.group.take().is_some() {
             self.hull = None;

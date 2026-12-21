@@ -2,6 +2,8 @@
 //! dynamic is wired here with `web-sys`. Build and serve with Trunk (`cargo xtask dev`).
 
 #[cfg(target_arch = "wasm32")]
+mod agent;
+#[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod blueprint;
