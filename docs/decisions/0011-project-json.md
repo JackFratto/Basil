@@ -1,6 +1,6 @@
 # 0011. Versioned JSON scene snapshots
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 
 ## Context

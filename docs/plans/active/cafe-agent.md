@@ -1,6 +1,6 @@
 # Keep café connections and review personal agent repairs
 
-- Status: Draft
+- Status: Approved by Nick in [PR #19](https://github.com/JackFratto/Basil/pull/19) planning
 - Owner: Nick with Codex
 - Epic: [LAYOUT](../../backlog/layout.md)
 - Links: [Café coordination](cafe-coordination.md), [ADR 0007](../../decisions/0007-ai-acts-through-commands.md), [project format](../../decisions/0011-project-json.md)

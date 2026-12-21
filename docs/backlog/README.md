@@ -138,7 +138,7 @@ sets it to `Done`.
 | [LAYOUT-07](layout.md#layout-07-report-disconnected-endpoints) | Report disconnected endpoints | agent-ready | S | LAYOUT-06, LAYOUT-02 | Done (#17) |
 | [LAYOUT-08](layout.md#layout-08-sketch-service-routes-in-the-viewer) | Sketch service routes in the viewer | agent-ready | M | LAYOUT-06, LAYOUT-03 | Done (#18) |
 | [LAYOUT-09](layout.md#layout-09-repair-flagged-connections-manually) | Repair flagged connections manually | agent-ready | M | LAYOUT-07, LAYOUT-08 | Done (#18) |
-| [LAYOUT-10](layout.md#layout-10-round-trip-the-café-connections) | Round-trip the café connections | agent-ready | S | LAYOUT-07, SAVE-02 | Todo |
+| [LAYOUT-10](layout.md#layout-10-round-trip-the-café-connections) | Round-trip the café connections | agent-ready | S | LAYOUT-07, SAVE-02 | Done (#19) |
 | [LAYOUT-11](layout.md#layout-11-plan-the-personal-agent-connection) | Plan the personal agent connection | needs-plan | S | AGENT-01 | Todo |
 | [LAYOUT-12](layout.md#layout-12-connect-a-personal-agent-to-the-live-session) | Connect a personal agent to the live session | agent-ready | M | LAYOUT-11, AGENT-06 | Todo |
 | [LAYOUT-13](layout.md#layout-13-request-a-repair-when-a-connection-breaks) | Request a repair when a connection breaks | agent-ready | M | LAYOUT-12, LAYOUT-07 | Todo |
@@ -170,8 +170,8 @@ sets it to `Done`.
 | [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Todo |
 | [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-02 | Todo |
 | [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Todo |
-| [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Todo |
-| [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Todo |
+| [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |
+| [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Done (#19) |
 | [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Todo |
 | [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Todo |
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |

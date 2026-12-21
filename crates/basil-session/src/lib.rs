@@ -31,6 +31,7 @@ pub mod catalog;
 pub mod describe;
 pub mod draw;
 pub mod kind;
+pub mod project;
 pub mod routes;
 pub mod select;
 pub mod sequence;
