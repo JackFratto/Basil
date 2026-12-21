@@ -148,7 +148,8 @@ use the same manual tools. Choose **Ask for move** to share a selected part
 and confirm a translation. After a break, open **Review suggestion** under
 the relevant warning. Compare the blue path with the existing run, optionally
 move a bend and accept once. **Back** leaves the original suggestion available.
-**Decline** keeps the warning and the current path. Undo restores the previous
+**Decline** keeps the warning and the current path. If no usable suggestion
+arrives, **Ask again** requests another for that break. Undo restores the previous
 route. Disconnect before handing the viewer to another person.
 
 ### Check the café connections in Rust

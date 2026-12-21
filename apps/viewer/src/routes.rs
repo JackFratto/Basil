@@ -106,6 +106,11 @@ fn warnings(s: &Session, root: &Element) {
                 }
             };
             append(&list, &[&create("span", "suggestion", label)]);
+            if *state == Proposal::Unavailable {
+                let retry = proposal_button("retry", "Ask again", "review", ticket);
+                let _ = retry.set_attribute("aria-label", &format!("Ask again for {}", run.name));
+                append(&list, &[&retry]);
+            }
         }
     }
     append(root, &[&list]);
@@ -299,13 +304,14 @@ pub fn install(viewer: &WebViewer) -> Listener {
                         side,
                     }
                 }
-                Some(key @ ("review" | "accept" | "decline")) => {
+                Some(key @ ("review" | "accept" | "decline" | "retry")) => {
                     let Some(ticket) = data_u32(&b, "ticket") else {
                         return;
                     };
                     match key {
                         "review" => Action::ReviewRepair { ticket },
                         "accept" => Action::AcceptRepair { ticket },
+                        "retry" => Action::RetryRepair { ticket },
                         _ => Action::DeclineRepair { ticket },
                     }
                 }

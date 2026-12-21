@@ -152,6 +152,8 @@ fn repair_rejects_invalid_bends_extra_actions_and_mismatched_replies() {
         vec![Vec3::ZERO; 2],
         vec![Vec3::Y; 65],
         vec![Vec3::Y * 0.6],
+        vec![Vec3::X * 1e30],
+        vec![Vec3::ZERO, Vec3::X * 1_100.],
     ] {
         s.set_agent_connected(true);
         let jobs = s.repair_requests();
@@ -243,4 +245,50 @@ fn changing_a_bend_or_switching_collaborators_cancels_review_even_after_undo() {
     assert!(s.route_tool().is_none());
     assert!(s.perform(&Action::AcceptRepair { ticket }).is_err());
     assert_eq!(s.broken_connections().len(), 2);
+}
+
+#[test]
+fn a_move_out_of_reach_is_rejected() {
+    let mut s = cafe();
+    s.set_agent_connected(true);
+    s.select(Some(EntityId(8)));
+    for (metres, usable) in [
+        (1e30, false),
+        (1_001., false),
+        (f64::NAN, false),
+        (999., true),
+    ] {
+        let id = s.request_agent_move().unwrap().id;
+        let delta = Vec3::X * metres;
+        assert_eq!(
+            s.receive_agent_move(id, Some(MoveReply { id, delta })),
+            usable
+        );
+        assert_eq!(s.agent_move().is_some(), usable);
+    }
+    assert!(!s.can_undo());
+}
+
+#[test]
+fn a_failed_suggestion_can_be_requested_again_without_touching_the_other() {
+    let mut s = cafe();
+    move_counter(&mut s);
+    let before = save(&s).unwrap();
+    s.set_agent_connected(true);
+    let jobs = s.repair_requests();
+    let (waste, tray) = (jobs[0].id, jobs[1].id);
+    let retry = |s: &mut Session, ticket| s.perform(&Action::RetryRepair { ticket });
+    assert!(retry(&mut s, waste).is_err(), "still waiting");
+    assert!(!s.receive_repair(waste, None));
+    assert!(s.receive_repair(tray, Some(suggestion(tray))));
+    assert!(retry(&mut s, tray).is_err(), "already has a suggestion");
+    retry(&mut s, waste).unwrap();
+    let fresh = s.repair_requests();
+    assert_eq!(fresh.len(), 1);
+    assert_eq!(fresh[0].run, jobs[0].run);
+    assert_ne!(fresh[0].id, waste);
+    assert!(!s.receive_repair(waste, Some(suggestion(waste))));
+    assert!(s.receive_repair(fresh[0].id, Some(suggestion(fresh[0].id))));
+    assert_eq!(s.proposal(&s.broken_connections()[1]).unwrap().0, tray);
+    assert_eq!(save(&s).unwrap(), before);
 }

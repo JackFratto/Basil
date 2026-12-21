@@ -72,6 +72,10 @@ pub enum Action {
     DeclineRepair {
         ticket: u32,
     },
+    /// Ask the connected agent again after a request that brought no usable suggestion.
+    RetryRepair {
+        ticket: u32,
+    },
     /// Select elements: instead of the selection, added to it, or each toggled.
     Select {
         #[ts(type = "number[]")]
