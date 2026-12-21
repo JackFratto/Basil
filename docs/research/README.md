@@ -10,3 +10,4 @@ Reported, Inferred, Assumed or Gap) and ends with opportunities for a person to 
 | 2026-12-09 | [How agent-run teams turn research into tasks](2026-12-agent-task-practices.md) | The user-research and shape-tasks skills, and the [backlog](../backlog/README.md) |
 | 2026-12-14 | [How agent-run teams track parallel work](2026-12-tracking-parallel-work.md) | [How we work](../how-we-work.md) and ADR 0008 |
 | 2026-12-15 | [20 questions to guide Basil's first pilot](2026-12-market-fit-interviews.md) | Interview guide for identifying the first user, buyer and measurable value |
+| 2026-12-15 | [What published evidence says about the 20 pilot questions](2026-12-market-fit-desk-evidence.md) | Which questions only interviews can answer, follow-ups for USR-01, and the pilot opportunity ranking |

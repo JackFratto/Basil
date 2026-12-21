@@ -4,6 +4,7 @@
 - Research focus: Who loses time or money when a design changes before construction.
 - Decision it informs: Choose the first customer, workflow and measurable result for a paid trial.
 - Method: Interview guide based on [architect research](2026-12-architects-draft-to-construction.md). No interviews yet.
+- Desk evidence: [what published evidence says about these questions](2026-12-market-fit-desk-evidence.md), with follow-ups to add.
 
 Start with the last project that reached construction. Follow one decision from the person
 who requested the work to the person who paid for it. Whether architects own enough of

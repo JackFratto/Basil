@@ -8,7 +8,7 @@ use ifc_lite_core::{
     EntityDecoder, EntityScanner, SchemaVersion, declared_schema_bounded, entity_info_for_schema,
     is_subtype_of_for_schema,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One product in an IFC file: a physical element such as a wall or a slab, a space, or a part of
 /// the spatial structure (site, building, storey).
@@ -37,6 +37,8 @@ pub enum IfcError {
     },
     #[error("entity #{id} ({class}) has no GlobalId")]
     NoGlobalId { id: u32, class: String },
+    #[error("invalid IFC spatial structure: {0}")]
+    InvalidStructure(&'static str),
 }
 
 /// Every product in an IFC file (each entity whose class is a subtype of `IfcProduct` in the
@@ -47,15 +49,33 @@ pub enum IfcError {
 /// When the bytes aren't IFC, the schema isn't one Basil reads, or a product can't be decoded or
 /// has no `GlobalId`.
 pub fn products(bytes: &[u8]) -> Result<Vec<Product>, IfcError> {
+    let mut products = Vec::new();
+    scan(bytes, None, |_, product, _| {
+        products.push(product);
+        Ok(())
+    })?;
+    Ok(products)
+}
+
+// Only the spatial reader needs relationships and unit conversion. The product
+// listing must still work when the hierarchy is broken or IDs are ambiguous.
+fn scan(
+    bytes: &[u8],
+    mut parents: Option<&mut BTreeMap<u32, u32>>,
+    mut visit: impl FnMut(u32, Product, Option<f64>) -> Result<(), IfcError>,
+) -> Result<(), IfcError> {
     let schema = declared_schema_bounded(bytes).ok_or(IfcError::NotIfc)?;
     if SchemaVersion::from_file_schema(&schema).is_none() {
         return Err(IfcError::UnsupportedSchema(schema));
     }
     let mut decoder = EntityDecoder::new(bytes);
     let mut scanner = EntityScanner::new(bytes);
-    let mut products = Vec::new();
     while let Some((id, keyword, start, end)) = scanner.next_entity() {
-        if !is_subtype_of_for_schema(&schema, keyword, "IfcProduct") {
+        let aggregate = keyword.eq_ignore_ascii_case("IFCRELAGGREGATES");
+        let links = parents.as_deref_mut().filter(|_| {
+            aggregate || keyword.eq_ignore_ascii_case("IFCRELCONTAINEDINSPATIALSTRUCTURE")
+        });
+        if links.is_none() && !is_subtype_of_for_schema(&schema, keyword, "IfcProduct") {
             continue;
         }
         let class = entity_info_for_schema(&schema, keyword)
@@ -67,17 +87,203 @@ pub fn products(bytes: &[u8]) -> Result<Vec<Product>, IfcError> {
                 class: class.clone(),
                 reason: e.to_string(),
             })?;
+        if let Some(links) = links {
+            // Aggregation stores parent then children. Containment reverses those attributes.
+            let (one, many) = if aggregate { (4, 5) } else { (5, 4) };
+            let (Some(parent), Some(children)) = (entity.get_ref(one), entity.get_refs(many))
+            else {
+                return Err(IfcError::BadEntity {
+                    id,
+                    class,
+                    reason: "missing parent or children".into(),
+                });
+            };
+            for child in children {
+                if links
+                    .insert(child, parent)
+                    .is_some_and(|prior| prior != parent)
+                {
+                    return Err(IfcError::InvalidStructure("conflicting parents"));
+                }
+            }
+            continue;
+        }
         // IfcRoot's attributes come first in every product: GlobalId, OwnerHistory, Name.
         let Some(global_id) = entity.get_string(0) else {
             return Err(IfcError::NoGlobalId { id, class });
         };
-        products.push(Product {
+        let elevation = if parents.is_some() && class == "IFCBUILDINGSTOREY" {
+            let metres = entity.get_float(9).map(|z| z * decoder.length_unit_scale());
+            if metres.is_some_and(|z| !z.is_finite()) {
+                return Err(IfcError::InvalidStructure("non-finite storey elevation"));
+            }
+            metres
+        } else {
+            None
+        };
+        let product = Product {
             global_id: global_id.to_owned(),
             name: entity.get_string(2).map(str::to_owned),
             class,
+        };
+        visit(id, product, elevation)?;
+    }
+    Ok(())
+}
+
+/// The IFC spatial levels used for grouping, plus a root for products outside the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpatialKind {
+    Site,
+    Building,
+    Storey,
+    Unplaced,
+}
+
+/// A nonempty spatial branch. Parent indices refer to earlier entries in the same list.
+#[derive(Debug, PartialEq)]
+pub struct SpatialGroup {
+    pub kind: SpatialKind,
+    /// Only the synthetic Unplaced group lacks a `GlobalId`.
+    pub global_id: Option<String>,
+    pub name: String,
+    pub parent: Option<usize>,
+    /// Storey elevation in metres when supplied by the exporter.
+    pub elevation_m: Option<f64>,
+}
+
+/// The spatial tree before geometry import. Indices are local to this result.
+#[derive(Debug, Default, PartialEq)]
+pub struct SpatialStructure {
+    /// Parent first, with sibling storeys ordered by elevation (missing last), then ID.
+    pub groups: Vec<SpatialGroup>,
+    /// Each non-group product's `GlobalId` maps to its nearest group's index.
+    pub membership: BTreeMap<String, usize>,
+}
+
+struct Node {
+    product: Product,
+    kind: Option<SpatialKind>,
+    elevation_m: Option<f64>,
+}
+
+impl SpatialStructure {
+    fn push_group(&mut self, group: SpatialGroup) -> usize {
+        let index = self.groups.len();
+        self.groups.push(group);
+        index
+    }
+}
+
+/// Follow aggregation and spatial containment, including through spaces and assemblies.
+/// Only sites, buildings and storeys become groups. Products with no spatial ancestor
+/// go under Unplaced. File order and placement coordinates do not decide membership.
+///
+/// # Errors
+///
+/// Returns a reader error or rejects ambiguous product identities, conflicting parents
+/// and cycles, which cannot form a group forest (GRP-001).
+pub fn spatial_structure(bytes: &[u8]) -> Result<SpatialStructure, IfcError> {
+    let mut nodes = BTreeMap::new();
+    let mut parents = BTreeMap::new();
+    scan(bytes, Some(&mut parents), |id, product, elevation_m| {
+        let kind = match product.class.as_str() {
+            "IFCSITE" => Some(SpatialKind::Site),
+            "IFCBUILDING" => Some(SpatialKind::Building),
+            "IFCBUILDINGSTOREY" => Some(SpatialKind::Storey),
+            _ => None,
+        };
+        let node = Node {
+            product,
+            kind,
+            elevation_m,
+        };
+        if nodes.insert(id, node).is_some() {
+            return Err(IfcError::InvalidStructure("duplicate product STEP ID"));
+        }
+        Ok(())
+    })?;
+
+    build_tree(nodes, &parents)
+}
+
+fn build_tree(
+    mut nodes: BTreeMap<u32, Node>,
+    parents: &BTreeMap<u32, u32>,
+) -> Result<SpatialStructure, IfcError> {
+    // The project itself is not a product. Its children start the forest.
+    let mut children = BTreeMap::<Option<u32>, Vec<u32>>::new();
+    let mut populated = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    for (&id, node) in &nodes {
+        if !ids.insert(&node.product.global_id) {
+            return Err(IfcError::InvalidStructure("duplicate product GlobalId"));
+        }
+        let parent = parents.get(&id).copied().filter(|p| nodes.contains_key(p));
+        children.entry(parent).or_default().push(id);
+        // Mark ancestors once, even when thousands of walls share a storey.
+        if node.kind.is_none() {
+            let mut at = parent;
+            while let Some(ancestor) = at {
+                if !populated.insert(ancestor) {
+                    break;
+                }
+                at = parents.get(&ancestor).copied();
+            }
+        }
+    }
+    for siblings in children.values_mut() {
+        siblings.sort_unstable_by(|a, b| {
+            let (a, b) = (&nodes[a], &nodes[b]);
+            a.elevation_m
+                .unwrap_or(f64::INFINITY)
+                .partial_cmp(&b.elevation_m.unwrap_or(f64::INFINITY))
+                .expect("storey elevations are finite or absent")
+                .then_with(|| a.product.global_id.cmp(&b.product.global_id))
         });
     }
-    Ok(products)
+
+    // Traverse iteratively so a deeply nested export cannot overflow the WASM stack.
+    let mut tree = SpatialStructure::default();
+    let mut unplaced = None;
+    let roots = children.remove(&None).unwrap_or_default();
+    let mut pending: Vec<_> = roots.into_iter().rev().map(|id| (id, None)).collect();
+    while let Some((id, parent)) = pending.pop() {
+        let node = nodes.remove(&id).expect("each product has one parent");
+        let group = match node.kind {
+            Some(kind) if populated.contains(&id) => Some(tree.push_group(SpatialGroup {
+                kind,
+                global_id: Some(node.product.global_id),
+                name: node.product.name.unwrap_or(node.product.class),
+                parent,
+                elevation_m: node.elevation_m,
+            })),
+            Some(_) => parent, // Empty branch, still visited to check for cycles.
+            None => {
+                let index = match parent {
+                    Some(index) => index,
+                    None => *unplaced.get_or_insert_with(|| {
+                        tree.push_group(SpatialGroup {
+                            kind: SpatialKind::Unplaced,
+                            global_id: None,
+                            name: "Unplaced".into(),
+                            parent: None,
+                            elevation_m: None,
+                        })
+                    }),
+                };
+                tree.membership.insert(node.product.global_id, index);
+                Some(index)
+            }
+        };
+        if let Some(branch) = children.remove(&Some(id)) {
+            pending.extend(branch.into_iter().rev().map(|child| (child, group)));
+        }
+    }
+    if !nodes.is_empty() {
+        return Err(IfcError::InvalidStructure("cycle in spatial relationships"));
+    }
+    Ok(tree)
 }
 
 /// Product totals include duplicates. Each distinct, case-sensitive `GlobalId` occurs
