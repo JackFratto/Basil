@@ -6,8 +6,8 @@ for the [vision](../vision.md). The tasks below describe product intent from the
 
 Use [the first four tasks](#layout-01-build-a-small-café-sample) for a visible demo.
 The service boxes illustrate gaps. LAYOUT-07 is the first automatic diagnosis.
-The existing AGENT-06 dependency includes storey sequencing through PHASE-03.
-Review that coupling at LAYOUT-11 to see whether the café can use a smaller edit interface.
+The [approved live adapter](../personal-agent.md) uses a narrower session interface.
+The separate CLI, MCP tools and storey sequencing stay in the AGENT backlog.
 
 Use existing boxes, system colors, moves and playback without IFC or a new asset
 library. LAYOUT-05 and LAYOUT-11 require human review before dependent work starts.
@@ -30,9 +30,9 @@ graph TD
   L8 --> L9["LAYOUT-09"]
   L7 --> L10["LAYOUT-10"]
   SAVE02["SAVE-02"] --> L10["LAYOUT-10"]
-  AGENT01["AGENT-01"] --> L11["LAYOUT-11"]
+  L11["LAYOUT-11"]
   L11 --> L12["LAYOUT-12"]
-  AGENT06["AGENT-06"] --> L12["LAYOUT-12"]
+  L10 --> L12["LAYOUT-12"]
   L12 --> L13["LAYOUT-13"]
   L7 --> L13["LAYOUT-13"]
   L9 --> L14["LAYOUT-14"]
@@ -324,7 +324,7 @@ round-trip test for both states.
 
 - Labels: needs-plan
 - Size: S
-- Depends on: AGENT-01
+- Depends on: none
 - Why: [Café plan](../plans/active/cafe-coordination.md) (proposed). A command server alone does
   not tell a connected agent that an endpoint broke in the live viewer.
 
@@ -352,7 +352,7 @@ approved plan and a request, preview and approval example.
 
 - Labels: agent-ready
 - Size: M
-- Depends on: LAYOUT-11, AGENT-06
+- Depends on: LAYOUT-11, LAYOUT-10
 - Why: [Café plan](../plans/active/cafe-coordination.md) (proposed). A collaborator must see the
   effects of their own instructions.
 

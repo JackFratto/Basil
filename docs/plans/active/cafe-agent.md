@@ -50,6 +50,8 @@ Keep generated fixtures and invariant definitions unchanged.
 
 ## Personal connection
 
+[Adapter v1](../../personal-agent.md) defines the wire examples and human decisions.
+
 A person selects their local adapter port and explicitly connects in one
 viewer tab. Use JSON POST to loopback only, no credentials, redirects, project
 tokens, remote URL or automatic reconnect. The adapter must allow the viewer

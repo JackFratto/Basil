@@ -23,7 +23,7 @@ warnings and optional agent proposals after the manual workflow works.
 | Show the change | LAYOUT-03 and LAYOUT-04, then LAYOUT-16 | Repeatable browser walkthrough and observations from trades on a café and house |
 | Define routes in parallel | LAYOUT-05, then LAYOUT-06 to LAYOUT-09 | A person can sketch, move and repair a run with no agent. Only a restored connection clears its warning. |
 | Keep the work | SAVE-01 and SAVE-02, then LAYOUT-10 | Attachments, bends and outstanding breaks survive reopening. |
-| Bring your own agent | AGENT-01 to AGENT-06 and their prerequisites, LAYOUT-11 to LAYOUT-14 | The connected agent proposes a repair. A person accepts, modifies or declines. |
+| Bring your own agent | LAYOUT-11 to LAYOUT-14 with the [personal adapter](../personal-agent.md) | The connected agent proposes a repair. A person accepts, modifies or declines. |
 | Rehearse the full demo | LAYOUT-15 after SAVE-04 and the above implementation work | Direct and agent edits agree after undo, playback and reopening. |
 
 The [roadmap](../roadmap.md) keeps the seven IFC-based release checks. The café
@@ -139,8 +139,8 @@ sets it to `Done`.
 | [LAYOUT-08](layout.md#layout-08-sketch-service-routes-in-the-viewer) | Sketch service routes in the viewer | agent-ready | M | LAYOUT-06, LAYOUT-03 | Done (#18) |
 | [LAYOUT-09](layout.md#layout-09-repair-flagged-connections-manually) | Repair flagged connections manually | agent-ready | M | LAYOUT-07, LAYOUT-08 | Done (#18) |
 | [LAYOUT-10](layout.md#layout-10-round-trip-the-café-connections) | Round-trip the café connections | agent-ready | S | LAYOUT-07, SAVE-02 | Done (#19) |
-| [LAYOUT-11](layout.md#layout-11-plan-the-personal-agent-connection) | Plan the personal agent connection | needs-plan | S | AGENT-01 | Todo |
-| [LAYOUT-12](layout.md#layout-12-connect-a-personal-agent-to-the-live-session) | Connect a personal agent to the live session | agent-ready | M | LAYOUT-11, AGENT-06 | Todo |
+| [LAYOUT-11](layout.md#layout-11-plan-the-personal-agent-connection) | Plan the personal agent connection | needs-plan | S | none | Done (#19) |
+| [LAYOUT-12](layout.md#layout-12-connect-a-personal-agent-to-the-live-session) | Connect a personal agent to the live session | agent-ready | M | LAYOUT-11, LAYOUT-10 | Todo |
 | [LAYOUT-13](layout.md#layout-13-request-a-repair-when-a-connection-breaks) | Request a repair when a connection breaks | agent-ready | M | LAYOUT-12, LAYOUT-07 | Todo |
 | [LAYOUT-14](layout.md#layout-14-review-a-proposed-repair-in-the-viewer) | Review a proposed repair in the viewer | agent-ready | M | LAYOUT-09, LAYOUT-13 | Todo |
 | [LAYOUT-15](layout.md#layout-15-replay-the-café-with-mixed-editing) | Replay the café with mixed editing | agent-ready | S | LAYOUT-04, LAYOUT-14, LAYOUT-10, SAVE-04 | Todo |
