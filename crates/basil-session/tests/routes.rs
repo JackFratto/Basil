@@ -2,7 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![expect(clippy::unwrap_used, reason = "a failed observation fails the test")]
 
-use basil_core::{Command, Engine, EntityId, Event, Route};
+use basil_core::{Command, Engine, EntityId, EntityPose, Event, Route, RouteSide};
 use basil_sample::{SURVEY_OFFSET, cafe_project};
 use basil_session::{Action, Session};
 use glam::DVec3;
@@ -283,6 +283,93 @@ fn project_tolerance_is_serializable_undoable_and_independent() {
     assert!(s.redo().unwrap());
     assert_eq!(s.engine().scene().connection_tolerance(), 0.005);
     assert_eq!(s.engine().scene().entities(), baseline.entities());
+}
+
+#[test]
+fn repair_preserves_the_rest_of_the_scene_and_handles_rotated_contacts() {
+    for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+        let mut s = cafe(offset);
+        s.set_viewport(1200., 800.).unwrap();
+        let mut pose = s.engine().scene().get(WASTE).unwrap().pose();
+        pose.rotation = glam::DQuat::from_rotation_z(0.7);
+        let mut drain = s.engine().scene().get(EntityId(3)).unwrap().pose();
+        drain.rotation = glam::DQuat::from_rotation_z(-0.4);
+        s.edit(
+            "Rotate services",
+            &[Command::SetPoses {
+                poses: vec![
+                    EntityPose { id: WASTE, pose },
+                    EntityPose {
+                        id: EntityId(3),
+                        pose: drain,
+                    },
+                ],
+            }],
+        )
+        .unwrap();
+        let before = s.engine().scene().clone();
+        let warnings = s.broken_connections().to_vec();
+        assert_eq!(warnings.len(), 2);
+        let preview = Action::PreviewRouteRepair {
+            run: WASTE,
+            side: RouteSide::Start,
+        };
+        perform(&mut s, &preview);
+        assert_eq!(s.selection(), Some(WASTE));
+        assert_eq!(s.engine().scene(), &before);
+        perform(&mut s, &Action::CancelRoute);
+        assert!(s.perform(&Action::ReconnectRoute).is_err());
+        assert_eq!(s.broken_connections(), warnings);
+        perform(&mut s, &preview);
+        perform(&mut s, &Action::ReconnectRoute);
+        let after = s.engine().scene().clone();
+        let mut expected = before.clone();
+        expected
+            .get_mut(WASTE)
+            .unwrap()
+            .route
+            .as_mut()
+            .unwrap()
+            .start
+            .point = path(s.engine(), WASTE).start.point;
+        assert_eq!(after, expected);
+        assert_eq!(s.broken_connections(), &warnings[1..]);
+        assert!(s.perform(&preview).is_err());
+        assert!(s.undo().unwrap());
+        assert_eq!(s.engine().scene(), &before);
+        assert_eq!(s.broken_connections(), warnings);
+        assert!(s.redo().unwrap());
+        assert_eq!(s.engine().scene(), &after);
+        assert_eq!(s.broken_connections(), &warnings[1..]);
+    }
+}
+
+#[test]
+fn missing_or_stale_targets_cannot_be_reconnected() {
+    let mut s = cafe(DVec3::ZERO);
+    s.set_viewport(1200., 800.).unwrap();
+    let preview = Action::PreviewRouteRepair {
+        run: TRAY,
+        side: RouteSide::End,
+    };
+    s.dispatch(&Command::MoveEntities {
+        ids: vec![OUTLET],
+        delta: DVec3::X,
+    })
+    .unwrap();
+    perform(&mut s, &preview);
+    s.dispatch(&Command::SetConnectionTolerance { metres: 1. })
+        .unwrap();
+    assert!(s.broken_connections().is_empty());
+    assert!(s.perform(&Action::ReconnectRoute).is_err());
+    s.dispatch(&Command::RemoveEntities { ids: vec![OUTLET] })
+        .unwrap();
+    let before = s.engine().scene().clone();
+    perform(&mut s, &preview);
+    assert!(s.perform(&Action::ReconnectRoute).is_err());
+    assert_eq!(s.broken_connections()[0].gap, None);
+    assert_eq!(s.engine().scene(), &before);
+    assert!(!s.can_undo());
 }
 
 #[test]

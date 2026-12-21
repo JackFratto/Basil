@@ -356,6 +356,8 @@ pub struct Session {
     /// The Draw tool, while it is on.
     drawing: Option<draw::Drawing>,
     routing: Option<routes::RouteTool>,
+    // Derived on demand and shared between the overlay and warning list until the next edit.
+    breaks: std::sync::OnceLock<Vec<basil_core::BrokenConnection>>,
     /// The elements the last undo step nudged (arrow keys), so held keys make one step.
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
@@ -404,6 +406,7 @@ impl Session {
             placing: None,
             drawing: None,
             routing: None,
+            breaks: std::sync::OnceLock::new(),
             nudging: None,
             last_asset: catalog::block(),
             last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
@@ -508,6 +511,7 @@ impl Session {
             self.outbox.changes.visibility = true;
         }
         if edited {
+            self.breaks.take();
             self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
                 self.history = History::default();
@@ -1709,6 +1713,8 @@ impl Session {
             Action::MoveRouteBend { index } => self.begin_route(Some(*index))?,
             Action::RouteClick { x, y } => self.route_click(f64::from(*x), f64::from(*y))?,
             Action::CancelRoute => self.cancel_route(),
+            Action::PreviewRouteRepair { run, side } => self.preview_repair(*run, *side)?,
+            Action::ReconnectRoute => self.reconnect_route()?,
             Action::ClearSelection if self.routing.is_some() => self.cancel_route(),
             Action::ClearSelection => {
                 if self.placing.is_some() {
@@ -1855,7 +1861,7 @@ impl Session {
             layer(&mut layers, &|s| preview_box(s, &pose));
         }
         layers.extend(self.draw_layers(&obs, &vp));
-        if self.routing.is_some() {
+        if self.routing.is_some() || (!self.building() && !self.broken_connections().is_empty()) {
             let mut pen = Inked::new(&obs, &vp);
             self.sketch_route(&mut pen);
             layers.extend(pen.layers().into_iter().filter(|l| !l.is_empty()));

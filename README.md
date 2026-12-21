@@ -132,6 +132,14 @@ and click the sink. Existing contacts snap to their original points. Repeat for
 choose **Move bend 1** and click its new position. **Esc** cancels a draft.
 Each finished sketch or bend move takes one undo step.
 
+### Reconnect a service
+
+After the one-metre counter move, red rings mark the two disconnected ends.
+Choose **Waste run** in the warning list to preview the last segment to the
+sink in blue. **Cancel** leaves the gap open. **Reconnect** moves just this end
+and keeps the cable tray warning visible. Undo restores the gap. If an intended
+component was deleted, restore it before reconnecting.
+
 ### Check the café connections in Rust
 
 Each run owns an optional `Route`. Pass `Command::SetRoute` the run ID and

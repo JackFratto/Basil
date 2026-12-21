@@ -1,7 +1,10 @@
 //! Route drafts use the selected run's local frame. Only a finished path reaches history.
 use crate::{Kind, Session};
 use basil_core::sketch::{Inked, rgba};
-use basil_core::{Attachment, Command, EngineError, Entity, Route, RouteEnd, Vec3};
+use basil_core::{
+    Aabb, Attachment, BrokenConnection, Command, EngineError, Entity, EntityId, Route, RouteEnd,
+    RouteSide, Vec3,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RouteTool {
@@ -13,6 +16,11 @@ pub enum RouteTool {
     },
     Move {
         index: usize,
+    },
+    Repair {
+        warning: BrokenConnection,
+        /// New endpoint in run-local coordinates. A deleted component has no target.
+        target: Option<Vec3>,
     },
 }
 
@@ -30,7 +38,87 @@ fn local(run: &Entity, p: Vec3) -> Vec3 {
     run.rotation.inverse() * (p - run.origin)
 }
 
+fn contact_and_neighbor(path: &Route, side: RouteSide) -> (RouteEnd, Vec3) {
+    match side {
+        RouteSide::Start => (
+            path.start,
+            path.bends.first().copied().unwrap_or(path.end.point),
+        ),
+        RouteSide::End => (
+            path.end,
+            path.bends.last().copied().unwrap_or(path.start.point),
+        ),
+    }
+}
+
 impl Session {
+    pub fn broken_connections(&self) -> &[BrokenConnection] {
+        self.breaks
+            .get_or_init(|| self.engine.scene().broken_connections())
+    }
+
+    pub(super) fn preview_repair(
+        &mut self,
+        id: EntityId,
+        side: RouteSide,
+    ) -> Result<(), EngineError> {
+        let warning = self
+            .broken_connections()
+            .iter()
+            .copied()
+            .find(|b| b.run == id && b.side == side)
+            .ok_or_else(|| invalid("This contact is no longer broken"))?;
+        let scene = self.engine.scene();
+        let run = scene.get(id).ok_or_else(|| invalid("Missing run"))?;
+        let path = run.route.as_ref().ok_or_else(|| invalid("Missing route"))?;
+        let (end, neighbor) = contact_and_neighbor(path, side);
+        let attach = end.attach.ok_or_else(|| invalid("No intended contact"))?;
+        let target = scene.get(attach.entity).map(|part| {
+            // Subtract the origins first to retain precision at survey coordinates.
+            run.rotation.inverse() * ((part.origin - run.origin) + part.rotation * attach.at)
+        });
+        let tool = RouteTool::Repair { warning, target };
+        let vp = self.engine.viewport();
+        let [l, t, r, b] = self.engine.insets().free(&vp);
+        let obs = self.engine.observe();
+        let points = [end.point, neighbor, target.unwrap_or(end.point)].map(|p| world(run, p));
+        if points.iter().any(|p| {
+            !obs.project_to_screen(*p, &vp)
+                .is_some_and(|(x, y)| x > l + 12. && x < r - 12. && y > t + 12. && y < b - 12.)
+        }) {
+            let bounds = points.iter().fold(run.world_bounds(), |bounds, &p| {
+                bounds.union(&Aabb::from_center_size(p, Vec3::splat(0.3)))
+            });
+            self.dispatch(&Command::FrameBounds { bounds })?;
+        }
+        self.select(Some(id));
+        self.start_route_tool(tool);
+        Ok(())
+    }
+
+    pub(super) fn reconnect_route(&mut self) -> Result<(), EngineError> {
+        let Some(RouteTool::Repair {
+            warning,
+            target: Some(target),
+        }) = &self.routing
+        else {
+            return Err(invalid("Preview a repair with an existing component first"));
+        };
+        let mut path = self
+            .selected_run()
+            .filter(|e| e.id == warning.run)
+            .and_then(|e| e.route.as_deref())
+            .ok_or_else(|| invalid("Missing route"))?
+            .clone();
+        match warning.side {
+            RouteSide::Start => path.start.point = *target,
+            RouteSide::End => path.end.point = *target,
+        }
+        self.commit_route(path, "Reconnect service")?;
+        self.select(None);
+        Ok(())
+    }
+
     pub fn route_tool(&self) -> Option<&RouteTool> {
         self.routing.as_ref()
     }
@@ -59,6 +147,11 @@ impl Session {
         } else {
             RouteTool::Start
         };
+        self.start_route_tool(step);
+        Ok(())
+    }
+
+    fn start_route_tool(&mut self, step: RouteTool) {
         self.finish_drag();
         self.cancel_draw();
         self.cancel_insert();
@@ -66,7 +159,6 @@ impl Session {
         self.handle_hover = None;
         self.routing = Some(step);
         self.route_changed();
-        Ok(())
     }
 
     pub(super) fn cancel_route(&mut self) {
@@ -149,6 +241,7 @@ impl Session {
             return Err(invalid("Start a route edit first"));
         };
         match tool {
+            RouteTool::Repair { .. } => return Ok(()),
             RouteTool::Start => {
                 if let Some(start) = self.contact(run, x, y) {
                     self.routing = Some(RouteTool::Sketch {
@@ -205,12 +298,39 @@ impl Session {
 
     /// Draw the candidate over the unchanged run until the last click.
     pub(super) fn sketch_route(&self, pen: &mut Inked<'_>) {
+        let alert = rgba([0.82, 0.22, 0.06], 1.0);
+        let mark = |pen: &mut Inked<'_>, p| {
+            pen.disc(p, 7., alert);
+            pen.disc(p, 3., rgba([1., 1., 1.], 1.));
+        };
+        if self.routing.is_none() {
+            for warning in self.broken_connections() {
+                if let Some(run) = self.engine.scene().get(warning.run)
+                    && !self.engine.is_hidden(run.id)
+                    && (run.lifespan.contains(self.engine.time())
+                        || self.view.mode == basil_render::ViewMode::Inspect)
+                    && let Some(path) = &run.route
+                {
+                    let (end, _) = contact_and_neighbor(path, warning.side);
+                    mark(pen, world(run, end.point));
+                }
+            }
+            return;
+        }
         let (Some(tool), Some(run)) = (&self.routing, self.selected_run()) else {
             return;
         };
         let cursor = self.pointer.at;
         let mut points = Vec::new();
         match tool {
+            RouteTool::Repair { warning, target } => {
+                let Some(path) = &run.route else { return };
+                let (end, neighbor) = contact_and_neighbor(path, warning.side);
+                mark(pen, world(run, end.point));
+                if let Some(p) = target {
+                    points.extend([neighbor, *p]);
+                }
+            }
             RouteTool::Start => {
                 if let Some(p) = cursor.and_then(|(x, y)| self.contact(run, x, y)) {
                     points.push(p.point);

@@ -1,9 +1,9 @@
 # Sketch and repair café services
 
-- Status: Approved by Nick for LAYOUT-08 and LAYOUT-09 in [PR #18](https://github.com/JackFratto/Basil/pull/18)
+- Status: Done in [PR #18](https://github.com/JackFratto/Basil/pull/18) after Nick approved the plan
 - Owner: Nick with Codex
 - Epic: [LAYOUT](../../backlog/layout.md)
-- Links: [Service routes](../done/service-routes.md), [café coordination](cafe-coordination.md)
+- Links: [Service routes](service-routes.md), [café coordination](../active/cafe-coordination.md)
 
 ## Goal
 
@@ -40,3 +40,12 @@ screenshots for both implementations.
 A draft must never overwrite a newer model edit. Discard the draft if the
 underlying model changes. Show the existing path until a change is committed.
 This work does not add automatic routing, AI proposals or engineering checks.
+
+## Verification
+
+The [browser tests](../../../apps/viewer/tests/browser/routes.rs) capture the
+two sketches, a bend preview, the resulting edit, two warnings, a repair preview
+and the remaining electrical warning under `target/e2e/routes-*.png`.
+The [session tests](../../../crates/basil-session/tests/routes.rs) exercise
+serialized actions, picking, history, survey coordinates, rotated contacts,
+missing components and stale previews.

@@ -1,6 +1,6 @@
 //! The web host only presents the session's route tool and dispatches actions.
 use crate::ui::{append, create, data_u32, el, report, target_closest, with};
-use basil_core::{Entity, Event, props};
+use basil_core::{BrokenConnection, Entity, EntityId, Event, RouteSide, props};
 use basil_web::{Action, Listener, Session, WebViewer, session::routes::RouteTool};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -25,6 +25,67 @@ fn swatch(s: &Session, run: &Entity) -> Element {
     )
 }
 
+fn component(s: &Session, warning: &BrokenConnection) -> String {
+    s.engine().scene().get(warning.component).map_or_else(
+        || format!("Missing component #{}", warning.component.0),
+        |e| e.name.clone(),
+    )
+}
+
+fn distance(gap: Option<f64>) -> String {
+    match gap {
+        None => "Missing".into(),
+        Some(m) if m < 0.0001 => "<0.1 mm".into(),
+        Some(m) if m < 0.1 => format!("{:.1} mm", m * 1000.),
+        Some(m) => format!("{m:.2} m"),
+    }
+}
+
+fn warnings(s: &Session, root: &Element) {
+    let breaks = s.broken_connections();
+    if breaks.is_empty() {
+        return;
+    }
+    let title = if breaks.len() == 1 {
+        "1 disconnected end".into()
+    } else {
+        format!("{} disconnected ends", breaks.len())
+    };
+    let list = create("div", "breaks", "");
+    append(&list, &[&create("h3", "", &title)]);
+    for warning in breaks {
+        let Some(run) = s.engine().scene().get(warning.run) else {
+            continue;
+        };
+        let side = match warning.side {
+            RouteSide::Start => "start",
+            RouteSide::End => "end",
+        };
+        let row = with(
+            button("preview", "", "gap"),
+            &[("data-run", &run.id.0.to_string()), ("data-side", side)],
+        );
+        let labels = create("span", "labels", "");
+        append(
+            &labels,
+            &[
+                &create("strong", "", &run.name),
+                &create("span", "", &format!("{side} → {}", component(s, warning))),
+            ],
+        );
+        append(
+            &row,
+            &[
+                &swatch(s, run),
+                &labels,
+                &create("span", "distance", &distance(warning.gap)),
+            ],
+        );
+        append(&list, &[&row]);
+    }
+    append(root, &[&list]);
+}
+
 fn editor(s: &Session, run: &Entity, root: &Element) {
     let heading = create("h3", "", "");
     append(&heading, &[&swatch(s, run), &create("span", "", &run.name)]);
@@ -47,6 +108,16 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
                 format!("{} → {}", name(path.start.attach), name(path.end.attach))
             } else {
                 "Connect two components through this run.".into()
+            }
+        }
+        Some(RouteTool::Repair { warning, target }) => {
+            let name = component(s, warning);
+            if target.is_some() {
+                meta = format!("{meta} · {} gap", distance(warning.gap));
+                append(&actions, &[&button("reconnect", "Reconnect", "primary")]);
+                format!("Reconnect to {name} along the blue line? Only this end will move.")
+            } else {
+                format!("{name}. Restore it before reconnecting.")
             }
         }
         Some(RouteTool::Start) => "Select the starting component in the view.".into(),
@@ -85,11 +156,13 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
 fn sync(s: &Session) {
     let root: HtmlElement = el("route-tools");
     root.set_text_content(None);
-    if !s.is_drawing()
-        && !s.is_inserting()
-        && let Some(run) = s.selected_run()
-    {
-        editor(s, run, &root);
+    if !s.is_drawing() && !s.is_inserting() {
+        if s.route_tool().is_none() {
+            warnings(s, &root);
+        }
+        if let Some(run) = s.selected_run() {
+            editor(s, run, &root);
+        }
     }
     root.set_hidden(root.child_element_count() == 0);
 }
@@ -107,6 +180,8 @@ pub fn install(viewer: &WebViewer) -> Listener {
         if matches!(
             e,
             Event::EntitiesChanged { .. }
+                | Event::EntitiesMoved { .. }
+                | Event::ConnectionToleranceChanged { .. }
                 | Event::SceneChanged { .. }
                 | Event::SystemsChanged { .. }
         ) {
@@ -129,6 +204,21 @@ pub fn install(viewer: &WebViewer) -> Listener {
                 return;
             };
             let action = match b.get_attribute("data-route").as_deref() {
+                Some("preview") => {
+                    let Some(id) = data_u32(&b, "run") else {
+                        return;
+                    };
+                    let side = match b.get_attribute("data-side").as_deref() {
+                        Some("start") => RouteSide::Start,
+                        Some("end") => RouteSide::End,
+                        _ => return,
+                    };
+                    Action::PreviewRouteRepair {
+                        run: EntityId(id),
+                        side,
+                    }
+                }
+                Some("reconnect") => Action::ReconnectRoute,
                 Some("sketch") => Action::SketchRoute,
                 Some("end") => Action::PickRouteEnd,
                 Some("bend") => {
