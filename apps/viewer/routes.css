@@ -1,0 +1,29 @@
+/* Scoped to the route card below the existing tools. */
+#route-tools {
+  position: absolute; z-index: 2; left: 0; top: calc(100% + 8px);
+  width: min(254px, 100%); max-height: 48vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--tile-border);
+  box-shadow: var(--tile-shadow); border-radius: var(--radius);
+  padding: 12px; font-size: 12px; pointer-events: auto;
+}
+#route-tools h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+#route-tools .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+#route-tools p { margin: 5px 0 10px; color: #51575e; overflow-wrap: anywhere; }
+#route-tools .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+#route-tools button { padding: 5px 9px; font-weight: 550; }
+#route-tools .primary { background: #164d58; color: white; border-color: #123e47; }
+#route-tools .primary:hover { background: #0b3943; }
+#route-tools button:focus-visible { outline: 2px solid var(--annotation); outline-offset: 1px; }
+#route-tools .meta { font: 11px var(--mono); color: var(--muted); margin: 5px 0 8px; }
+#route-tools .hint { color: #0b5263; }
+#route-tools .breaks { display: grid; gap: 6px; }
+#route-tools .breaks + h3 { border-top: 1px solid var(--tile-border); margin-top: 12px; padding-top: 12px; }
+#route-tools .breaks h3 { color: #9a330f; margin-bottom: 3px; }
+#route-tools .gap {
+  display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px;
+  height: auto; padding: 8px; text-align: left; background: #fffbf5; border-color: #ecd8bf;
+}
+#route-tools .gap:hover { background: #ffefdb; border-color: #d19a67; }
+#route-tools .labels { display: grid; gap: 2px; white-space: normal; overflow-wrap: anywhere; }
+#route-tools .labels span { color: #64564e; font-weight: 400; font-size: 11px; }
+#route-tools .distance { color: #94340b; font: 600 12px var(--mono); }

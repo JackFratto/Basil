@@ -31,6 +31,7 @@ pub mod catalog;
 pub mod describe;
 pub mod draw;
 pub mod kind;
+pub mod routes;
 pub mod select;
 pub mod sequence;
 
@@ -354,6 +355,9 @@ pub struct Session {
     placing: Option<Placement>,
     /// The Draw tool, while it is on.
     drawing: Option<draw::Drawing>,
+    routing: Option<routes::RouteTool>,
+    // Derived on demand and shared between the overlay and warning list until the next edit.
+    breaks: std::sync::OnceLock<Vec<basil_core::BrokenConnection>>,
     /// The elements the last undo step nudged (arrow keys), so held keys make one step.
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
@@ -401,6 +405,8 @@ impl Session {
             snap: None,
             placing: None,
             drawing: None,
+            routing: None,
+            breaks: std::sync::OnceLock::new(),
             nudging: None,
             last_asset: catalog::block(),
             last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
@@ -505,6 +511,8 @@ impl Session {
             self.outbox.changes.visibility = true;
         }
         if edited {
+            self.breaks.take();
+            self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
                 self.history = History::default();
                 self.outbox.changes.history = true;
@@ -545,10 +553,10 @@ impl Session {
 
     // ------------------------------------------------------------------ interactive input
 
-    /// True while the Insert or Draw tool is on: clicks place or draw, and nothing is hovered,
+    /// True while a construction tool is on: clicks place or draw, and nothing is hovered,
     /// box-selected or dragged by the gizmo.
     fn building(&self) -> bool {
-        self.placing.is_some() || self.drawing.is_some()
+        self.placing.is_some() || self.drawing.is_some() || self.routing.is_some()
     }
 
     /// Route pointer and key input: gizmo handles first, then selecting (a click, or a box
@@ -617,7 +625,9 @@ impl Session {
             } else if let (Some((x0, y0)), Some((x, y))) = (press, self.pointer.at)
                 && (x - x0).hypot(y - y0) <= CLICK_SLOP
             {
-                if self.placing.is_some() {
+                if self.routing.is_some() {
+                    self.route_click(x, y)?;
+                } else if self.placing.is_some() {
                     self.insert_at(x, y)?;
                 } else if self.drawing.is_some() {
                     self.draw_click(x, y)?;
@@ -648,6 +658,9 @@ impl Session {
         if self.pointer.buttons == 0 {
             self.update_placement();
             self.update_draw();
+            if self.routing.is_some() {
+                self.engine.request_redraw();
+            }
         }
         Ok(())
     }
@@ -920,6 +933,7 @@ impl Session {
     }
 
     fn set_selection(&mut self, ids: Vec<EntityId>) {
+        self.cancel_route();
         if !ids.is_empty() && self.group.take().is_some() {
             self.hull = None;
         }
@@ -1620,12 +1634,15 @@ impl Session {
     /// element, any dimension strings and its gizmo, so hosts can pin its details card beside
     /// them, not on top. `None` unless one element is selected and some of it is in front.
     pub fn details_extent(&self) -> Option<[f64; 4]> {
+        if self.routing.is_some() {
+            return None;
+        }
         let e = self.engine.scene().get(self.selection()?)?;
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let mut points: Vec<(f64, f64)> = e
-            .world_corners()
-            .iter()
-            .filter_map(|c| obs.project_to_screen(*c, &vp))
+            .solids()
+            .flat_map(Pose::world_corners)
+            .filter_map(|c| obs.project_to_screen(c, &vp))
             .collect();
         // The gizmo's arms or rings reach out from the middle.
         if self.placing.is_none()
@@ -1691,6 +1708,14 @@ impl Session {
             }
             Action::Select { ids, mode } => self.select_many(ids, *mode),
             Action::SetTool { tool } => self.set_tool(*tool),
+            Action::SketchRoute => self.begin_route(None)?,
+            Action::PickRouteEnd => self.pick_route_end()?,
+            Action::MoveRouteBend { index } => self.begin_route(Some(*index))?,
+            Action::RouteClick { x, y } => self.route_click(f64::from(*x), f64::from(*y))?,
+            Action::CancelRoute => self.cancel_route(),
+            Action::PreviewRouteRepair { run, side } => self.preview_repair(*run, *side)?,
+            Action::ReconnectRoute => self.reconnect_route()?,
+            Action::ClearSelection if self.routing.is_some() => self.cancel_route(),
             Action::ClearSelection => {
                 if self.placing.is_some() {
                     self.cancel_insert();
@@ -1836,6 +1861,11 @@ impl Session {
             layer(&mut layers, &|s| preview_box(s, &pose));
         }
         layers.extend(self.draw_layers(&obs, &vp));
+        if self.routing.is_some() || (!self.building() && !self.broken_connections().is_empty()) {
+            let mut pen = Inked::new(&obs, &vp);
+            self.sketch_route(&mut pen);
+            layers.extend(pen.layers().into_iter().filter(|l| !l.is_empty()));
+        }
         if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
@@ -2065,6 +2095,7 @@ impl Session {
             return false;
         };
         self.last_asset = asset;
+        self.cancel_route();
         self.cancel_draw();
         self.finish_drag();
         self.set_hover(None, None);

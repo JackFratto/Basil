@@ -63,7 +63,8 @@ pub fn caught(engine: &Engine, rect: [f64; 4], crossing: bool, ghosts: bool) -> 
         .filter(|e| !engine.is_hidden(e.id) && (ghosts || e.lifespan.contains(t)))
         .filter(|e| {
             if crossing {
-                touches(&screen_hull(e, &obs, &vp), rect)
+                e.solids()
+                    .any(|pose| touches(&box_hull(pose.world_corners(), &obs, &vp), rect))
             } else {
                 inside(e, &obs, &vp, rect)
             }
@@ -74,12 +75,14 @@ pub fn caught(engine: &Engine, rect: [f64; 4], crossing: bool, ghosts: bool) -> 
 
 /// Every corner of `e` is in front of the camera and inside `rect` on screen.
 pub fn inside(e: &Entity, obs: &CameraObservation, vp: &Viewport, rect: [f64; 4]) -> bool {
-    e.world_corners().iter().all(|c| {
-        in_front(*c, obs)
-            && obs
-                .project_to_screen(*c, vp)
-                .is_some_and(|(x, y)| x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3])
-    })
+    e.solids()
+        .flat_map(basil_core::Pose::world_corners)
+        .all(|c| {
+            in_front(c, obs)
+                && obs.project_to_screen(c, vp).is_some_and(|(x, y)| {
+                    x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]
+                })
+        })
 }
 
 /// A point the camera sees (in front of a perspective eye; anywhere in a parallel view).
@@ -89,7 +92,17 @@ fn in_front(p: Vec3, obs: &CameraObservation) -> bool {
 
 /// The convex hull of `e` on screen, of the part in front of the camera (empty if none is).
 pub fn screen_hull(e: &Entity, obs: &CameraObservation, vp: &Viewport) -> Vec<(f64, f64)> {
-    let corners = e.world_corners();
+    if e.route.is_none() {
+        return box_hull(e.world_corners(), obs, vp);
+    }
+    convex_hull(
+        e.solids()
+            .flat_map(|pose| box_hull(pose.world_corners(), obs, vp))
+            .collect(),
+    )
+}
+
+fn box_hull(corners: [Vec3; 8], obs: &CameraObservation, vp: &Viewport) -> Vec<(f64, f64)> {
     if obs.is_parallel() {
         return convex_hull(
             corners

@@ -24,6 +24,9 @@ use thirtyfour::common::command::{Actions, Command};
 use thirtyfour::manager::{BrowserKind, WebDriverManager};
 use thirtyfour::prelude::*;
 
+#[path = "browser/routes.rs"]
+mod routes;
+
 // ------------------------------------------------------------------ static file server
 
 fn dist() -> PathBuf {
@@ -522,24 +525,7 @@ async fn cafe_move_separates_both_services_and_undo_reconnects_them() {
     check_move(0.0).await;
     page.save_screenshot("cafe-before.png").await;
 
-    // A left-to-right window encloses the three parts without catching either run.
-    let mut bounds = page.screen_box("Service counter").await;
-    for name in ["Sink", "Power outlet"] {
-        let b = page.screen_box(name).await;
-        bounds[0] = bounds[0].min(b[0]);
-        bounds[1] = bounds[1].min(b[1]);
-        bounds[2] = bounds[2].max(b[2]);
-        bounds[3] = bounds[3].max(b[3]);
-    }
-    page.drag_canvas(
-        (bounds[0] - 3.0, bounds[1] - 3.0),
-        (bounds[2] + 3.0, bounds[3] + 3.0),
-        false,
-    )
-    .await;
-    page.frames(2).await;
-    assert_eq!(page.text("detail-name").await, "3 elements");
-    page.chord(&[SHIFT, "\u{E014}"]).await; // Shift+Right, one metre along +X.
+    page.move_counter_one_metre().await;
     check_move(1.0).await;
     page.chord(&[CONTROL, "z"]).await;
     check_move(0.0).await;

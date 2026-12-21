@@ -123,12 +123,29 @@ The root URL and unknown sample names open the original three-storey project.
    Scrub from March 8 to 9 to see both runs in place before the counter.
    Undo twice to return the counter to March 4.
 
+### Sketch a service path
+
+Select **Waste run** in Entities and choose **Sketch path**. Click the fixed
+drain in the scene, click to add bends at the drain's height, choose **Pick end**
+and click the sink. Existing contacts snap to their original points. Repeat for
+**Cable tray** from the electrical panel to the power outlet. To adjust a turn,
+choose **Move bend 1** and click its new position. **Esc** cancels a draft.
+Each finished sketch or bend move takes one undo step.
+
+### Reconnect a service
+
+After the one-metre counter move, red rings mark the two disconnected ends.
+Choose **Waste run** in the warning list to preview the last segment to the
+sink in blue. **Cancel** leaves the gap open. **Reconnect** moves just this end
+and keeps the cable tray warning visible. Undo restores the gap. If an intended
+component was deleted, restore it before reconnecting.
+
 ### Check the café connections in Rust
 
 Each run owns an optional `Route`. Pass `Command::SetRoute` the run ID and
 the complete path in local metres. Each end names its intended component
 and a point in that component's frame. Editing bends preserves the run's
-system and installation links. The viewer still draws the straight boxes.
+system and installation links.
 
 `engine.scene().broken_connections()` reports gaps in metres for the full
 design, ordered by run ID and then start before end. A missing component

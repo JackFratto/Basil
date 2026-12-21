@@ -408,6 +408,35 @@ pub struct Pose {
 }
 
 impl Pose {
+    pub fn world_corners(self) -> [Vec3; 8] {
+        Geometry::Box { size: self.size }
+            .local_bounds()
+            .corners()
+            .map(|c| self.origin + self.rotation * c)
+    }
+
+    fn world_bounds(self) -> Aabb {
+        let half = self.size * 0.5;
+        let r = DMat3::from_quat(self.rotation);
+        let ext = Vec3::new(
+            r.row(0).abs().dot(half),
+            r.row(1).abs().dot(half),
+            r.row(2).abs().dot(half),
+        );
+        Aabb::new(self.origin - ext, self.origin + ext)
+    }
+
+    fn intersect_ray(self, ray: &Ray) -> Option<f64> {
+        let inv = self.rotation.inverse();
+        let local = Ray {
+            origin: inv * (ray.origin - self.origin),
+            dir: inv * ray.dir,
+        };
+        Geometry::Box { size: self.size }
+            .local_bounds()
+            .intersect_ray(&local)
+    }
+
     pub fn is_valid(&self) -> bool {
         is_finite_vec(self.origin)
             && is_finite_vec(self.size)
@@ -465,36 +494,66 @@ impl Entity {
 
     /// Corners of the oriented box in world space.
     pub fn world_corners(&self) -> [Vec3; 8] {
-        self.geometry
-            .local_bounds()
-            .corners()
-            .map(|c| self.origin + self.rotation * c)
+        self.pose().world_corners()
+    }
+
+    /// Physical boxes for rendering, selection and bounds. All segments share one run ID.
+    /// The catalog and café use different length axes. Keep the tray flat through turns
+    /// by applying pitch before yaw in the run's frame.
+    pub fn solids(&self) -> impl Iterator<Item = Pose> + '_ {
+        let plain = self.route.is_none().then(|| self.pose());
+        let segments = self.route.iter().flat_map(move |route| {
+            let mut dimensions = self.size().to_array();
+            dimensions.sort_by(f64::total_cmp);
+            let [height, width, _] = dimensions;
+            let from = std::iter::once(&route.start.point).chain(&route.bends);
+            let to = route.bends.iter().chain(std::iter::once(&route.end.point));
+            from.zip(to).filter_map(move |(&a, &b)| {
+                let d = b - a;
+                let length = d.length();
+                if length <= 1e-10 || !length.is_finite() {
+                    return None;
+                }
+                let yaw = d.y.atan2(d.x);
+                let pitch = d.z.atan2(d.x.hypot(d.y));
+                Some(Pose {
+                    origin: self.origin + self.rotation * (a + d * 0.5),
+                    rotation: self.rotation
+                        * DQuat::from_rotation_z(yaw)
+                        * DQuat::from_rotation_y(-pitch),
+                    size: Vec3::new(length, width, height),
+                })
+            })
+        });
+        plain.into_iter().chain(segments)
     }
     pub fn property(&self, key: &str) -> Option<&PropertyValue> {
         self.properties.get(key)
     }
 
-    /// Axis-aligned bounds of the (possibly rotated) box.
+    /// Bounds of all visible segments. A collapsed path has just a point.
     pub fn world_bounds(&self) -> Aabb {
-        let half = self.size() * 0.5;
-        // |R| · half: the AABB half-extents of a rotated box.
-        let r = DMat3::from_quat(self.rotation);
-        let ext = Vec3::new(
-            r.row(0).abs().dot(half),
-            r.row(1).abs().dot(half),
-            r.row(2).abs().dot(half),
-        );
-        Aabb::new(self.origin - ext, self.origin + ext)
+        self.solids()
+            .map(Pose::world_bounds)
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or_else(|| {
+                let p = self.origin
+                    + self.rotation
+                        * self
+                            .route
+                            .as_ref()
+                            .expect("only a path can be empty")
+                            .start
+                            .point;
+                Aabb::new(p, p)
+            })
     }
 
     /// Distance along `ray` to the oriented box, if hit.
     pub fn intersect_ray(&self, ray: &Ray) -> Option<f64> {
-        let inv = self.rotation.inverse();
-        let local = Ray {
-            origin: inv * (ray.origin - self.origin),
-            dir: inv * ray.dir,
-        };
-        self.geometry.local_bounds().intersect_ray(&local)
+        self.solids()
+            .filter_map(|p| p.intersect_ray(ray))
+            .min_by(f64::total_cmp)
     }
 
     pub fn is_valid(&self) -> bool {

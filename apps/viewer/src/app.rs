@@ -652,6 +652,7 @@ pub async fn run() -> Result<(), String> {
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
+    listeners.push(crate::routes::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
         let v = viewer.clone();
@@ -1002,6 +1003,27 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 .map_or(JsValue::NULL, |(x, y)| {
                     js_sys::Array::of3(&x.into(), &y.into(), &e.id.0.into()).into()
                 })
+        })
+        .into_js_value(),
+    );
+    // Read the complete service run for route, system and installation assertions.
+    let v = viewer.clone();
+    set(
+        "run",
+        Closure::<dyn Fn(String) -> JsValue>::new(move |name: String| {
+            v.engine()
+                .scene()
+                .entities()
+                .iter()
+                .find(|e| e.name == name)
+                .and_then(|e| {
+                    serde::Serialize::serialize(
+                        e,
+                        &serde_wasm_bindgen::Serializer::json_compatible(),
+                    )
+                    .ok()
+                })
+                .unwrap_or(JsValue::NULL)
         })
         .into_js_value(),
     );

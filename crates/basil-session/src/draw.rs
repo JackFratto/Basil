@@ -205,6 +205,7 @@ impl Session {
         let Some(asset) = catalog::asset_by_id(id) else {
             return false;
         };
+        self.cancel_route();
         self.cancel_insert();
         self.finish_drag();
         self.last_draw = asset;

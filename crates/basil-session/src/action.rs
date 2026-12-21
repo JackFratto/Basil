@@ -33,6 +33,29 @@ pub enum Action {
         tool: Tool,
     },
     ClearSelection,
+    /// Sketch a replacement path on the selected pipe or tray.
+    SketchRoute,
+    /// Finish placing bends. The next click picks the destination component.
+    PickRouteEnd,
+    /// Place an existing bend at a new point on its elevation.
+    MoveRouteBend {
+        index: usize,
+    },
+    /// A click in logical viewport pixels during a route edit.
+    RouteClick {
+        x: i32,
+        y: i32,
+    },
+    CancelRoute,
+    /// Locate a flagged contact and preview its replacement segment.
+    PreviewRouteRepair {
+        #[ts(type = "number")]
+        run: basil_core::EntityId,
+        #[ts(type = "\"start\" | \"end\"")]
+        side: basil_core::RouteSide,
+    },
+    /// Apply the active preview to just the flagged end.
+    ReconnectRoute,
     /// Select elements: instead of the selection, added to it, or each toggled.
     Select {
         #[ts(type = "number[]")]
