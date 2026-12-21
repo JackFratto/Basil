@@ -24,6 +24,8 @@ use thirtyfour::common::command::{Actions, Command};
 use thirtyfour::manager::{BrowserKind, WebDriverManager};
 use thirtyfour::prelude::*;
 
+#[path = "browser/files.rs"]
+mod files;
 #[path = "browser/routes.rs"]
 mod routes;
 
@@ -200,6 +202,14 @@ async fn open_at(query: &str, size: &str) -> Page {
     }
     caps.add_arg(&format!("--user-data-dir={}", profile.display()))
         .unwrap();
+    // Chrome's download folder can't have the verbatim prefix canonicalize adds on Windows.
+    let downloads = downloads_in(&profile);
+    std::fs::create_dir_all(&downloads).unwrap();
+    caps.add_experimental_option(
+        "prefs",
+        json!({"download.default_directory": downloads, "download.prompt_for_download": false}),
+    )
+    .unwrap();
     let driver = match manager.launch(caps).await {
         Ok(d) => d,
         Err(e) => {
@@ -239,7 +249,20 @@ async fn open_at(query: &str, size: &str) -> Page {
     panic!("viewer never became ready (error panel: {error})");
 }
 
+/// Where this test's Chrome saves downloads, removed with its profile.
+fn downloads_in(profile: &Path) -> PathBuf {
+    let path = profile.join("downloads");
+    path.to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .map(PathBuf::from)
+        .unwrap_or(path)
+}
+
 impl Page {
+    fn downloads(&self) -> PathBuf {
+        downloads_in(&self.profile)
+    }
+
     async fn js(&self, script: &str) -> Value {
         self.driver
             .execute(script, vec![])

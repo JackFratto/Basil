@@ -154,6 +154,13 @@ impl Panel {
 
     // ------------------------------------------------------------------ tree
 
+    /// Another project is open, whose groups may reuse the ids of ones collapsed here.
+    pub fn forget_project(&self) {
+        self.collapsed.borrow_mut().clear();
+        self.new_system.set(false);
+        self.rebuild();
+    }
+
     /// Rebuild the tree from the scene (after entities or groups change).
     pub fn rebuild(&self) {
         self.list.set_inner_html("");

@@ -26,7 +26,7 @@ impl Page {
         self.chord(&[SHIFT, "\u{E014}"]).await; // Shift+Right, one metre along +X.
     }
 
-    async fn run_data(&self, name: &str) -> Value {
+    pub(super) async fn run_data(&self, name: &str) -> Value {
         self.hook(&format!("run('{name}')")).await
     }
 

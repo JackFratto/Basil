@@ -179,6 +179,20 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .catalog .text { display: grid; min-width: 0; }
 .catalog .name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .catalog .dims { font-size: 10.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The File menu (styled like the catalog, one column), and its confirmation and errors. */
+.file-menu { width: 220px; }
+.file-menu .asset { width: 100%; font-size: 12px; font-weight: 500; }
+.file-dialog {
+  width: min(400px, calc(100% - 32px)); padding: 18px 20px; color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 32px rgba(30, 32, 36, 0.24);
+}
+.file-dialog::backdrop { background: rgba(30, 32, 36, 0.28); }
+.file-dialog h2 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
+.file-dialog p { margin: 0 0 16px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.file-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.file-dialog-actions button { padding: 6px 12px; }
+.file-dialog-actions .primary { background: #164d58; border-color: #123e47; color: white; }
+.file-dialog-actions [hidden] { display: none; }
 /* The Draw menu (styled like the catalog, one column) and the step bar shown while drawing. */
 .draw-menu { width: 260px; }
 .draw-menu .asset { width: 100%; }

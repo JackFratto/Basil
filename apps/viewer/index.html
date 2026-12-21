@@ -22,6 +22,8 @@
         <div class="view-bar">
           <section id="route-tools" aria-label="Service routes" aria-live="polite" hidden></section>
           <div class="panel modebar">
+            <button id="file" type="button" class="chip" aria-haspopup="menu" aria-expanded="false" title="Open or save a project, or start from a sample">File</button>
+            <span class="divider" aria-hidden="true"></span>
             <div class="tools" role="group" aria-label="Edit tools (select an element first)">
               <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="true" disabled title="Move — drag an arrow along its axis, a square across a plane, or the center in the view (G cycles tools · Alt moves freely)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5" /></svg>
@@ -105,6 +107,23 @@
           </div>
         </div>
         <div id="wheel" class="wheel" hidden></div>
+        <div id="file-menu" class="panel catalog file-menu" role="menu" aria-label="File" hidden>
+          <button type="button" class="asset" role="menuitem" id="file-open">Open…</button>
+          <button type="button" class="asset" role="menuitem" id="file-save">Save</button>
+          <h3>New from sample</h3>
+          <button type="button" class="asset" role="menuitem" data-sample="reference">Three-storey building</button>
+          <button type="button" class="asset" role="menuitem" data-sample="cafe">Café</button>
+        </div>
+        <input type="file" id="file-input" accept=".json,application/json" aria-label="Project file" hidden>
+        <dialog id="file-dialog" class="file-dialog" aria-labelledby="file-dialog-title" aria-describedby="file-dialog-text">
+          <h2 id="file-dialog-title"></h2>
+          <p id="file-dialog-text"></p>
+          <div class="file-dialog-actions">
+            <button type="button" id="file-cancel">Cancel</button>
+            <button type="button" id="file-retry" class="primary">Choose another file…</button>
+            <button type="button" id="file-replace" class="primary">Replace project</button>
+          </div>
+        </dialog>
         <div id="catalog" class="panel catalog" role="menu" aria-label="Insert an element" hidden></div>
         <div id="draw-menu" class="panel catalog draw-menu" role="menu" aria-label="Draw an element" hidden></div>
         <!-- While drawing: which of the three clicks is next. -->

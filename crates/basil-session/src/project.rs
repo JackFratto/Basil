@@ -1,6 +1,6 @@
 //! Versioned scene bytes (ADR 0011). The host owns file I/O.
-use crate::Session;
-use basil_core::{Command, Scene};
+use crate::{History, Session};
+use basil_core::{Command, EngineError, Scene};
 use serde::{Deserialize, Serialize};
 
 const VERSION: u32 = 1;
@@ -32,7 +32,21 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
     let Project { scene, .. }: Project<Scene> =
         serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let mut session = Session::new();
-    for command in [
+    for command in contents(&scene) {
+        session.dispatch(&command).map_err(|e| e.to_string())?;
+    }
+    // Upsert merges duplicate IDs and scheduling can push inconsistent dates.
+    // Never silently replace the user's snapshot with such a normalized scene.
+    if session.engine().scene() != &scene {
+        return Err("Project has duplicate IDs or inconsistent install dates".into());
+    }
+    session.mark_saved();
+    Ok(session)
+}
+
+/// The commands that build `scene` in an empty engine: groups first, since entities name them.
+fn contents(scene: &Scene) -> [Command; 5] {
+    [
         Command::SetGroups {
             groups: scene.groups().to_vec(),
         },
@@ -49,13 +63,47 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
             entities: scene.entities().to_vec(),
             missing: scene.missing_route_targets(scene.entities()),
         },
-    ] {
-        session.dispatch(&command).map_err(|e| e.to_string())?;
+    ]
+}
+
+impl Session {
+    /// Replace the project with `project`'s, already validated by [`load`] or built through
+    /// commands. Undo history, selection, unfinished tools, hidden elements and the old
+    /// schedule range go. Drawing options, key bindings and an agent connection stay, but the
+    /// agent's outstanding suggestions don't. The view frames the project on its last day.
+    pub fn open(&mut self, project: &Session) -> Result<(), EngineError> {
+        let scene = project.engine.scene();
+        self.finish_drag();
+        self.cancel_insert();
+        self.cancel_draw();
+        self.set_playing(false)?;
+        self.dispatch(&Command::ClearScene)?;
+        for command in contents(scene) {
+            self.dispatch(&command)?;
+        }
+        self.set_selection(Vec::new());
+        self.nudging = None;
+        // Edits clear history, but replacing an empty scene with an empty one makes none.
+        self.history = History::default();
+        self.outbox.changes.history = true;
+        self.set_agent_connected(self.agent_connected());
+        self.set_schedule_range(None);
+        if let Some((_, end)) = self.schedule_range() {
+            self.dispatch(&Command::SetTime { time: end })?;
+        }
+        self.dispatch(&Command::FrameAll)?;
+        self.mark_saved();
+        Ok(())
     }
-    // Upsert merges duplicate IDs and scheduling can push inconsistent dates.
-    // Never silently replace the user's snapshot with such a normalized scene.
-    if session.engine().scene() != &scene {
-        return Err("Project has duplicate IDs or inconsistent install dates".into());
+
+    /// The project as it is now is safe in a file.
+    pub fn mark_saved(&mut self) {
+        self.saved = self.engine.scene().clone();
     }
-    Ok(session)
+
+    /// Whether a file saved now would differ from the one last opened or saved. Undoing back to
+    /// that point counts as saved.
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.saved != *self.engine.scene()
+    }
 }

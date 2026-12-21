@@ -105,6 +105,15 @@ running. Append `?sample=cafe` to a deployed viewer URL for the same scene.
 The café opens on the last installation day. Click the sink to see its system.
 The root URL and unknown sample names open the original three-storey project.
 
+### Save and open a project
+
+**File** in the toolbar has the project commands. **Save** downloads the project
+as a `.json` file with its parts, dates, links, routes and site. **Open…** loads
+one, and **New from sample** starts a fresh copy of the three-storey building or
+the café. If you have unsaved changes or undo history, Basil says what you would
+lose and asks before replacing the project. A file it can't read leaves your
+project as it was. The view, the selection and an agent connection aren't saved.
+
 ### Try the café counter move
 
 1. Press **C** for system colors. Hover over the counter and hold **Alt** to see
@@ -157,8 +166,8 @@ route. Disconnect before handing the viewer to another person.
 Use `basil_session::project::save(&session)` and
 `basil_session::project::load(&bytes)` for versioned scene snapshots. They
 preserve attachment intent and the tolerance. Opening a snapshot starts
-a fresh session and recomputes outstanding warnings. Viewer file controls
-are tracked separately in SAVE-04.
+a fresh session and recomputes outstanding warnings. `Session::open` puts it
+in a running session, as the viewer's **File** menu does.
 
 Each run owns an optional `Route`. Pass `Command::SetRoute` the run ID and
 the complete path in local metres. Each end names its intended component
