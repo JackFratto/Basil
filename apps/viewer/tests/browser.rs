@@ -3486,6 +3486,25 @@ async fn z_opens_the_display_wheel() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn the_toolbar_fits_a_laptop_and_its_legend_never_covers_it() {
+    let tops = "const [a, b] = ['file', 'display'].map(i => document.getElementById(i).closest('.panel').getBoundingClientRect().top); return a === b";
+    let page = open().await;
+    assert_eq!(page.js(tops).await, json!(true), "one row at 1280 px");
+    page.close().await;
+
+    // Narrower, the switcher wraps under the tools, and the legend goes below it.
+    let page = open_at("", "1000,720").await;
+    assert_eq!(page.js(tops).await, json!(false), "wrapped at 1000 px");
+    for coloring in ["systems", "status", "element"] {
+        page.click_css(&format!("#display [data-coloring={coloring}]"))
+            .await;
+        page.frames(2).await;
+    }
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn axonometric_views_draw_vertical_edges_parallel() {
     // PRJ-002 end to end: two columns far apart, their vertical center lines on screen.
     let page = open().await;

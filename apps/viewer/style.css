@@ -92,7 +92,7 @@ button.icon { padding: 0 7px; line-height: 20px; }
   pointer-events: none;
 }
 .view-bar > .panel { position: relative; pointer-events: auto; }
-.modebar { display: flex; gap: 6px; align-items: center; padding: 4px; }
+.modebar { display: flex; gap: 4px; align-items: center; padding: 4px; }
 .chip { font-size: 12px; padding: 4px 9px; }
 .modebar .divider { height: 22px; align-self: center; }
 .tools { display: flex; gap: 4px; }
@@ -152,7 +152,9 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .readout[data-axis="z"] { --axis: #2a5fc4; }
 .detail-body .controls.size input { width: 0; flex: 1; min-width: 0; }
 .detail-body .controls.size .unit { flex: none; }
-.legend { top: calc(var(--gap) + 46px); right: var(--view-right); display: grid; gap: 2px; font-size: 12px; padding: 7px 10px 8px; max-height: calc(100% - 80px); overflow-y: auto; }
+/* Below the bar, however many rows it takes. */
+.view-bar > .legend { position: absolute; top: calc(100% + 8px); right: 0; }
+.legend { display: grid; gap: 2px; font-size: 12px; padding: 7px 10px 8px; max-height: calc(100vh - 110px); overflow-y: auto; }
 .legend label { display: flex; align-items: center; gap: 7px; }
 .legend label.unused { color: var(--muted); }
 .legend i.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(30, 32, 36, 0.25); box-sizing: border-box; flex: none; }
