@@ -1,9 +1,9 @@
 # Keep café connections and review personal agent repairs
 
-- Status: Approved by Nick in [PR #19](https://github.com/JackFratto/Basil/pull/19) planning
+- Status: Done in [PR #19](https://github.com/JackFratto/Basil/pull/19) after Nick approved the scoped plan
 - Owner: Nick with Codex
 - Epic: [LAYOUT](../../backlog/layout.md)
-- Links: [Café coordination](cafe-coordination.md), [ADR 0007](../../decisions/0007-ai-acts-through-commands.md), [project format](../../decisions/0011-project-json.md)
+- Links: [Café coordination](../active/cafe-coordination.md), [ADR 0007](../../decisions/0007-ai-acts-through-commands.md), [project format](../../decisions/0011-project-json.md)
 
 ## Goal
 
@@ -18,8 +18,8 @@ graph. CON-001 derives warnings. The viewer shares one session with its tools.
 Reuse its route overlay and undo stack. Keep Jack's drawing, dock, panel,
 catalog and rendering code independent.
 
-SAVE-02 has no implementation. Start with the versioned scene codec in ADR 0011.
-The [general agent plan](agent-command-surface.md) includes a separate CLI,
+LAYOUT-10 includes the SAVE-02 scene codec from ADR 0011.
+The [general agent plan](../active/agent-command-surface.md) includes a separate CLI,
 schemas, MCP and storey sequencing. A second project loaded in that process
 would have a separate history. Take the smaller live interface anticipated by
 LAYOUT-11. Leave the general AGENT tasks and ADR 0007 approval for their own
@@ -77,7 +77,7 @@ through a repaired state. Keep unrelated previews. Reject invalid geometry
 and replies that do not match the active request. A missing target, timeout,
 failed adapter or declined suggestion leaves the manual repair path available.
 
-## Risks and open questions
+## Limitations
 
 Only connect trusted local software. A local adapter may itself use a hosted
 model. Browser network permissions may prevent a connection. Keep errors

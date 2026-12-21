@@ -140,7 +140,24 @@ sink in blue. **Cancel** leaves the gap open. **Reconnect** moves just this end
 and keeps the cable tray warning visible. Undo restores the gap. If an intended
 component was deleted, restore it before reconnecting.
 
+### Review a suggestion from your agent
+
+Connect a [personal adapter](docs/personal-agent.md) under **Agent**. This
+requires compatible software running locally. You can also leave it off and
+use the same manual tools. Choose **Ask for move** to share a selected part
+and confirm a translation. After a break, open **Review suggestion** under
+the relevant warning. Compare the blue path with the existing run, optionally
+move a bend and accept once. **Back** leaves the original suggestion available.
+**Decline** keeps the warning and the current path. Undo restores the previous
+route. Disconnect before handing the viewer to another person.
+
 ### Check the café connections in Rust
+
+Use `basil_session::project::save(&session)` and
+`basil_session::project::load(&bytes)` for versioned scene snapshots. They
+preserve attachment intent and the tolerance. Opening a snapshot starts
+a fresh session and recomputes outstanding warnings. Viewer file controls
+are tracked separately in SAVE-04.
 
 Each run owns an optional `Route`. Pass `Command::SetRoute` the run ID and
 the complete path in local metres. Each end names its intended component

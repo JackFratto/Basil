@@ -42,6 +42,12 @@ struct Movement {
 impl Session {
     /// Reset transient state on every handoff. Never reuse a previous ticket.
     pub fn set_agent_connected(&mut self, connected: bool) {
+        if matches!(
+            self.route_tool(),
+            Some(crate::routes::RouteTool::Review { .. })
+        ) {
+            self.cancel_route();
+        }
         self.agent.connected = connected;
         self.agent.repairs.clear();
         self.outbox.changes.tool = true;
@@ -156,6 +162,7 @@ pub struct RepairReply {
 #[derive(Debug, PartialEq)]
 pub enum Proposal {
     Waiting,
+    Declined,
     Unavailable,
     Ready(Box<Route>),
 }
@@ -284,5 +291,28 @@ impl Session {
         self.outbox.changes.tool = true;
         self.request_redraw();
         accepted
+    }
+}
+
+impl Session {
+    pub(super) fn decline_repair(&mut self, ticket: u32) -> Result<(), EngineError> {
+        if !matches!(self.route_tool(), Some(crate::routes::RouteTool::Review { ticket: id, .. }) if *id == ticket)
+        {
+            return Err(EngineError::InvalidEdit {
+                reason: "Review this repair before declining it".into(),
+            });
+        }
+        let entry = self
+            .agent
+            .repairs
+            .iter_mut()
+            .find(|r| r.request.id == ticket)
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "This suggestion has expired".into(),
+            })?;
+        entry.proposal = Proposal::Declined;
+        self.cancel_route();
+        self.select(None);
+        Ok(())
     }
 }

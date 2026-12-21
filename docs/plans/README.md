@@ -16,8 +16,6 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Active
 
-- [Café persistence and personal agent review](active/cafe-agent.md) covers LAYOUT-10 through LAYOUT-14.
-
 - [Café coordination](active/cafe-coordination.md) follows a counter move through
   plumbing, electrical and installation changes, directly and by AI agent (draft).
 - [Terrain and survey data](active/terrain-and-survey.md): put the building's site into the 4D
@@ -39,6 +37,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   snapping grid, Esc to cancel (implemented at the user's request; plan awaiting approval)
 
 ## Done
+
+- [Café persistence and personal agent review](done/cafe-agent.md) covers LAYOUT-10 through LAYOUT-14.
 
 - [Editable service routes](done/service-routes.md) covers editing a path, setting the
   scene tolerance and checking for broken connections (LAYOUT-05 through LAYOUT-07).

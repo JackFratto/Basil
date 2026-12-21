@@ -326,6 +326,7 @@ struct Playback {
 /// See the [crate docs](crate).
 pub struct Session {
     engine: Engine,
+    agent: agent::Connection,
     view: FrameOptions,
     /// The selected elements, in the order they were picked.
     selected: Vec<EntityId>,
@@ -360,7 +361,6 @@ pub struct Session {
     routing: Option<routes::RouteTool>,
     // Derived on demand and shared between the overlay and warning list until the next edit.
     breaks: std::sync::OnceLock<Vec<basil_core::BrokenConnection>>,
-    agent: agent::Connection,
     /// The elements the last undo step nudged (arrow keys), so held keys make one step.
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
@@ -383,6 +383,7 @@ impl Session {
     pub fn with_engine(engine: Engine) -> Self {
         Session {
             engine,
+            agent: agent::Connection::default(),
             view: FrameOptions::default(),
             selected: Vec::new(),
             marquee: None,
@@ -410,7 +411,6 @@ impl Session {
             drawing: None,
             routing: None,
             breaks: std::sync::OnceLock::new(),
-            agent: agent::Connection::default(),
             nudging: None,
             last_asset: catalog::block(),
             last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
@@ -1722,6 +1722,10 @@ impl Session {
             Action::CancelRoute => self.cancel_route(),
             Action::PreviewRouteRepair { run, side } => self.preview_repair(*run, *side)?,
             Action::ReconnectRoute => self.reconnect_route()?,
+            Action::ReviewRepair { ticket } => self.review_repair(*ticket)?,
+            Action::AdjustRepair { index } => self.adjust_repair(*index)?,
+            Action::AcceptRepair { ticket } => self.accept_repair(*ticket)?,
+            Action::DeclineRepair { ticket } => self.decline_repair(*ticket)?,
             Action::ClearSelection if self.routing.is_some() => self.cancel_route(),
             Action::ClearSelection => {
                 if self.placing.is_some() {

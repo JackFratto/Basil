@@ -6,15 +6,21 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 struct Adapter {
     port: u16,
+    invalid: bool,
     log: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Adapter {
     fn start() -> Self {
+        Self::with_invalid_reply(false)
+    }
+
+    fn with_invalid_reply(invalid: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let adapter = Self {
             port: listener.local_addr().unwrap().port(),
             log: Arc::default(),
+            invalid,
         };
         let server = adapter.clone();
         std::thread::spawn(move || {
@@ -72,6 +78,9 @@ impl Adapter {
             match req["type"].as_str().unwrap_or_default() {
                 "hello" => json!({"version":1}),
                 "move" => json!({"id":req["id"],"delta":[1,0,0]}),
+                "repair" if self.invalid => {
+                    json!({"id":req["id"],"bends":[],"action":"acceptRepair"})
+                }
                 "repair" => json!({"id":req["id"],"bends":[[0,0,0],[req["target"][0],0,0]]}),
                 _ => Value::Null,
             }
@@ -171,7 +180,7 @@ async fn cafe_agent_receives_two_breaks_once_without_editing() {
     page.click_css("#agent-toggle").await;
     page.move_counter_one_metre().await;
     page.press(ESCAPE).await;
-    page.await_text("route-tools", "Suggestion ready").await;
+    page.await_text("route-tools", "Review suggestion").await;
     page.press("c").await;
     page.frames(5).await;
     let mut requests = adapter.requests("repair");
@@ -193,5 +202,141 @@ async fn cafe_agent_receives_two_breaks_once_without_editing() {
     page.click_css("#undo").await;
     assert_eq!(page.text("route-tools").await, "");
     assert_eq!(adapter.requests("repair").len(), 2);
+    page.close().await;
+}
+
+async fn open_review() -> Page {
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    let adapter = Adapter::start();
+    page.press("c").await;
+    page.click_css("#agent-toggle").await;
+    page.connect(&adapter).await;
+    page.click_css("#agent-toggle").await;
+    page.move_counter_one_metre().await;
+    page.press(ESCAPE).await;
+    // The responses can arrive in either order. Wait for the waste proposal.
+    page.driver
+        .query(By::Css("[aria-label='Review suggestion for Waste run']"))
+        .first()
+        .await
+        .unwrap();
+    page.click_css("[aria-label='Review suggestion for Waste run']")
+        .await;
+    page.await_text("route-tools", "Accept repair").await;
+    page
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn cafe_agent_decline_preserves_both_warnings_and_undo() {
+    let page = open_review().await;
+    let waste = page.run_data("Waste run").await;
+    let tray = page.run_data("Cable tray").await;
+    let counter = page.run_data("Service counter").await;
+    page.save_screenshot("agent-preview.png").await;
+    page.route_button("decline").await;
+    page.await_text("route-tools", "Declined").await;
+    assert_eq!(page.run_data("Waste run").await, waste);
+    assert_eq!(page.run_data("Cable tray").await, tray);
+    assert_eq!(page.run_data("Service counter").await, counter);
+    assert!(
+        page.text("route-tools")
+            .await
+            .contains("2 disconnected ends")
+    );
+    page.save_screenshot("agent-declined.png").await;
+    page.click_css("#undo").await;
+    assert_eq!(page.text("route-tools").await, "");
+    assert_ne!(page.run_data("Service counter").await, counter);
+    page.close().await;
+}
+
+async fn accept(modify: bool) {
+    let page = open_review().await;
+    let original = page.run_data("Waste run").await;
+    let tray = page.run_data("Cable tray").await;
+    if modify {
+        page.click_css("[data-route='adjust'][data-index='1']")
+            .await;
+        page.route_point(DVec3::new(-0.48, 0.96, 1.2)).await;
+        page.await_text("route-tools", "Accept changes").await;
+        page.save_screenshot("agent-adjusted.png").await;
+    }
+    assert_eq!(page.run_data("Waste run").await, original);
+    page.route_button("accept").await;
+    page.await_text("route-tools", "1 disconnected end").await;
+    let after = page.run_data("Waste run").await;
+    let mut expected = original.clone();
+    let path = &after["route"];
+    assert_eq!(path["bends"].as_array().unwrap().len(), 2);
+    assert_eq!(path["bends"][0], original["route"]["bends"][0]);
+    let bend: DVec3 = serde_json::from_value(path["bends"][1].clone()).unwrap();
+    let target: DVec3 = serde_json::from_value(path["end"]["point"].clone()).unwrap();
+    assert!(target.distance(DVec3::new(1., -0.6, 0.)) < 1e-10);
+    let wanted = if modify {
+        DVec3::new(0.72, 0.16, 0.)
+    } else {
+        DVec3::X
+    };
+    assert!(bend.distance(wanted) < 0.02, "{bend:?} versus {wanted:?}");
+    expected["route"]["bends"] = path["bends"].clone();
+    expected["route"]["end"]["point"] = path["end"]["point"].clone();
+    assert_eq!(after, expected);
+    assert_eq!(page.run_data("Cable tray").await, tray);
+    page.save_screenshot(if modify {
+        "agent-modified-accepted.png"
+    } else {
+        "agent-accepted.png"
+    })
+    .await;
+    page.click_css("#undo").await;
+    page.await_text("route-tools", "2 disconnected ends").await;
+    assert_eq!(page.run_data("Waste run").await, original);
+    assert_eq!(page.run_data("Cable tray").await, tray);
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn cafe_agent_accepts_one_preview_then_undo_restores_the_break() {
+    accept(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn cafe_agent_changes_a_bend_before_accepting() {
+    accept(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn cafe_agent_stale_preview_closes_and_a_failed_handoff_leaves_manual_repair() {
+    let page = open_review().await;
+    let original = page.run_data("Waste run").await;
+    page.press("\u{E014}").await;
+    page.frames(3).await;
+    assert_ne!(page.run_data("Waste run").await, original);
+    assert!(!page.text("route-tools").await.contains("Accept repair"));
+    page.click_css("#undo").await;
+    assert_eq!(page.run_data("Waste run").await, original);
+    page.click_css("#agent-toggle").await;
+    page.click_css("#agent-off").await;
+    let invalid = Adapter::with_invalid_reply(true);
+    page.connect(&invalid).await;
+    page.click_css("#agent-toggle").await;
+    page.await_text("route-tools", "No suggestion").await;
+    assert_eq!(page.run_data("Waste run").await, original);
+    assert!(
+        page.text("route-tools")
+            .await
+            .contains("2 disconnected ends")
+    );
+    page.route_button("preview").await;
+    page.route_button("reconnect").await;
+    assert!(
+        page.text("route-tools")
+            .await
+            .contains("1 disconnected end")
+    );
     page.close().await;
 }

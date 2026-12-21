@@ -570,6 +570,7 @@ pub async fn run() -> Result<(), String> {
     panel.update_history();
 
     let mut listeners = Vec::new();
+    listeners.push(crate::agent::install(&viewer));
     let perform = |action: Action| {
         let v = viewer.clone();
         move || report(v.perform(&action))
@@ -657,7 +658,6 @@ pub async fn run() -> Result<(), String> {
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
     listeners.push(crate::routes::install(&viewer));
-    listeners.push(crate::agent::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
         let v = viewer.clone();

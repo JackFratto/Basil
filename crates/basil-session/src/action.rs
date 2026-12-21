@@ -56,6 +56,22 @@ pub enum Action {
     },
     /// Apply the active preview to just the flagged end.
     ReconnectRoute,
+    /// Compare this session's proposal with the current run.
+    ReviewRepair {
+        ticket: u32,
+    },
+    /// Place a draft bend at its current height, or add one to a straight path.
+    AdjustRepair {
+        index: usize,
+    },
+    /// Confirm the visible draft, including any manual adjustments.
+    AcceptRepair {
+        ticket: u32,
+    },
+    /// Dismiss this proposal while keeping the broken connection.
+    DeclineRepair {
+        ticket: u32,
+    },
     /// Select elements: instead of the selection, added to it, or each toggled.
     Select {
         #[ts(type = "number[]")]

@@ -50,3 +50,13 @@
 #route-tools .distance { color: #94340b; font: 600 12px var(--mono); }
 
 #route-tools .suggestion { color: #0b5263; font-size: 11px; padding: 0 2px 4px; }
+
+#route-tools .review {
+  background: #e5f3f5; color: #124958; border: 1px solid #a9cdd1;
+  margin-bottom: 5px; text-align: left;
+}
+#route-tools .review:hover { background: #d3ecef; }
+#route-tools .adjustments {
+  display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 5px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--tile-border);
+}

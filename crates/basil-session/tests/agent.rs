@@ -163,3 +163,84 @@ fn repair_rejects_invalid_bends_extra_actions_and_mismatched_replies() {
         assert_eq!(s.undo_label(), Some("Counter"));
     }
 }
+
+fn review(s: &mut Session) -> u32 {
+    s.set_agent_connected(true);
+    let ticket = s.repair_requests()[0].id;
+    assert!(s.receive_repair(ticket, Some(suggestion(ticket))));
+    let action = serde_json::to_vec(&Action::ReviewRepair { ticket }).unwrap();
+    s.perform(&serde_json::from_slice(&action).unwrap())
+        .unwrap();
+    ticket
+}
+
+#[test]
+fn decline_keeps_the_move_and_a_single_undo_step() {
+    let mut s = cafe();
+    let before = save(&s).unwrap();
+    move_counter(&mut s);
+    let moved = save(&s).unwrap();
+    let ticket = review(&mut s);
+    assert_eq!(save(&s).unwrap(), moved);
+    assert!(s.perform(&Action::ReconnectRoute).is_err());
+    s.perform(&Action::DeclineRepair { ticket }).unwrap();
+    assert!(s.perform(&Action::AcceptRepair { ticket }).is_err());
+    assert!(s.repair_requests().is_empty());
+    assert_eq!(save(&s).unwrap(), moved);
+    assert_eq!(s.broken_connections().len(), 2);
+    assert!(s.undo().unwrap());
+    assert_eq!(save(&s).unwrap(), before);
+}
+
+#[test]
+fn only_the_current_review_can_commit_and_undo_preserves_the_other_service() {
+    let mut s = cafe();
+    move_counter(&mut s);
+    let moved = save(&s).unwrap();
+    let tray = s.engine().scene().get(EntityId(6)).unwrap().clone();
+    let ticket = review(&mut s);
+    assert!(
+        s.perform(&Action::AcceptRepair { ticket: ticket + 1 })
+            .is_err()
+    );
+    s.perform(&Action::AcceptRepair { ticket }).unwrap();
+    assert_eq!(s.broken_connections().len(), 1);
+    assert_eq!(s.broken_connections()[0].run, tray.id);
+    assert_eq!(s.engine().scene().get(tray.id), Some(&tray));
+    assert!(s.undo().unwrap());
+    assert_eq!(save(&s).unwrap(), moved);
+    assert_eq!(s.broken_connections().len(), 2);
+    assert!(s.perform(&Action::AcceptRepair { ticket }).is_err());
+    assert_eq!(s.undo_label(), Some("Counter"));
+}
+
+#[test]
+fn changing_a_bend_or_switching_collaborators_cancels_review_even_after_undo() {
+    let mut s = cafe();
+    move_counter(&mut s);
+    let ticket = review(&mut s);
+    let id = EntityId(5);
+    let mut path = *s.engine().scene().get(id).unwrap().route.clone().unwrap();
+    path.bends[0].x += 0.2;
+    s.edit(
+        "Manual bend",
+        &[Command::SetRoute {
+            id,
+            route: Some(path),
+        }],
+    )
+    .unwrap();
+    let edited = save(&s).unwrap();
+    assert!(s.route_tool().is_none());
+    assert!(s.perform(&Action::AcceptRepair { ticket }).is_err());
+    assert_eq!(save(&s).unwrap(), edited);
+    s.undo().unwrap();
+    assert!(s.perform(&Action::ReviewRepair { ticket }).is_err());
+    let ticket = review(&mut s);
+    s.perform(&Action::AdjustRepair { index: 0 }).unwrap();
+    assert!(s.perform(&Action::AcceptRepair { ticket }).is_err());
+    s.set_agent_connected(false);
+    assert!(s.route_tool().is_none());
+    assert!(s.perform(&Action::AcceptRepair { ticket }).is_err());
+    assert_eq!(s.broken_connections().len(), 2);
+}
