@@ -255,6 +255,12 @@ fn invalid(reason: &str) -> EngineError {
     }
 }
 
+const MESH_SIZE: &str = "a mesh can be moved and turned, but not resized";
+
+fn resizes_mesh(e: &Entity, pose: &Pose) -> bool {
+    !e.is_resizable() && e.size() != pose.size
+}
+
 impl From<CameraError> for EngineError {
     fn from(error: CameraError) -> Self {
         EngineError::Camera { error }
@@ -751,6 +757,11 @@ impl<M: CameraModel> Engine<M> {
                         "route points must be finite and new attachments must name another component",
                     ));
                 }
+                if route.is_some() && !run.is_resizable() {
+                    return Err(invalid(
+                        "a mesh keeps its shape: only a box can take a path",
+                    ));
+                }
                 let run = self.scene.get_mut(*id).expect("the run was just validated");
                 run.route = route.clone().map(Box::new);
                 self.dirty = true;
@@ -928,6 +939,9 @@ impl<M: CameraModel> Engine<M> {
                 if e.pose() == pose {
                     return Ok(vec![]);
                 }
+                if resizes_mesh(e, &pose) {
+                    return Err(invalid(MESH_SIZE));
+                }
                 e.set_pose(pose);
                 Ok(self.moved(vec![*id]))
             }
@@ -992,6 +1006,12 @@ impl<M: CameraModel> Engine<M> {
         if next.iter().any(|(_, p)| !p.is_valid()) {
             return Err(invalid("the edit would produce a non-finite pose"));
         }
+        if next
+            .iter()
+            .any(|(id, p)| self.scene.get(*id).is_some_and(|e| resizes_mesh(e, p)))
+        {
+            return Err(invalid(MESH_SIZE));
+        }
         if noop || ids.is_empty() {
             return Ok(vec![]);
         }
@@ -1036,6 +1056,14 @@ impl<M: CameraModel> Engine<M> {
                 .min()
                 .unwrap_or(EntityId(0));
             return Err(EngineError::UnknownEntity { id: unknown });
+        }
+        if self
+            .scene
+            .entities()
+            .iter()
+            .any(|e| next.get(&e.id).is_some_and(|p| resizes_mesh(e, p)))
+        {
+            return Err(invalid(MESH_SIZE));
         }
         let mut changed = Vec::new();
         for e in self.scene.entities_mut() {

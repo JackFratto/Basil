@@ -195,7 +195,8 @@ the type, group and properties from IFC-03 to IFC-05.
 
 **Acceptance criteria**
 - [ ] Geometry is tessellated by the library and stored as mesh geometry, with each entity's
-      origin at its placement in f64 (ADR 0003)
+      f64 origin at the center of its bounds along the product's own axes
+      ([mesh plan](../plans/active/mesh-geometry.md), ADR 0003)
 - [ ] Lengths convert to meters from the file's `IfcUnitAssignment` (Revit exports are often in
       millimeters)
 - [ ] Use the caller's UTC timestamp for every install date, with no links (SCH-001 to

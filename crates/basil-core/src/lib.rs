@@ -19,6 +19,7 @@ pub mod geom;
 pub mod hull;
 pub mod input;
 pub mod manipulator;
+pub mod mesh;
 pub mod scene;
 pub mod schedule;
 pub mod sketch;
@@ -36,6 +37,7 @@ pub use geom::{Aabb, Ray};
 pub use hull::{Hull, convex_hull};
 pub use input::{InputBindings, InputEvent, Modifiers, PointerButton};
 pub use manipulator::{Edit, Handle, Manipulator, Tool};
+pub use mesh::{Mesh, MeshData, MeshError};
 pub use scene::{
     Appearance, Attachment, BrokenConnection, Entity, EntityId, EntityPatch, Geometry, Group,
     GroupId, Pose, Predecessor, PropertyValue, Route, RouteEnd, RouteSide, Scene, System, props,

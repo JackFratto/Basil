@@ -303,6 +303,27 @@ pub const INVARIANTS: &[Invariant] = &[
         "Stretching a beam to meet a column must not pull its other end away from the column it already meets."
     ),
     inv!(
+        "MSH-001",
+        Engine,
+        "msh_001_bounds_contain_every_vertex",
+        "A mesh's bounds contain every vertex at any pose, up to 10^7 m from the origin. They are centered on the element's origin and reach exactly as far along each of its axes as its farthest vertex.",
+        "Framing, snapping, dimensions and selection all work from the bounds: a corner sticking out of them would be missed."
+    ),
+    inv!(
+        "MSH-002",
+        Engine,
+        "msh_002_editing_keeps_the_triangles",
+        "Moving and turning a mesh never changes its triangles. An edit that would resize it is refused whole, changing nothing. It round-trips through serialization exactly.",
+        "An imported element is the architect's design: placing it must not distort it."
+    ),
+    inv!(
+        "MSH-003",
+        Engine,
+        "msh_003_picking_hits_triangles",
+        "A ray hits a mesh exactly at its nearest triangle, from either side, and misses it wherever its bounds are empty.",
+        "People click what they see. A click through a doorway or beside a stair must not select the element around it."
+    ),
+    inv!(
         "CON-001",
         Engine,
         "con_001_only_broken_intended_contacts",
