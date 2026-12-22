@@ -16,6 +16,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Active
 
+- [Mesh geometry](active/mesh-geometry.md): real shapes as well as boxes, so an architect's own
+  building can open, draw and be edited (draft)
 - [Café coordination](active/cafe-coordination.md) follows a counter move through
   plumbing, electrical and installation changes, directly and by AI agent (draft).
 - [Terrain and survey data](active/terrain-and-survey.md): put the building's site into the 4D

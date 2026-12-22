@@ -6,7 +6,8 @@ picking, rendering, outlines, dimensions, snapping, the gizmo and blackprints. T
 pole for IFC (promise 1) and survey import (promise 3). The [café walkthrough](layout.md)
 uses the existing boxes and can proceed independently.
 
-The tasks after MESH-01 were shaped ahead of the plan. The plan confirms or changes them.
+The tasks after MESH-01 follow the [mesh geometry plan](../plans/active/mesh-geometry.md), a
+draft until a person approves it.
 
 ```mermaid
 graph TD
@@ -18,7 +19,7 @@ graph TD
   MESH02 --> MESH06["MESH-06 Dimensions"]
   MESH02 --> MESH07["MESH-07 Snap to bounds"]
   MESH02 --> MESH08["MESH-08 Box-only scaling"]
-  MESH02 --> MESH09["MESH-09 Blackprints"]
+  MESH05 --> MESH09["MESH-09 Blackprints"]
   MESH02 --> IFC06["IFC-06 Tessellate IFC"]:::ext
   MESH04 --> IFC07["IFC-07 Open IFC in viewer"]:::ext
   MESH02 --> SITE06["SITE-06 Terrain plan"]:::ext
@@ -71,7 +72,10 @@ correct.
 - [ ] `Geometry` gains a mesh variant (positions and triangle indices), with `local_bounds` and
       validation (finite positions, indices in range)
 - [ ] Setting a mesh entity's pose moves and rotates it without turning it into a box
-- [ ] A new invariant holds under randomized poses: world bounds contain every vertex
+- [ ] Mesh bounds are symmetric about the entity's origin, and `Pose::size` reports them
+- [ ] New invariants hold under randomized poses: world bounds contain every vertex; moving and
+      rotating keep the triangles exactly, and resizing is refused and changes nothing
+- [ ] A mesh survives save, open and undo
 - [ ] `types.d.ts` is regenerated, and the change is additive
 - [ ] Must not: change box behavior; every existing test passes unchanged
 
@@ -193,8 +197,7 @@ shows Wireframe and Inspect screenshots of a mesh.
 centers.
 
 **Acceptance criteria**
-- [ ] Snap points for a mesh come from its oriented bounds, wherever the bounds sit relative to
-      the origin
+- [ ] Snap points for a mesh come from its oriented bounds
 - [ ] SNP-001 and SNP-002 hold with meshes in the scene
 - [ ] Must not: change snapping between boxes
 
@@ -234,7 +237,7 @@ in `crates/basil-session/src/action.rs`.
 
 - Labels: agent-ready
 - Size: M
-- Depends on: MESH-02
+- Depends on: MESH-05
 - Why: blackprints (plan and elevations of a group) are how Basil hands a group to the field.
   Imported groups must draw too.
 
@@ -242,8 +245,7 @@ in `crates/basil-session/src/action.rs`.
 component schedule.
 
 **Acceptance criteria**
-- [ ] Plan and elevations project mesh outlines (or bounds, if the plan decides outlines come
-      later), at the sheet's standard scale
+- [ ] Plan and elevations project the edges MESH-05 prepares, at the sheet's standard scale
 - [ ] BLU-001 and GRP-002 hold for groups containing meshes
 - [ ] Hovering a mesh on the sheet highlights it in 3D, as for boxes
 - [ ] Must not: change blackprints of box-only groups

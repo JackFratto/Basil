@@ -168,7 +168,7 @@ sets it to `Done`.
 | [MESH-06](mesh.md) | Show mesh dimensions with Alt | agent-ready | S | MESH-02 | Todo |
 | [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Todo |
 | [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Todo |
-| [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-02 | Todo |
+| [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-05 | Todo |
 | [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Todo |
 | [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |
 | [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Done (#19) |
