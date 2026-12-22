@@ -348,6 +348,8 @@ pub struct Session {
     pointer: Pointer,
     hover_point: Option<(f64, f64)>,
     history: History,
+    /// The scene as last opened or saved, to tell whether there is unsaved work.
+    saved: Scene,
     playback: Playback,
     keymap: Keymap,
     outbox: Outbox,
@@ -382,6 +384,7 @@ impl Session {
 
     pub fn with_engine(engine: Engine) -> Self {
         Session {
+            saved: engine.scene().clone(),
             engine,
             agent: agent::Connection::default(),
             view: FrameOptions::default(),

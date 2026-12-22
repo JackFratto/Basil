@@ -7,19 +7,18 @@
 
 use crate::blueprint::Blueprint;
 use crate::dock::Slot;
+use crate::file::Sample;
 use crate::panel::{Panel, tool_button};
 use crate::sequence::Sequence;
 use crate::ui::{
-    Collapse, Resize, create, document, el, hex, html, on_click, parse_hex, report, set_pressed,
-    splitter, window, with,
+    Collapse, Resize, create, document, el, hex, html, on_click, parse_hex, report, splitter,
+    window, with,
 };
 use basil_core::manipulator::{Axis, Handle};
 use basil_core::{
-    CameraCommand, CameraObservation, Command, Event, InputEvent, Modifiers, MoveFrame, Timestamp,
+    CameraCommand, CameraObservation, Command, Event, InputEvent, Modifiers, MoveFrame,
 };
-use basil_sample::{
-    PROJECT_END, PROJECT_START, Project, SURVEY_OFFSET, cafe_project, reference_project,
-};
+use basil_sample::SURVEY_OFFSET;
 use basil_web::session::describe;
 use basil_web::{Action, Changes, ColorBy, Listener, ViewerOptions, WebViewer};
 use glam::DVec3;
@@ -368,17 +367,6 @@ struct Stale {
     poses: Cell<bool>,
 }
 
-/// Load the sample project (groups first: entities reference them) and its site.
-fn load_project(viewer: &WebViewer, project: Project) {
-    report(viewer.dispatch(&Command::UpsertGroups {
-        groups: project.groups,
-    }));
-    report(viewer.upsert_entities(project.entities));
-    report(viewer.dispatch(&Command::SetTerrain {
-        terrain: Some(project.terrain),
-    }));
-}
-
 pub async fn run() -> Result<(), String> {
     let canvas: HtmlCanvasElement = el("viewport");
     let viewer = WebViewer::create(canvas, ViewerOptions::default())
@@ -532,39 +520,9 @@ pub async fn run() -> Result<(), String> {
         .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query))
         .ok()
         .and_then(|params| params.get("sample"));
-    let initial_frame = if sample.as_deref() == Some("cafe") {
-        load_project(&viewer, cafe_project(offset.get()));
-        // Use the café's own dates and look down between the wall and counter.
-        let range = viewer.session().schedule_range();
-        if let Some((_, end)) = range {
-            report(viewer.set_time(end));
-        }
-        report(viewer.camera(CameraCommand::LookAt {
-            eye: DVec3::new(2.3, -5.5, 6.7),
-            target: DVec3::new(0.0, 0.0, 1.1),
-        }));
-        report(viewer.camera(CameraCommand::SetProjection { parallel: true }));
-        // Include the service ends and both counter positions, leaving the
-        // surrounding floor out of the fit. Home still frames the whole room.
-        Command::FrameBounds {
-            bounds: basil_core::Aabb::new(DVec3::new(-1.8, -0.6, 0.2), DVec3::new(2.0, 1.6, 1.8)),
-        }
-    } else {
-        // Late in the reference schedule, while the crane is still up.
-        viewer.update(|s| {
-            s.set_schedule_range(Some((Timestamp(PROJECT_START), Timestamp(PROJECT_END))));
-        });
-        report(viewer.set_time(Timestamp(
-            PROJECT_START + (PROJECT_END - PROJECT_START) * 4 / 5,
-        )));
-        report(viewer.camera(CameraCommand::LookAt {
-            eye: DVec3::new(38.0, -46.0, 30.0),
-            target: DVec3::new(0.0, 0.0, 6.0),
-        }));
-        load_project(&viewer, reference_project(offset.get()));
-        Command::FrameAll
-    };
-    report(viewer.dispatch(&initial_frame));
+    let initial_frame = Sample::named(sample.as_deref())
+        .open(&viewer)
+        .map_err(|e| e.to_string())?;
     sync_view(&viewer);
     panel.update_tools();
     panel.update_history();
@@ -655,6 +613,14 @@ pub async fn run() -> Result<(), String> {
     }
     listeners.push(on_click("detail-zoom", perform(Action::FrameSelection)));
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));
+    {
+        let (panel, sequence, blueprint) = (panel.clone(), sequence.clone(), blueprint.clone());
+        listeners.extend(crate::file::install(&viewer, offset.clone(), move || {
+            panel.forget_project();
+            sequence.clear_link();
+            blueprint.clear();
+        }));
+    }
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
     listeners.push(crate::routes::install(&viewer));
@@ -694,10 +660,7 @@ pub async fn run() -> Result<(), String> {
         let (v, offset) = (viewer.clone(), offset.clone());
         listeners.push(on_click("toggle-coords", move || {
             let utm = offset.get() == DVec3::ZERO;
-            offset.set(if utm { SURVEY_OFFSET } else { DVec3::ZERO });
-            let btn: HtmlElement = el("toggle-coords");
-            btn.set_text_content(Some(if utm { "UTM" } else { "Local" }));
-            set_pressed(&btn, utm);
+            crate::file::set_coords(&offset, utm);
             // Carry the camera along so the view is unchanged; only the coordinates differ.
             let delta = if utm { SURVEY_OFFSET } else { -SURVEY_OFFSET };
             report(v.camera(CameraCommand::Translate {
@@ -804,7 +767,7 @@ fn hotkeys(
                     modifiers: modifiers(&e),
                 });
             }
-            if typing(&e) {
+            if typing(&e) || crate::file::dialog_open() {
                 return;
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
@@ -855,6 +818,11 @@ fn hotkeys(
                 "Escape" => {
                     sequence.clear_link();
                     panel.clear_group();
+                    if crate::file::is_open() {
+                        crate::file::set_open(false);
+                        e.prevent_default();
+                        return;
+                    }
                     if crate::catalog::is_open() {
                         crate::catalog::set_open(false);
                         e.prevent_default();
@@ -888,7 +856,7 @@ fn hotkeys(
                 alt_viewer.input(&InputEvent::KeyUp { code: e.code() });
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
-            if e.code() == "Space" && plain && !typing(&e) {
+            if e.code() == "Space" && plain && !typing(&e) && !crate::file::dialog_open() {
                 e.prevent_default();
             }
         }),

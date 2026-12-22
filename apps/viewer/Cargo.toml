@@ -27,6 +27,7 @@ serde_json.workspace = true
 console_error_panic_hook.workspace = true
 web-sys = { workspace = true, features = [
   "AbortSignal", "Headers", "RequestInit", "RequestCredentials", "RequestRedirect", "Response",
+  "Blob", "BlobPropertyBag", "File", "FileList", "HtmlAnchorElement", "HtmlDialogElement", "Url",
   "Document",
   "Element",
   "HtmlCollection",

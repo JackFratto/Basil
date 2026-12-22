@@ -70,6 +70,12 @@ impl Blueprint {
         }
     }
 
+    /// Forget the group shown: another project's groups may reuse its id.
+    pub fn clear(&self) {
+        self.group.set(None);
+        self.render();
+    }
+
     /// No group's sheet yet: say how to get one.
     fn empty(&self) {
         self.sheet.set_inner_html(
