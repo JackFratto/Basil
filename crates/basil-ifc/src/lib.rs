@@ -140,7 +140,7 @@ fn scan(
         let class = entity_info_for_schema(&schema, keyword)
             .map_or_else(|| keyword.to_ascii_uppercase(), |info| info.name.to_owned());
         let entity = decoder
-            .decode_at(start, end)
+            .decode_at_uncached(start, end)
             .map_err(|e| IfcError::BadEntity {
                 id,
                 class: class.clone(),

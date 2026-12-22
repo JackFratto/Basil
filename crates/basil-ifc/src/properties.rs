@@ -4,11 +4,12 @@
 use crate::{IfcError, Product, scan};
 use basil_core::{PropertyValue, props};
 use ifc_lite_core::{
-    AttributeValue, DecodedEntity, EntityDecoder, EntityScanner, Logical, ProjectUnits,
-    find_project_id, resolve_unit_by_ref,
+    AttributeValue, DecodedEntity, EntityDecoder, EntityIndex, EntityScanner, Logical,
+    ProjectUnits, build_entity_index, find_project_id, resolve_unit_by_ref,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The properties of every product in a file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -105,6 +106,8 @@ struct Unreadable;
 
 struct Reader<'a> {
     decoder: EntityDecoder<'a>,
+    /// Where each record is in the file.
+    index: Arc<EntityIndex>,
     units: ProjectUnits,
     /// Exporters share one set or material between thousands of elements: read each once.
     sets: BTreeMap<u32, Properties>,
@@ -115,12 +118,14 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        let mut decoder = EntityDecoder::new(bytes);
+        let index = Arc::new(build_entity_index(bytes));
+        let mut decoder = EntityDecoder::with_arc_index(bytes, Arc::clone(&index));
         let units = find_project_id(bytes)
             .map(|project| ProjectUnits::resolve(&mut decoder, project))
             .unwrap_or_default();
         Reader {
             decoder,
+            index,
             units,
             sets: BTreeMap::new(),
             type_sets: BTreeMap::new(),
@@ -143,7 +148,7 @@ impl<'a> Reader<'a> {
             // All three list the related objects, then what they share.
             let ends = self
                 .decoder
-                .decode_at(start, end)
+                .decode_at_uncached(start, end)
                 .ok()
                 .and_then(|r| Some((r.get_refs(4)?, r.get_refs(5)?)));
             let Some((objects, shared)) = ends else {
@@ -170,8 +175,11 @@ impl<'a> Reader<'a> {
         links
     }
 
-    fn decode(&mut self, id: u32) -> Option<DecodedEntity> {
-        self.decoder.decode_by_id(id).ok()
+    /// Read a record without the decoder keeping a copy. What elements share is kept above, so
+    /// copies of every record would only cost memory and time.
+    fn decode(&self, id: u32) -> Option<DecodedEntity> {
+        let (start, end) = *self.index.get(&id)?;
+        self.decoder.decode_at_uncached(start, end).ok()
     }
 
     /// The property sets a type gives its products.
