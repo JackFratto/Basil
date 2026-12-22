@@ -41,8 +41,7 @@ alone, so meshes, with more edges each, need another way.
 **JSON is large but fast.** 20,000 synthetic meshes of 100 vertices and 150 triangles came to
 99 MB, written in 136 ms and read in 198 ms natively. That matches ADR 0011's estimate. With a
 quarter as many unique meshes it was 25 MB. With the type as built, on the same desktop, 20,000
-such meshes are 106 MB, written in 195 ms and read in 559 ms: serde reads a tagged type into a
-buffer first. Chrome is likely slower, so opening may pass decision 4's 1 s limit before size does.
+such meshes are 106 MB, written in 211 ms and read in 225 ms. Chrome is not measured.
 
 **The browser draws with WebGL2**, which has no base instance, so many different meshes can't
 simply share one instanced draw. Terrain already shows the pattern to follow: an

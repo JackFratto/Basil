@@ -9,7 +9,8 @@ use crate::geom::{Aabb, Ray};
 use crate::mesh::{Mesh, MeshData, MeshHit};
 use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use ts_rs::TS;
 
@@ -268,7 +269,7 @@ pub mod props {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Geometry {
     /// Axis-aligned box centered on the entity origin.
@@ -278,6 +279,42 @@ pub enum Geometry {
     },
     /// Triangles around the entity origin. It moves and turns, but doesn't resize.
     Mesh(#[ts(as = "MeshData")] Mesh),
+}
+
+/// Reads what the derived `Serialize` writes. A derived `Deserialize` would copy every vertex into
+/// a buffer while it looks for the `type`, which makes a large model slow to open.
+impl<'de> Deserialize<'de> for Geometry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Kind {
+            Box,
+            Mesh,
+        }
+        #[derive(Deserialize)]
+        struct Fields {
+            r#type: Kind,
+            size: Option<Vec3>,
+            positions: Option<Vec<[f32; 3]>>,
+            triangles: Option<Vec<[u32; 3]>>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        match fields.r#type {
+            Kind::Box => Ok(Geometry::Box {
+                size: fields.size.ok_or_else(|| D::Error::missing_field("size"))?,
+            }),
+            Kind::Mesh => Mesh::new(
+                fields
+                    .positions
+                    .ok_or_else(|| D::Error::missing_field("positions"))?,
+                fields
+                    .triangles
+                    .ok_or_else(|| D::Error::missing_field("triangles"))?,
+            )
+            .map(Geometry::Mesh)
+            .map_err(D::Error::custom),
+        }
+    }
 }
 
 impl Geometry {
@@ -1188,6 +1225,34 @@ mod tests {
         s.upsert(boxed(4, Vec3::ZERO, Lifespan::from(Timestamp(10))));
         let ids: Vec<u32> = s.installation_order().iter().map(|e| e.id.0).collect();
         assert_eq!(ids, [2, 3, 4, 1]);
+    }
+
+    #[test]
+    fn geometry_reads_its_fields_in_any_order_and_names_what_is_missing() {
+        let read = |json: &str| serde_json::from_str::<Geometry>(json);
+        let cube = Geometry::Box { size: Vec3::ONE };
+        assert_eq!(read(r#"{"size":[1,1,1],"type":"box"}"#).unwrap(), cube);
+        let mesh = read(
+            r#"{"triangles":[[0,1,2]],"positions":[[0,0,0],[1,0,0],[0,0.1,0]],"type":"mesh"}"#,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&mesh).unwrap();
+        assert!(json.starts_with(r#"{"type":"mesh","positions":"#), "{json}");
+        assert_eq!(read(&json).unwrap(), mesh);
+        for (json, reason) in [
+            (r#"{"size":[1,1,1]}"#, "`type`"),
+            (r#"{"type":"box"}"#, "`size`"),
+            (r#"{"type":"mesh","triangles":[]}"#, "`positions`"),
+            (r#"{"type":"mesh","positions":[]}"#, "`triangles`"),
+            (
+                r#"{"type":"mesh","positions":[],"triangles":[]}"#,
+                "at least one",
+            ),
+            (r#"{"type":"cone"}"#, "cone"),
+        ] {
+            let error = read(json).unwrap_err().to_string();
+            assert!(error.contains(reason), "{json}: {error}");
+        }
     }
 
     #[test]
