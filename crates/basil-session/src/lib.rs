@@ -520,7 +520,7 @@ impl Session {
         if edited {
             self.breaks.take();
             self.agent.invalidate_repairs(self.engine.scene());
-            self.dismiss_agent_move();
+            self.dismiss_agent_ask();
             self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
                 self.history = History::default();
@@ -942,7 +942,7 @@ impl Session {
     }
 
     fn set_selection(&mut self, ids: Vec<EntityId>) {
-        self.dismiss_agent_move();
+        self.dismiss_agent_ask();
         self.cancel_route();
         if !ids.is_empty() && self.group.take().is_some() {
             self.hull = None;

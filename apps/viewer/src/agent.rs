@@ -1,6 +1,9 @@
 //! A tab-local bridge. The adapter receives only the typed request being made.
 use crate::ui::{el, report, set_text, target_closest, window};
-use basil_web::{Listener, WebViewer, session::agent::MoveReply};
+use basil_web::{
+    Listener, Session, WebViewer,
+    session::agent::{Ask, MoveReply, OrderReply, RepairReply},
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
@@ -49,6 +52,43 @@ fn expand(open: bool) {
         .set_attribute("aria-expanded", if open { "true" } else { "false" });
 }
 
+/// What the card says about an ask, and the confirming button's label once there is a reply.
+fn describe(ask: &Ask) -> (Option<&'static str>, String) {
+    match ask {
+        Ask::Move {
+            request,
+            delta: Some(d),
+        } => (
+            Some("Apply move"),
+            format!(
+                "Move {} by X {:+}, Y {:+}, Z {:+} m?",
+                request.name, d.x, d.y, d.z
+            ),
+        ),
+        Ask::Order {
+            request,
+            after: Some(after),
+        } => {
+            let first: Vec<_> = request
+                .services
+                .iter()
+                .filter(|s| after.contains(&s.entity))
+                .map(|s| s.name.as_str())
+                .collect();
+            (
+                Some("Apply order"),
+                format!("Install {} after {}?", request.name, first.join(" and ")),
+            )
+        }
+        Ask::Move { request, .. } => (None, format!("Waiting for a move for {}…", request.name)),
+        Ask::Path(request) => (None, format!("Waiting for a path for {}…", request.name)),
+        Ask::Order { request, .. } => (
+            None,
+            format!("Waiting for an install order for {}…", request.name),
+        ),
+    }
+}
+
 #[derive(Default)]
 struct Bridge {
     port: Cell<Option<u16>>,
@@ -59,12 +99,10 @@ struct Bridge {
 impl Bridge {
     fn request_repairs(&self, viewer: &WebViewer) {
         let Some(port) = self.port.get() else { return };
-        for request in viewer.update(basil_web::Session::repair_requests) {
+        for request in viewer.update(Session::repair_requests) {
             let v = viewer.clone();
             spawn_local(async move {
-                let reply = post::<basil_web::session::agent::RepairReply>(port, &request)
-                    .await
-                    .ok();
+                let reply = post::<RepairReply>(port, &request).await.ok();
                 v.update(|s| s.receive_repair(request.id, reply));
             });
         }
@@ -78,22 +116,22 @@ impl Bridge {
         hidden("agent-actions", !active && !pending);
         let button = el::<HtmlElement>("agent-toggle");
         button.set_class_name(if active { "connected" } else { "" });
-        let movement = s.agent_move();
-        hidden("agent-ask", !active || movement.is_some());
-        hidden("agent-dismiss", movement.is_none());
+        let ask = s.agent_ask();
+        let idle = active && ask.is_none() && s.route_tool().is_none();
+        hidden("agent-ask", !idle);
+        hidden("agent-path", !idle || !s.can_ask_path());
+        hidden("agent-order", !idle || s.connected_services().is_empty());
+        hidden("agent-dismiss", ask.is_none());
         hidden("agent-apply", true);
-        let status = if let Some((request, delta)) = movement {
-            if let Some(d) = delta {
+        let status = if let Some(ask) = ask {
+            let (ready, text) = describe(ask);
+            if let Some(label) = ready {
                 let apply = el::<HtmlElement>("agent-apply");
-                let _ = apply.set_attribute("data-ticket", &request.id.to_string());
+                let _ = apply.set_attribute("data-ticket", &ask.id().to_string());
+                set_text("agent-apply", label);
                 apply.set_hidden(false);
-                format!(
-                    "Move {} by X {:+}, Y {:+}, Z {:+} m?",
-                    request.name, d.x, d.y, d.z
-                )
-            } else {
-                format!("Waiting for a move for {}…", request.name)
             }
+            text
         } else if !self.notice.get().is_empty() {
             self.notice.get().into()
         } else if let Some(port) = self.port.get() {
@@ -108,6 +146,32 @@ impl Bridge {
             String::new()
         };
         set_text("agent-status", &status);
+    }
+
+    /// Send what the person asked for, and hand the reply to the session if it still wants it.
+    fn ask<T: DeserializeOwned + 'static>(
+        self: &Rc<Self>,
+        v: &WebViewer,
+        request: Option<impl Serialize + 'static>,
+        receive: fn(&mut Session, u32, Option<T>) -> bool,
+        failed: &'static str,
+    ) {
+        let id = v.session().agent_ask().map(Ask::id);
+        let (Some(port), Some(request), Some(id)) = (self.port.get(), request, id) else {
+            self.notice.set("Finish editing and select one part first.");
+            return;
+        };
+        let (bridge, viewer) = (self.clone(), v.clone());
+        spawn_local(async move {
+            let reply = post::<T>(port, &request).await.ok();
+            if viewer.session().agent_ask().map(Ask::id) != Some(id) {
+                return;
+            }
+            if !viewer.update(|s| receive(s, id, reply)) {
+                bridge.notice.set(failed);
+            }
+            bridge.sync(&viewer);
+        });
     }
 
     fn click(self: &Rc<Self>, v: &WebViewer, button: &web_sys::Element) {
@@ -151,37 +215,33 @@ impl Bridge {
                 v.update(|s| s.set_agent_connected(false));
                 el::<HtmlInputElement>("agent-port").set_value("");
             }
-            "agent-ask" => {
-                if let (Some(port), Some(request)) =
-                    (self.port.get(), v.update(|s| s.request_agent_move()))
-                {
-                    let (bridge, viewer) = (self.clone(), v.clone());
-                    spawn_local(async move {
-                        let reply = post::<MoveReply>(port, &request).await.ok();
-                        if viewer
-                            .session()
-                            .agent_move()
-                            .is_none_or(|(r, _)| r.id != request.id)
-                        {
-                            return;
-                        }
-                        if !viewer.update(|s| s.receive_agent_move(request.id, reply)) {
-                            bridge
-                                .notice
-                                .set("No valid move received. Try again or move manually.");
-                        }
-                        bridge.sync(&viewer);
-                    });
-                } else {
-                    self.notice.set("Finish editing and select one part first.");
-                }
-            }
+            "agent-ask" => self.ask::<MoveReply>(
+                v,
+                v.update(Session::request_agent_move),
+                Session::receive_agent_move,
+                "No valid move received. Try again or move manually.",
+            ),
+            "agent-path" => self.ask::<RepairReply>(
+                v,
+                v.update(Session::request_agent_path),
+                Session::receive_agent_path,
+                "No new path received. Try again or move a bend manually.",
+            ),
+            "agent-order" => self.ask::<OrderReply>(
+                v,
+                v.update(Session::request_agent_order),
+                Session::receive_agent_order,
+                "No new order received. Try again or add links manually.",
+            ),
             "agent-apply" => {
                 if let Some(ticket) = crate::ui::data_u32(button, "ticket") {
-                    report(v.update(|s| s.confirm_agent_move(ticket)));
+                    report(v.update(|s| match s.agent_ask() {
+                        Some(Ask::Order { .. }) => s.confirm_agent_order(ticket),
+                        _ => s.confirm_agent_move(ticket),
+                    }));
                 }
             }
-            "agent-dismiss" => v.update(|s| s.dismiss_agent_move()),
+            "agent-dismiss" => v.update(Session::dismiss_agent_ask),
             _ => return,
         }
         self.sync(v);
@@ -191,7 +251,8 @@ impl Bridge {
 pub fn install(viewer: &WebViewer) -> Listener {
     let bridge = Rc::new(Bridge::default());
     let dirty = Rc::new(Cell::new(false));
-    // Asking again changes only the route tool. Keep it apart from `dirty`, which clears notices.
+    // A route tool opening or closing, or asking again. Keep it apart from `dirty`, which clears
+    // notices.
     let retry = Rc::new(Cell::new(false));
     let (changed, tool) = (dirty.clone(), retry.clone());
     viewer.on_change(move |c| {
@@ -224,8 +285,8 @@ pub fn install(viewer: &WebViewer) -> Listener {
         }
         if dirty {
             frame.notice.set("");
-            frame.sync(&v);
         }
+        frame.sync(&v);
         frame.request_repairs(&v);
     });
     let v = viewer.clone();

@@ -154,7 +154,9 @@ component was deleted, restore it before reconnecting.
 Connect a [personal adapter](docs/personal-agent.md) under **Agent**. This
 requires compatible software running locally. You can also leave it off and
 use the same manual tools. Choose **Ask for move** to share a selected part
-and confirm a translation. After a break, open **Review suggestion** under
+and confirm a translation. Select a pipe or tray and choose **Ask for path** for
+new bends between the same ends. Select the counter and choose **Ask for order**
+for the services to install before it. After a break, open **Review suggestion** under
 the relevant warning. Compare the blue path with the existing run, optionally
 move a bend and accept once. **Back** leaves the original suggestion available.
 **Decline** keeps the warning and the current path. If no usable suggestion
