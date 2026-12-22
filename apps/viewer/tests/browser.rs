@@ -560,13 +560,11 @@ async fn cafe_move_separates_both_services_and_undo_reconnects_them() {
     page.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn cafe_service_links_restore_the_installation_order() {
-    use basil_sample::{DAY, PROJECT_START};
-    let page = open_at("?sample=cafe", "1560,1100").await;
-    let start = async |name: &str| {
-        let seconds = page
+impl Page {
+    /// The day of the project a part is installed on.
+    async fn start_day(&self, name: &str) -> i64 {
+        use basil_sample::{DAY, PROJECT_START};
+        let seconds = self
             .hook(&format!("startOf('{name}')"))
             .await
             .as_i64()
@@ -577,38 +575,69 @@ async fn cafe_service_links_restore_the_installation_order() {
             "{name} starts at midnight"
         );
         (seconds - PROJECT_START) / DAY
-    };
-    let counter = "Service counter";
-    assert_eq!(start(counter).await, 8);
-    page.press("3").await; // Render shows only installed parts.
-    page.click_row(counter).await;
-    let services = ["Waste run", "Cable tray"];
-    for name in services {
-        page.click_css(&format!("button[aria-label='Remove link from {name}']"))
-            .await;
-        page.frames(2).await;
     }
-    assert_eq!(
-        start(counter).await,
-        8,
-        "removing constraints keeps the date"
-    );
-    // Drag the node back five day cells, from March 9 to March 4.
-    page.hook("seqFocus('Service counter', 'Service counter')")
-        .await;
-    let at = page.seq_point(counter, "center").await;
-    let day = page
-        .driver
-        .find(By::Css(".seq-ruler .day"))
-        .await
-        .unwrap()
-        .rect()
-        .await
-        .unwrap()
-        .width;
-    page.drag_client(at, (at.0 - day * 5.0, at.1)).await;
-    page.frames(2).await;
-    assert_eq!(start(counter).await, 3);
+
+    /// The café's mistake: drop the counter's links and drag it ahead of both services. Leaves
+    /// it selected.
+    async fn install_counter_early(&self) {
+        let counter = "Service counter";
+        assert_eq!(self.start_day(counter).await, 8);
+        self.click_row(counter).await;
+        for name in ["Waste run", "Cable tray"] {
+            self.click_css(&format!("button[aria-label='Remove link from {name}']"))
+                .await;
+            self.frames(2).await;
+        }
+        assert_eq!(
+            self.start_day(counter).await,
+            8,
+            "removing constraints keeps the date"
+        );
+        // Drag the node back five day cells, from March 9 to March 4.
+        self.hook("seqFocus('Service counter', 'Service counter')")
+            .await;
+        let at = self.seq_point(counter, "center").await;
+        let day = self
+            .driver
+            .find(By::Css(".seq-ruler .day"))
+            .await
+            .unwrap()
+            .rect()
+            .await
+            .unwrap()
+            .width;
+        self.drag_client(at, (at.0 - day * 5.0, at.1)).await;
+        self.frames(2).await;
+        assert_eq!(self.start_day(counter).await, 3);
+    }
+
+    /// Install the selected part after a fixed service, from its details.
+    async fn install_after(&self, service: &str) {
+        let picker = self
+            .driver
+            .find(By::Css("#entity-detail [data-field=add-pred]"))
+            .await
+            .unwrap();
+        thirtyfour::components::SelectElement::new(&picker)
+            .await
+            .unwrap()
+            .select_by_visible_text(&format!("Fixed services › {service}"))
+            .await
+            .unwrap();
+        self.frames(2).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn cafe_service_links_restore_the_installation_order() {
+    use basil_sample::{DAY, PROJECT_START};
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    let start = async |name: &str| page.start_day(name).await;
+    let counter = "Service counter";
+    let services = ["Waste run", "Cable tray"];
+    page.press("3").await; // Render shows only installed parts.
+    page.install_counter_early().await;
 
     let scrub = async |day: i64| {
         let ruler = page.ruler().await;
@@ -629,18 +658,7 @@ async fn cafe_service_links_restore_the_installation_order() {
 
     // SCH-001: each new constraint pushes the counter one day past that run.
     for (name, expected_day) in services.into_iter().zip([6, 8]) {
-        let picker = page
-            .driver
-            .find(By::Css("#entity-detail [data-field=add-pred]"))
-            .await
-            .unwrap();
-        thirtyfour::components::SelectElement::new(&picker)
-            .await
-            .unwrap()
-            .select_by_visible_text(&format!("Fixed services › {name}"))
-            .await
-            .unwrap();
-        page.frames(2).await;
+        page.install_after(name).await;
         assert_eq!(start(counter).await, expected_day);
         assert_eq!(start(name).await + 1, expected_day);
     }

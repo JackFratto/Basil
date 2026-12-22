@@ -7,23 +7,34 @@ use std::sync::{
 };
 
 #[derive(Clone)]
-struct Adapter {
-    port: u16,
+pub(super) struct Adapter {
+    pub(super) port: u16,
     invalid: Arc<AtomicBool>,
+    /// Repairs move only the broken end, as reconnecting by hand does.
+    keep_bends: bool,
     log: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Adapter {
-    fn start() -> Self {
-        Self::with_invalid_reply(false)
+    pub(super) fn start() -> Self {
+        Self::with(false, false)
+    }
+
+    pub(super) fn keeping_bends() -> Self {
+        Self::with(false, true)
     }
 
     fn with_invalid_reply(invalid: bool) -> Self {
+        Self::with(invalid, false)
+    }
+
+    fn with(invalid: bool, keep_bends: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let adapter = Self {
             port: listener.local_addr().unwrap().port(),
             log: Arc::default(),
             invalid: Arc::new(AtomicBool::new(invalid)),
+            keep_bends,
         };
         let server = adapter.clone();
         std::thread::spawn(move || {
@@ -84,6 +95,23 @@ impl Adapter {
                 "repair" if self.invalid.load(Ordering::Relaxed) => {
                     json!({"id":req["id"],"bends":[],"action":"acceptRepair"})
                 }
+                "repair" if self.keep_bends => json!({"id":req["id"],"bends":req["bends"]}),
+                // A quarter of a metre further along the counter.
+                "path" => {
+                    let mut bends = req["bends"].clone();
+                    bends[0][0] = json!(bends[0][0].as_f64().unwrap_or_default() + 0.25);
+                    json!({"id":req["id"],"bends":bends})
+                }
+                "order" => {
+                    let after: Vec<_> = req["services"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| s["linked"] == false)
+                        .map(|s| s["entity"].clone())
+                        .collect();
+                    json!({"id":req["id"],"after":after})
+                }
                 "repair" => json!({"id":req["id"],"bends":[[0,0,0],[req["target"][0],0,0]]}),
                 _ => Value::Null,
             }
@@ -96,7 +124,7 @@ impl Adapter {
         )
     }
 
-    fn requests(&self, kind: &str) -> Vec<Value> {
+    pub(super) fn requests(&self, kind: &str) -> Vec<Value> {
         self.log
             .lock()
             .unwrap()
@@ -108,7 +136,7 @@ impl Adapter {
 }
 
 impl Page {
-    async fn await_text(&self, id: &str, needle: &str) {
+    pub(super) async fn await_text(&self, id: &str, needle: &str) {
         for _ in 0..100 {
             if self.text(id).await.contains(needle) {
                 return;
@@ -118,7 +146,7 @@ impl Page {
         panic!("Expected {needle} in {id}, saw {}", self.text(id).await);
     }
 
-    async fn connect(&self, adapter: &Adapter) {
+    pub(super) async fn connect(&self, adapter: &Adapter) {
         self.type_into("#agent-port", &adapter.port.to_string())
             .await;
         self.click_css("#agent-connect").await;

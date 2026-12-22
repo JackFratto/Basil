@@ -38,6 +38,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Done
 
+- [Café with mixed editing](done/mixed-editing.md) replays the demo by hand, through an agent
+  and with both (LAYOUT-15).
 - [Café persistence and personal agent review](done/cafe-agent.md) covers LAYOUT-10 through LAYOUT-14.
 
 - [Editable service routes](done/service-routes.md) covers editing a path, setting the
