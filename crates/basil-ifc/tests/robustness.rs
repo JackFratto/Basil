@@ -13,11 +13,13 @@ proptest! {
     #[test]
     fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
         let _ = basil_ifc::products(&bytes);
+        let _ = basil_ifc::product_properties(&bytes);
     }
 
     #[test]
     fn a_truncated_file_never_panics(len in 0..IFC4.len()) {
         let _ = basil_ifc::products(&IFC4[..len]);
+        let _ = basil_ifc::product_properties(&IFC4[..len]);
     }
 
     #[test]
@@ -29,5 +31,6 @@ proptest! {
             bytes[at] = byte;
         }
         let _ = basil_ifc::products(&bytes);
+        let _ = basil_ifc::product_properties(&bytes);
     }
 }

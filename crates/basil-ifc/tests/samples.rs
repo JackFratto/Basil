@@ -283,6 +283,19 @@ fn reads_the_sample_house_in_ifc4x3() {
     );
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn types_the_sample_house_and_hides_its_rooms() {
+    for bytes in [IFC2X3, IFC4, IFC4X3] {
+        let products = products(bytes).expect("the sample is valid IFC");
+        let count = |kind: &str| products.iter().filter(|p| p.element_type() == kind).count();
+        // IFC2X3 calls furniture a furnishing element; people see one type.
+        let counts = ["Wall", "Slab", "Roof", "Furniture", "Space"].map(count);
+        assert_eq!(counts, [4, 3, 1, 1, 2]);
+        assert_eq!(products.iter().filter(|p| p.starts_hidden()).count(), 2);
+    }
+}
+
 /// Types (`IFCWALLTYPE`), groups (`IFCZONE`) and the project aren't products, though each file
 /// has them.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
