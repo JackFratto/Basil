@@ -143,7 +143,7 @@ sets it to `Done`.
 | [LAYOUT-12](layout.md#layout-12-connect-a-personal-agent-to-the-live-session) | Connect a personal agent to the live session | agent-ready | M | LAYOUT-11, LAYOUT-10 | Done (#19) |
 | [LAYOUT-13](layout.md#layout-13-request-a-repair-when-a-connection-breaks) | Request a repair when a connection breaks | agent-ready | M | LAYOUT-12, LAYOUT-07 | Done (#19) |
 | [LAYOUT-14](layout.md#layout-14-review-a-proposed-repair-in-the-viewer) | Review a proposed repair in the viewer | agent-ready | M | LAYOUT-09, LAYOUT-13 | Done (#19) |
-| [LAYOUT-15](layout.md#layout-15-replay-the-café-with-mixed-editing) | Replay the café with mixed editing | agent-ready | S | LAYOUT-04, LAYOUT-14, LAYOUT-10, SAVE-04 | Todo |
+| [LAYOUT-15](layout.md#layout-15-replay-the-café-with-mixed-editing) | Replay the café with mixed editing | agent-ready | S | LAYOUT-04, LAYOUT-14, LAYOUT-10, SAVE-04 | Done (#22) |
 | [LAYOUT-16](layout.md#layout-16-observe-a-café-review-with-trades) | Observe a café review with trades | person | S | LAYOUT-04 | Todo |
 | [USR-01](users.md) | Interview five architects about their last project | person | M | none | Todo |
 | [USR-02](users.md) | Collect real IFC exports for testing | person | S | none | Todo |

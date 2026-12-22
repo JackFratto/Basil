@@ -19,7 +19,8 @@ pub enum RouteTool {
     },
     Review {
         ticket: u32,
-        warning: BrokenConnection,
+        /// The break this repairs. A path someone asked for has none.
+        warning: Option<BrokenConnection>,
         path: Box<Route>,
         moving: Option<usize>,
         modified: bool,
@@ -96,6 +97,13 @@ fn repair_frame(
     reframe.then_some(Command::FrameBounds { bounds })
 }
 
+fn path_frame(engine: &basil_core::Engine, run: &Entity, path: &Route) -> Option<Command> {
+    let points = std::iter::once(path.start.point)
+        .chain(path.bends.iter().copied())
+        .chain([path.end.point]);
+    repair_frame(engine, run, points)
+}
+
 impl Session {
     pub(super) fn review_repair(&mut self, ticket: u32) -> Result<(), EngineError> {
         let (warning, path) = self
@@ -118,13 +126,27 @@ impl Session {
             .scene()
             .get(warning.run)
             .ok_or_else(|| invalid("Missing run"))?;
-        let points = std::iter::once(path.start.point)
-            .chain(path.bends.iter().copied())
-            .chain([path.end.point]);
-        if let Some(frame) = repair_frame(&self.engine, run, points) {
+        if let Some(frame) = path_frame(&self.engine, run, &path) {
             self.dispatch(&frame)?;
         }
         self.select(Some(warning.run));
+        self.start_review(ticket, Some(warning), path);
+        Ok(())
+    }
+
+    /// Review a path someone asked for on the selected run.
+    pub(super) fn review_path(&mut self, ticket: u32, path: Route) -> Result<(), EngineError> {
+        let run = self
+            .selected_run()
+            .ok_or_else(|| invalid("Select a service run"))?;
+        if let Some(frame) = path_frame(&self.engine, run, &path) {
+            self.dispatch(&frame)?;
+        }
+        self.start_review(ticket, None, Box::new(path));
+        Ok(())
+    }
+
+    fn start_review(&mut self, ticket: u32, warning: Option<BrokenConnection>, path: Box<Route>) {
         self.start_route_tool(RouteTool::Review {
             ticket,
             warning,
@@ -132,7 +154,6 @@ impl Session {
             moving: None,
             modified: false,
         });
-        Ok(())
     }
 
     pub(super) fn adjust_repair(&mut self, index: usize) -> Result<(), EngineError> {
@@ -158,13 +179,21 @@ impl Session {
         else {
             return Err(invalid("Finish reviewing the suggestion first"));
         };
-        if ticket != *id
-            || self.selection() != Some(warning.run)
-            || !matches!(self.proposal(warning), Some((current, crate::agent::Proposal::Ready(_))) if current == ticket)
-        {
+        // An edit or a new selection closes the review, so an open one is current. A repair must
+        // also still answer its warning.
+        let current = warning.as_ref().is_none_or(|w| {
+            self.selection() == Some(w.run)
+                && matches!(self.proposal(w), Some((current, crate::agent::Proposal::Ready(_))) if current == ticket)
+        });
+        if ticket != *id || !current {
             return Err(invalid("This suggestion has expired"));
         }
-        self.commit_route((**path).clone(), "Accept service repair")?;
+        let label = if warning.is_some() {
+            "Accept service repair"
+        } else {
+            "Accept service path"
+        };
+        self.commit_route((**path).clone(), label)?;
         self.select(None);
         Ok(())
     }

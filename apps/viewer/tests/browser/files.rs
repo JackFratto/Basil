@@ -9,7 +9,7 @@ impl Page {
     }
 
     /// Hand the picker a file, as choosing it in the system's dialog does.
-    async fn pick_file(&self, path: &Path) {
+    pub(super) async fn pick_file(&self, path: &Path) {
         self.driver
             .find(By::Id("file-input"))
             .await
@@ -21,7 +21,7 @@ impl Page {
     }
 
     /// Save, and wait for the finished download.
-    async fn save_file(&self) -> PathBuf {
+    pub(super) async fn save_file(&self) -> PathBuf {
         self.file_menu("#file-save").await;
         let path = self.downloads().join("basil-project.json");
         for _ in 0..100 {
@@ -59,7 +59,7 @@ impl Page {
         );
     }
 
-    async fn await_run(&self, name: &str) -> Value {
+    pub(super) async fn await_run(&self, name: &str) -> Value {
         for _ in 0..100 {
             let run = self.run_data(name).await;
             if !run.is_null() {

@@ -3,6 +3,8 @@ use super::*;
 
 #[path = "routes/agent.rs"]
 mod agent;
+#[path = "routes/rehearsal.rs"]
+mod rehearsal;
 
 impl Page {
     pub(super) async fn move_counter_one_metre(&self) {

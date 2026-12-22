@@ -59,13 +59,15 @@
             <section id="agent-card" aria-label="Personal agent" hidden>
               <strong>Personal agent</strong>
               <div id="agent-setup">
-                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Selection details are shared only when you ask.</p>
+                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Selection details, and the services that connect to it, are shared only when you ask.</p>
                 <label>Local port <input id="agent-port" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="Port"></label>
                 <button type="button" id="agent-connect">Connect</button>
               </div>
               <p role="status" id="agent-status"></p>
               <div id="agent-actions" hidden>
                 <button type="button" id="agent-ask">Ask for move</button>
+                <button type="button" id="agent-path" title="Suggest a new path for the selected run. Both ends stay." hidden>Ask for path</button>
+                <button type="button" id="agent-order" title="Suggest which connected services go in before the selected part" hidden>Ask for order</button>
                 <button type="button" id="agent-apply" hidden>Apply move</button>
                 <button type="button" id="agent-dismiss" hidden>Cancel</button>
                 <button type="button" id="agent-off">Disconnect</button>

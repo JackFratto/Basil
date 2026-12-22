@@ -152,7 +152,10 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
             } else {
                 "Agent suggestion"
             };
-            meta = format!("{state} · {} gap", distance(warning.gap));
+            meta = match warning {
+                Some(w) => format!("{state} · {} gap", distance(w.gap)),
+                None => state.into(),
+            };
             if let Some(index) = moving {
                 format!(
                     "Click in the view to place bend {} at the same height. The original route stays in place.",
@@ -172,10 +175,10 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
                     );
                     append(&bends, &[&b]);
                 }
-                let accept = if *modified {
-                    "Accept changes"
-                } else {
-                    "Accept repair"
+                let accept = match (*modified, warning) {
+                    (true, _) => "Accept changes",
+                    (false, Some(_)) => "Accept repair",
+                    (false, None) => "Accept path",
                 };
                 append(
                     &actions,
@@ -185,9 +188,11 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
                         &proposal_button("decline", "Decline", "", *ticket),
                     ],
                 );
+                let to = warning
+                    .as_ref()
+                    .map_or(String::new(), |w| format!(" to {}", component(s, w)));
                 format!(
-                    "Blue shows the proposed path to {}. The current route stays in place until you accept.",
-                    component(s, warning)
+                    "Blue shows the proposed path{to}. The current route stays in place until you accept."
                 )
             }
         }
@@ -220,12 +225,20 @@ fn editor(s: &Session, run: &Entity, root: &Element) {
         ),
     };
     let active = s.route_tool().is_some();
-    if active {
-        let label = if matches!(s.route_tool(), Some(RouteTool::Review { .. })) {
-            "Back"
-        } else {
-            "Cancel"
-        };
+    let leave = match s.route_tool() {
+        // Only a repair waits under its warning to come back to. Otherwise Decline is the way out.
+        None
+        | Some(RouteTool::Review {
+            warning: None,
+            moving: None,
+            ..
+        }) => None,
+        Some(RouteTool::Review {
+            warning: Some(_), ..
+        }) => Some("Back"),
+        Some(_) => Some("Cancel"),
+    };
+    if let Some(label) = leave {
         append(&actions, &[&button("cancel", label, "")]);
     }
     append(

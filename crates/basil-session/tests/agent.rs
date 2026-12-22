@@ -292,3 +292,158 @@ fn a_failed_suggestion_can_be_requested_again_without_touching_the_other() {
     assert_eq!(s.proposal(&s.broken_connections()[1]).unwrap().0, tray);
     assert_eq!(save(&s).unwrap(), before);
 }
+
+use basil_session::{agent::OrderReply, routes::RouteTool};
+
+/// Ask for a path on the selected run and receive `bends`.
+fn ask_path(s: &mut Session, bends: Vec<Vec3>) -> (u32, bool) {
+    let id = s.request_agent_path().unwrap().id;
+    (
+        id,
+        s.receive_agent_path(id, Some(RepairReply { id, bends })),
+    )
+}
+
+#[test]
+fn an_asked_path_is_reviewed_and_keeps_both_ends() {
+    let mut s = cafe();
+    let run = EntityId(5);
+    let before = save(&s).unwrap();
+    let route = s.engine().scene().get(run).unwrap().route.clone().unwrap();
+    s.select(Some(run));
+    assert!(s.request_agent_path().is_none(), "not connected");
+    s.set_agent_connected(true);
+    let bends = vec![Vec3::X * 0.3, Vec3::X * 0.6];
+    for unusable in [
+        route.bends.clone(),
+        vec![Vec3::NAN],
+        vec![Vec3::Y * 0.6],
+        vec![Vec3::X * 1_100.],
+    ] {
+        assert!(!ask_path(&mut s, unusable).1);
+        assert!(s.route_tool().is_none() && s.agent_ask().is_none());
+    }
+
+    let (declined, usable) = ask_path(&mut s, bends.clone());
+    assert!(usable);
+    assert!(matches!(
+        s.route_tool(),
+        Some(RouteTool::Review { warning: None, .. })
+    ));
+    assert!(s.request_agent_path().is_none(), "one review at a time");
+    s.perform(&Action::DeclineRepair { ticket: declined })
+        .unwrap();
+    assert!(
+        s.perform(&Action::AcceptRepair { ticket: declined })
+            .is_err()
+    );
+    assert_eq!(save(&s).unwrap(), before);
+    assert!(!s.can_undo());
+
+    s.select(Some(run));
+    let (ticket, _) = ask_path(&mut s, bends.clone());
+    assert!(
+        s.perform(&Action::AcceptRepair { ticket: declined })
+            .is_err()
+    );
+    s.perform(&Action::AcceptRepair { ticket }).unwrap();
+    let edited = s.engine().scene().get(run).unwrap().route.clone().unwrap();
+    assert_eq!(edited.bends, bends);
+    assert_eq!((edited.start, edited.end), (route.start, route.end));
+    assert_eq!(s.undo_label(), Some("Accept service path"));
+    assert!(s.undo().unwrap());
+    assert_eq!(save(&s).unwrap(), before);
+}
+
+#[test]
+fn a_late_path_never_interrupts_other_work() {
+    let mut s = cafe();
+    s.set_agent_connected(true);
+    let reply = |id| {
+        Some(RepairReply {
+            id,
+            bends: vec![Vec3::X],
+        })
+    };
+    s.select(Some(EntityId(5)));
+    let id = s.request_agent_path().unwrap().id;
+    s.select(Some(EntityId(6)));
+    assert!(!s.receive_agent_path(id, reply(id)), "another selection");
+    let id = s.request_agent_path().unwrap().id;
+    s.perform(&Action::SketchRoute).unwrap();
+    assert!(!s.receive_agent_path(id, reply(id)), "a sketch is open");
+    assert_eq!(s.route_tool(), Some(&RouteTool::Start));
+    s.perform(&Action::CancelRoute).unwrap();
+    let id = s.request_agent_path().unwrap().id;
+    s.set_agent_connected(false);
+    assert!(!s.receive_agent_path(id, reply(id)), "disconnected");
+    s.select(Some(EntityId(7)));
+    s.set_agent_connected(true);
+    assert!(s.request_agent_path().is_none(), "a counter has no path");
+}
+
+#[test]
+fn an_asked_order_only_adds_links_to_offered_services() {
+    let mut s = cafe();
+    let (waste, tray, counter) = (EntityId(5), EntityId(6), EntityId(7));
+    s.unlink(tray, counter).unwrap();
+    let before = save(&s).unwrap();
+    let steps = s.undo_label().map(str::to_owned);
+    s.select(Some(EntityId(1)));
+    s.set_agent_connected(true);
+    assert!(
+        s.request_agent_order().is_none(),
+        "no service meets a floor"
+    );
+    s.select(Some(tray));
+    assert!(s.request_agent_order().is_none(), "a run is a service");
+    s.select(Some(counter));
+
+    let request = s.request_agent_order().unwrap();
+    let offered: Vec<_> = request
+        .services
+        .iter()
+        .map(|x| (x.entity, x.linked))
+        .collect();
+    assert_eq!(offered, [(waste, true), (tray, false)]);
+    let sent = serde_json::to_value(&request).unwrap();
+    assert_eq!(sent["type"], "order");
+    assert!(sent["services"][0].get("properties").is_none());
+    s.dismiss_agent_ask();
+
+    // Something it wasn't offered, only a link that exists, nothing, or another request's ID.
+    for (after, echo) in [
+        (vec![EntityId(3)], 0),
+        (vec![waste], 0),
+        (vec![], 0),
+        (vec![tray], 1),
+    ] {
+        let id = s.request_agent_order().unwrap().id;
+        let reply = OrderReply {
+            id: id + echo,
+            after,
+        };
+        assert!(!s.receive_agent_order(id, Some(reply)));
+        assert!(s.confirm_agent_order(id).is_err());
+    }
+    assert!(serde_json::from_str::<OrderReply>(r#"{"id":1,"after":[],"start":0}"#).is_err());
+
+    let id = s.request_agent_order().unwrap().id;
+    let reply = OrderReply {
+        id,
+        after: vec![tray, waste, tray],
+    };
+    assert!(s.receive_agent_order(id, Some(reply)));
+    assert_eq!(save(&s).unwrap(), before);
+    assert_eq!(s.undo_label().map(str::to_owned), steps);
+    assert!(s.confirm_agent_move(id).is_err());
+    s.confirm_agent_order(id).unwrap();
+    assert!(s.confirm_agent_order(id).is_err());
+    let links = &s.engine().scene().get(counter).unwrap().predecessors;
+    assert_eq!(
+        links.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [waste, tray]
+    );
+    assert!(s.undo().unwrap());
+    assert_eq!(save(&s).unwrap(), before);
+}
