@@ -228,6 +228,9 @@ pub mod props {
     pub const SYSTEM: &str = "system";
     /// [`PropertyValue::Text`]: what kind of element it is; see [`types`].
     pub const TYPE: &str = "type";
+    /// [`PropertyValue::Text`]: the element's IFC `GlobalId`, which finds it again in a later
+    /// export of the same model.
+    pub const GLOBAL_ID: &str = "GlobalId";
 
     /// Conventional values for [`TYPE`] (matched case-insensitively).
     pub mod types {
@@ -242,6 +245,12 @@ pub mod props {
         pub const WINDOW: &str = "Window";
         pub const PARTITION: &str = "Partition";
         pub const CLADDING: &str = "Cladding";
+        pub const CURTAIN_WALL: &str = "Curtain wall";
+        pub const ROOF: &str = "Roof";
+        pub const RAILING: &str = "Railing";
+        pub const COVERING: &str = "Covering";
+        pub const FURNITURE: &str = "Furniture";
+        pub const SPACE: &str = "Space";
         pub const DUCT: &str = "Duct";
         pub const PIPE: &str = "Pipe";
         pub const CABLE_TRAY: &str = "Cable tray";

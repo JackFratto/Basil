@@ -19,6 +19,12 @@ pub enum Kind {
     Window,
     Partition,
     Cladding,
+    CurtainWall,
+    Roof,
+    Railing,
+    Covering,
+    Furniture,
+    Space,
     Duct,
     Pipe,
     CableTray,
@@ -35,7 +41,7 @@ pub enum Kind {
 
 impl Kind {
     /// Every type an element can be given, in menu order (then [`Kind::Generic`]).
-    pub const ALL: [Kind; 22] = [
+    pub const ALL: [Kind; 28] = [
         Kind::Footing,
         Kind::Column,
         Kind::Beam,
@@ -47,6 +53,12 @@ impl Kind {
         Kind::Window,
         Kind::Partition,
         Kind::Cladding,
+        Kind::CurtainWall,
+        Kind::Roof,
+        Kind::Railing,
+        Kind::Covering,
+        Kind::Furniture,
+        Kind::Space,
         Kind::Duct,
         Kind::Pipe,
         Kind::CableTray,
@@ -90,6 +102,12 @@ impl Kind {
             Kind::Window => types::WINDOW,
             Kind::Partition => types::PARTITION,
             Kind::Cladding => types::CLADDING,
+            Kind::CurtainWall => types::CURTAIN_WALL,
+            Kind::Roof => types::ROOF,
+            Kind::Railing => types::RAILING,
+            Kind::Covering => types::COVERING,
+            Kind::Furniture => types::FURNITURE,
+            Kind::Space => types::SPACE,
             Kind::Duct => types::DUCT,
             Kind::Pipe => types::PIPE,
             Kind::CableTray => types::CABLE_TRAY,
@@ -125,6 +143,12 @@ impl Kind {
             Kind::Window => 0x1f9bb8,
             Kind::Partition => 0x8a7446,
             Kind::Cladding => 0xa8683a,
+            Kind::CurtainWall => 0x2a83a6,
+            Kind::Roof => 0x9a4f3f,
+            Kind::Railing => 0x7a5a48,
+            Kind::Covering => 0x9b7a55,
+            Kind::Furniture => 0xa85a55,
+            Kind::Space => 0x8a8068,
             // Services: air in teal, water in green, power in golds, plant in olive.
             Kind::Duct => 0x12897f,
             Kind::Pipe => 0x3a9845,
@@ -181,6 +205,27 @@ impl Kind {
             Kind::Partition => ("M6.3 3h3.4v10H6.3z", "M3 3h10v10H3zM6.3 3v10M9.7 3v10"),
             // A hatched facing.
             Kind::Cladding => ("M3 3h10v10H3z", "M3 3h10v10H3zM3 8l5-5M3 13L13 3M8 13l5-5"),
+            // A tall glazed grid; the glass is the body.
+            Kind::CurtainWall => (
+                "M2.5 2h11v12h-11z",
+                "M2.5 2h11v12h-11zM6.2 2v12M9.8 2v12M2.5 6h11M2.5 10h11",
+            ),
+            // A gable over the tops of its walls.
+            Kind::Roof => (
+                "M1.5 8.5L8 3l6.5 5.5z",
+                "M1.5 8.5L8 3l6.5 5.5zM4 8.5v5M12 8.5v5",
+            ),
+            // Balusters under a handrail.
+            Kind::Railing => (
+                "M2 3.5h12v2.2H2z",
+                "M2 3.5h12v2.2H2zM3.5 5.7v7.8M6.5 5.7v7.8M9.5 5.7v7.8M12.5 5.7v7.8M2 13.5h12",
+            ),
+            // Tiles laid on a bed.
+            Kind::Covering => ("M2 5h12v4H2z", "M2 5h12v4H2zM6 5v4M10 5v4M2 12h12"),
+            // A chair in profile; the seat is the body.
+            Kind::Furniture => ("M4 8h8v2.5H4z", "M4 2.5V14M4 8h8v2.5H4M12 10.5V14"),
+            // The corners of a room, with no walls drawn.
+            Kind::Space => ("M3 3h10v10H3z", "M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"),
             // A duct with the airflow.
             Kind::Duct => ("M1.5 4.5h13v7h-13z", "M1.5 4.5h13v7h-13zM4 8h6M8 6l2 2-2 2"),
             // A pipe elbow with a flanged joint; the bore is the body.
@@ -272,6 +317,20 @@ mod tests {
         assert_eq!(icons.len(), Kind::ALL.len());
         assert_eq!(colors.len(), Kind::ALL.len());
         assert_eq!(ids.len(), Kind::ALL.len());
+    }
+
+    #[test]
+    fn architectural_types_are_recognized() {
+        for label in [
+            "Roof",
+            "Curtain wall",
+            "Railing",
+            "Covering",
+            "Furniture",
+            "Space",
+        ] {
+            assert_eq!(Kind::from_label(label).map(Kind::label), Some(label));
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+basil-core.workspace = true
 ifc-lite-core.workspace = true
 thiserror.workspace = true
 

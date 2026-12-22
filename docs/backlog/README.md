@@ -46,7 +46,7 @@ or IFC-04. Both were claimed together. The table tracks the IFC path only.
 |---|---|---|
 | Interviews | [USR-01 and USR-02](users.md) · Ask about the last real project and request two permitted exports of it | Test whether people need phasing and whether revisions keep element IDs |
 | Design review | Draft [MESH-01](mesh.md) alongside [SAVE-01](save.md). Get a person to review mesh storage in both | Geometry that can survive a reload |
-| Product metadata | [IFC-03](ifc.md#ifc-03-map-ifc-classes-to-element-types) and [IFC-05](ifc.md#ifc-05-carry-property-sets-and-materials-across) | Add types and properties to the products grouped by storey in #10 |
+| Product metadata | Done in #24 ([plan](../plans/done/ifc-metadata.md)) | Types, properties and materials for IFC-06 to attach |
 | Revision check | [Compare two permitted exports](../../crates/basil-ifc/tests/data/README.md#compare-two-local-ifc-exports) from USR-02 | Measure revision risk before writing a merge algorithm |
 
 Check [open pull requests](https://github.com/JackFratto/Basil/pulls) before claiming work.
@@ -179,9 +179,9 @@ sets it to `Done`.
 | [SAVE-07](save.md) | Expose save and load in the JavaScript API | agent-ready | S | SAVE-02 | Todo |
 | [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Done (#6) |
 | [IFC-02](ifc.md) | List the products in an IFC file | agent-ready | S | IFC-01, FAC-02 | Done (#7) |
-| [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Todo |
+| [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
-| [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Todo |
+| [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |
 | [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
 | [IFC-08](ifc.md) | Place the model at its georeferenced coordinates | agent-ready | S | IFC-06, SITE-02 | Todo |

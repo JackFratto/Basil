@@ -297,7 +297,7 @@ Deleting a group keeps what it held, one level up. Groups are scene data (`Group
 `upsertGroups`, `removeGroups`, `setGroup` commands), so every host and plugin sees the same tree.
 
 **Element types.** Each row leads with a duotone icon for the element's type (column, beam, slab,
-wall, door, window, duct, pipe, cable tray, crane, ...): a line drawing over its body filled at
+wall, roof, door, window, duct, pipe, crane, ...): a line drawing over its body filled at
 20%, both in the type's color, in the spirit of Phosphor's duotone set. Colors group by
 discipline: structure in blues, finishes in warm tones, services in teals, greens and golds,
 temporary works in orange. The type is the `type` property (`props::TYPE`, matched
