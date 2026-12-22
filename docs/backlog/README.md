@@ -179,7 +179,7 @@ sets it to `Done`.
 | [SAVE-07](save.md) | Expose save and load in the JavaScript API | agent-ready | S | SAVE-02 | Todo |
 | [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Done (#6) |
 | [IFC-02](ifc.md) | List the products in an IFC file | agent-ready | S | IFC-01, FAC-02 | Done (#7) |
-| [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Todo |
+| [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
 | [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Todo |
 | [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |

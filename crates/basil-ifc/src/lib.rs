@@ -4,6 +4,7 @@
 //! The parsing is ifc-lite's ([ADR 0009](../../../docs/decisions/0009-read-ifc-with-ifc-lite.md));
 //! every public type here is Basil's own, so an ifc-lite upgrade stays inside this crate.
 
+use basil_core::props::types;
 use ifc_lite_core::{
     EntityDecoder, EntityScanner, SchemaVersion, declared_schema_bounded, entity_info_for_schema,
     is_subtype_of_for_schema,
@@ -20,6 +21,60 @@ pub struct Product {
     pub name: Option<String>,
     /// The IFC class in upper case, as STEP writes it: `IFCWALL`.
     pub class: String,
+}
+
+/// The element type ([`basil_core::props::TYPE`]) of each IFC class that has one. IFC4's
+/// `StandardCase` and `ElementedCase` classes are the same element to a person.
+const ELEMENT_TYPES: &[(&str, &str)] = &[
+    ("IFCFOOTING", types::FOOTING),
+    ("IFCCOLUMN", types::COLUMN),
+    ("IFCCOLUMNSTANDARDCASE", types::COLUMN),
+    ("IFCBEAM", types::BEAM),
+    ("IFCBEAMSTANDARDCASE", types::BEAM),
+    ("IFCSLAB", types::SLAB),
+    ("IFCSLABSTANDARDCASE", types::SLAB),
+    ("IFCSLABELEMENTEDCASE", types::SLAB),
+    ("IFCWALL", types::WALL),
+    ("IFCWALLSTANDARDCASE", types::WALL),
+    ("IFCWALLELEMENTEDCASE", types::WALL),
+    ("IFCSTAIR", types::STAIR),
+    ("IFCSTAIRFLIGHT", types::STAIR),
+    ("IFCDOOR", types::DOOR),
+    ("IFCDOORSTANDARDCASE", types::DOOR),
+    ("IFCWINDOW", types::WINDOW),
+    ("IFCWINDOWSTANDARDCASE", types::WINDOW),
+    ("IFCCURTAINWALL", types::CURTAIN_WALL),
+    ("IFCROOF", types::ROOF),
+    ("IFCRAILING", types::RAILING),
+    ("IFCCOVERING", types::COVERING),
+    ("IFCFURNITURE", types::FURNITURE),
+    ("IFCFURNISHINGELEMENT", types::FURNITURE),
+    ("IFCSYSTEMFURNITUREELEMENT", types::FURNITURE),
+    ("IFCSPACE", types::SPACE),
+    ("IFCDUCTSEGMENT", types::DUCT),
+    ("IFCDUCTFITTING", types::DUCT),
+    ("IFCPIPESEGMENT", types::PIPE),
+    ("IFCPIPEFITTING", types::PIPE),
+    ("IFCCABLECARRIERSEGMENT", types::CABLE_TRAY),
+    ("IFCCABLECARRIERFITTING", types::CABLE_TRAY),
+    ("IFCELECTRICDISTRIBUTIONBOARD", types::PANEL),
+];
+
+impl Product {
+    /// The value for the entity's [`basil_core::props::TYPE`] property: Basil's type for the
+    /// product's class, or the class name when Basil has none.
+    pub fn element_type(&self) -> &str {
+        ELEMENT_TYPES
+            .iter()
+            .find(|(class, _)| *class == self.class)
+            .map_or(self.class.as_str(), |(_, element_type)| element_type)
+    }
+
+    /// Whether the product should be hidden when its file is first opened. A space is the air in
+    /// a room: drawn, it would cover the building around it.
+    pub fn starts_hidden(&self) -> bool {
+        self.class == "IFCSPACE"
+    }
 }
 
 /// Why a file couldn't be read.
@@ -382,6 +437,78 @@ mod tests {
                 class: "IFCWALL".into()
             })
         );
+    }
+
+    fn product(class: &str) -> Product {
+        Product {
+            global_id: "0EbM7nB2r0vR5Pq8kJx3aD".into(),
+            name: None,
+            class: class.into(),
+        }
+    }
+
+    #[test]
+    fn every_class_in_the_table_gets_its_type() {
+        // Written out again rather than read from the table, so a wrong row fails.
+        let expected: &[(&str, &[&str])] = &[
+            ("Footing", &["IFCFOOTING"]),
+            ("Column", &["IFCCOLUMN", "IFCCOLUMNSTANDARDCASE"]),
+            ("Beam", &["IFCBEAM", "IFCBEAMSTANDARDCASE"]),
+            (
+                "Slab",
+                &["IFCSLAB", "IFCSLABSTANDARDCASE", "IFCSLABELEMENTEDCASE"],
+            ),
+            (
+                "Wall",
+                &["IFCWALL", "IFCWALLSTANDARDCASE", "IFCWALLELEMENTEDCASE"],
+            ),
+            ("Stair", &["IFCSTAIR", "IFCSTAIRFLIGHT"]),
+            ("Door", &["IFCDOOR", "IFCDOORSTANDARDCASE"]),
+            ("Window", &["IFCWINDOW", "IFCWINDOWSTANDARDCASE"]),
+            ("Curtain wall", &["IFCCURTAINWALL"]),
+            ("Roof", &["IFCROOF"]),
+            ("Railing", &["IFCRAILING"]),
+            ("Covering", &["IFCCOVERING"]),
+            (
+                "Furniture",
+                &[
+                    "IFCFURNITURE",
+                    "IFCFURNISHINGELEMENT",
+                    "IFCSYSTEMFURNITUREELEMENT",
+                ],
+            ),
+            ("Space", &["IFCSPACE"]),
+            ("Duct", &["IFCDUCTSEGMENT", "IFCDUCTFITTING"]),
+            ("Pipe", &["IFCPIPESEGMENT", "IFCPIPEFITTING"]),
+            (
+                "Cable tray",
+                &["IFCCABLECARRIERSEGMENT", "IFCCABLECARRIERFITTING"],
+            ),
+            ("Electrical panel", &["IFCELECTRICDISTRIBUTIONBOARD"]),
+        ];
+        let mut checked = 0;
+        for (kind, classes) in expected {
+            for class in *classes {
+                assert_eq!(product(class).element_type(), *kind, "{class}");
+                assert!(
+                    ["IFC2X3", "IFC4", "IFC4X3"]
+                        .iter()
+                        .any(|schema| is_subtype_of_for_schema(schema, class, "IfcProduct")),
+                    "{class} is not a product in any schema Basil reads"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, ELEMENT_TYPES.len(), "a table row has no check");
+    }
+
+    #[test]
+    fn other_classes_keep_their_name_and_only_spaces_start_hidden() {
+        assert_eq!(product("IFCCHIMNEY").element_type(), "IFCCHIMNEY");
+        assert!(product("IFCSPACE").starts_hidden());
+        for class in ["IFCWALL", "IFCCHIMNEY", "IFCSPATIALZONE"] {
+            assert!(!product(class).starts_hidden(), "{class}");
+        }
     }
 
     fn walls(rows: &[(&str, &str)]) -> Vec<u8> {
