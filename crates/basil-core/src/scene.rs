@@ -2,10 +2,11 @@
 //! in nested [`Group`]s and sequenced by install logic ([`Predecessor`]s).
 //!
 //! Geometry is a *descriptor* ([`Geometry`]); renderers decide how to tessellate it. New
-//! geometry kinds (meshes, IFC solids, point clouds) become new variants.
+//! geometry kinds (IFC solids, point clouds) become new variants.
 
 use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::{Aabb, Ray};
+use crate::mesh::{Mesh, MeshData, MeshHit};
 use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
 use serde::{Deserialize, Serialize};
@@ -267,7 +268,7 @@ pub mod props {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Geometry {
     /// Axis-aligned box centered on the entity origin.
@@ -275,19 +276,29 @@ pub enum Geometry {
         #[ts(type = "[number, number, number]")]
         size: Vec3,
     },
+    /// Triangles around the entity origin. It moves and turns, but doesn't resize.
+    Mesh(#[ts(as = "MeshData")] Mesh),
 }
 
 impl Geometry {
-    /// Bounds relative to the entity origin.
-    pub fn local_bounds(&self) -> Aabb {
-        match *self {
-            Geometry::Box { size } => Aabb::from_center_size(Vec3::ZERO, size),
+    /// Dimensions of the bounds, which are centered on the entity origin.
+    pub fn size(&self) -> Vec3 {
+        match self {
+            Geometry::Box { size } => *size,
+            Geometry::Mesh(mesh) => mesh.size(),
         }
     }
 
+    /// Bounds relative to the entity origin.
+    pub fn local_bounds(&self) -> Aabb {
+        Aabb::from_center_size(Vec3::ZERO, self.size())
+    }
+
     pub fn is_valid(&self) -> bool {
-        match *self {
-            Geometry::Box { size } => is_finite_vec(size) && size.cmpge(Vec3::ZERO).all(),
+        match self {
+            Geometry::Box { size } => is_finite_vec(*size) && size.cmpge(Vec3::ZERO).all(),
+            // Checked when it was made.
+            Geometry::Mesh(_) => true,
         }
     }
 }
@@ -394,7 +405,7 @@ fn is_identity(q: &DQuat) -> bool {
     *q == DQuat::IDENTITY
 }
 
-/// Where a box entity is and how big it is: the part of an entity that edit tools change.
+/// Where an entity is and how big it is: the part of an entity that edit tools change.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Pose {
     #[ts(type = "[number, number, number]")]
@@ -402,7 +413,8 @@ pub struct Pose {
     /// Unit quaternion `[x, y, z, w]`.
     #[ts(type = "[number, number, number, number]")]
     pub rotation: DQuat,
-    /// Box dimensions along the entity's local axes (meters).
+    /// Dimensions along the entity's local axes (meters): a box's size, or a mesh's bounds,
+    /// which edits can't change.
     #[ts(type = "[number, number, number]")]
     pub size: Vec3,
 }
@@ -471,11 +483,14 @@ impl Entity {
         }
     }
 
-    /// Box dimensions along the local axes.
+    /// Dimensions along the local axes, of the box or of the mesh's bounds.
     pub fn size(&self) -> Vec3 {
-        match self.geometry {
-            Geometry::Box { size } => size,
-        }
+        self.geometry.size()
+    }
+
+    /// Whether edits can change its size. A mesh keeps the shape it was made with.
+    pub fn is_resizable(&self) -> bool {
+        matches!(self.geometry, Geometry::Box { .. })
     }
 
     pub fn pose(&self) -> Pose {
@@ -486,13 +501,16 @@ impl Entity {
         }
     }
 
+    /// Place the entity, and size it if it is resizable.
     pub fn set_pose(&mut self, pose: Pose) {
         self.origin = pose.origin;
         self.rotation = pose.rotation;
-        self.geometry = Geometry::Box { size: pose.size };
+        if let Geometry::Box { size } = &mut self.geometry {
+            *size = pose.size;
+        }
     }
 
-    /// Corners of the oriented box in world space.
+    /// Corners of the oriented box, or of a mesh's oriented bounds, in world space.
     pub fn world_corners(&self) -> [Vec3; 8] {
         self.pose().world_corners()
     }
@@ -549,8 +567,41 @@ impl Entity {
             })
     }
 
-    /// Distance along `ray` to the oriented box, if hit.
+    /// Where `ray` meets the entity's triangles, if it is a mesh.
+    fn mesh_hit(&self, ray: &Ray) -> Option<MeshHit> {
+        let Geometry::Mesh(mesh) = &self.geometry else {
+            return None;
+        };
+        // Most rays miss most elements: the bounds rule them out cheaply. The margin keeps
+        // rounding from ruling out a triangle that lies in a face of the bounds.
+        let pose = self.pose();
+        let near = Pose {
+            size: pose.size + Vec3::splat(2e-6),
+            ..pose
+        };
+        near.intersect_ray(ray)?;
+        let inv = self.rotation.inverse();
+        let hit = mesh.intersect_ray(&Ray {
+            origin: inv * (ray.origin - self.origin),
+            dir: inv * ray.dir,
+        })?;
+        Some(MeshHit {
+            normal: self.rotation * hit.normal,
+            ..hit
+        })
+    }
+
+    /// The unit normal of the mesh's surface where `ray` hits it, on the side the ray came from.
+    /// `None` for a miss, or a box.
+    pub fn mesh_normal(&self, ray: &Ray) -> Option<Vec3> {
+        self.mesh_hit(ray).map(|hit| hit.normal)
+    }
+
+    /// Distance along `ray` to the oriented box or the mesh's nearest triangle, if hit.
     pub fn intersect_ray(&self, ray: &Ray) -> Option<f64> {
+        if matches!(self.geometry, Geometry::Mesh(_)) {
+            return self.mesh_hit(ray).map(|hit| hit.distance);
+        }
         self.solids()
             .filter_map(|p| p.intersect_ray(ray))
             .min_by(f64::total_cmp)
@@ -566,7 +617,11 @@ impl Entity {
             && (self.rotation.length() - 1.0).abs() < 1e-6
             && self.lifespan.is_valid()
             && self.predecessors_valid()
-            && self.route.as_ref().is_none_or(|r| r.is_valid(self.id))
+            // A route draws its segments from a box's section.
+            && self
+                .route
+                .as_ref()
+                .is_none_or(|r| self.is_resizable() && r.is_valid(self.id))
     }
 
     /// Lags are non-negative, and no entity is listed twice or as its own predecessor.

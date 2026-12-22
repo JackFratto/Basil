@@ -160,14 +160,14 @@ sets it to `Done`.
 | [FAC-09](factory.md) | Replay scene fixtures in the browser | agent-ready | S | FAC-08 | Todo |
 | [FAC-10](factory.md) | Register the edit property tests as invariants | spec-change | S | none | Todo |
 | [FAC-11](factory.md) | Move the backlog to GitHub issues | person | S | FAC-01 | Todo |
-| [MESH-01](mesh.md) | Plan mesh geometry | needs-plan, spec-change | S | none | Todo |
-| [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Todo |
-| [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Todo |
+| [MESH-01](mesh.md) | Plan mesh geometry | needs-plan, spec-change | S | none | Done (#23) |
+| [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Done (#23) |
+| [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Done (#23) |
 | [MESH-04](mesh.md) | Render meshes in every view mode | spec-change | M | MESH-02 | Todo |
 | [MESH-05](mesh.md) | Draw mesh outlines in the paper style | agent-ready | M | MESH-04 | Todo |
-| [MESH-06](mesh.md) | Show mesh dimensions with Alt | agent-ready | S | MESH-02 | Todo |
-| [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Todo |
-| [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Todo |
+| [MESH-06](mesh.md) | Show mesh dimensions with Alt | agent-ready | S | MESH-02 | Done (#23) |
+| [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Done (#23) |
+| [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Done (#23) |
 | [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-05 | Todo |
 | [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Todo |
 | [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |

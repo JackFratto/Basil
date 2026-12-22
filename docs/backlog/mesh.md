@@ -6,8 +6,8 @@ picking, rendering, outlines, dimensions, snapping, the gizmo and blackprints. T
 pole for IFC (promise 1) and survey import (promise 3). The [café walkthrough](layout.md)
 uses the existing boxes and can proceed independently.
 
-The tasks after MESH-01 follow the [mesh geometry plan](../plans/active/mesh-geometry.md), a
-draft until a person approves it.
+The tasks after MESH-01 follow the [mesh geometry plan](../plans/active/mesh-geometry.md). Meshes
+draw as their bounds until MESH-04.
 
 ```mermaid
 graph TD

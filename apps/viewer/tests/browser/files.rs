@@ -212,3 +212,88 @@ async fn a_project_saved_at_utm_coordinates_reopens_there() {
     assert_eq!(page.run_data("Sink").await, utm);
     page.close().await;
 }
+
+/// A project with a ramp (a mesh) and a cube, as a file on disk.
+fn ramp_project(folder: &Path) -> PathBuf {
+    let path = folder.join("basil-project.json");
+    let mut scene = serde_json::to_value(basil_core::Scene::new()).unwrap();
+    scene["entities"] = json!([
+            {
+                "id": 1, "name": "Ramp", "origin": [0, 0, 0.5], "color": [0.6, 0.5, 0.4],
+                "geometry": {
+                    "type": "mesh",
+                    "positions": [
+                        [-2, -1, -0.5], [2, -1, -0.5], [2, 1, -0.5],
+                        [-2, 1, -0.5], [2, -1, 0.5], [2, 1, 0.5]
+                    ],
+                    "triangles": [
+                        [0, 2, 1], [0, 3, 2], [0, 1, 4], [3, 5, 2],
+                        [1, 2, 5], [1, 5, 4], [0, 4, 5], [0, 5, 3]
+                    ]
+                }
+            },
+            {
+                "id": 2, "name": "Cube", "origin": [6, 0, 0.5], "color": [0.4, 0.5, 0.6],
+                "geometry": { "type": "box", "size": [1, 1, 1] }
+            }
+    ]);
+    let project = json!({ "version": 1, "scene": scene });
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(&path, project.to_string()).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn a_mesh_opens_moves_undoes_and_saves_but_does_not_resize() {
+    let page = open().await;
+    let file = ramp_project(&page.downloads().join("opened"));
+    page.pick_file(&file).await;
+    page.await_run("Ramp").await;
+    page.no_dialog().await;
+
+    // The cube can be scaled. The ramp can't, by tool, by key or by its size fields.
+    let sizes = "return [...document.querySelectorAll('#entity-detail [data-field=size]')].map(i => [i.value, i.disabled])";
+    let tool = "return window.__basil.tool()";
+    page.click_css("#entity-list li[data-id='2'] .name").await;
+    page.frames(2).await;
+    assert_eq!(page.hook("selectionName()").await, json!("Cube"));
+    assert!(!page.disabled("tool-scale").await);
+    page.click_css("#tool-scale").await;
+    assert_eq!(page.js(tool).await, json!("Scale"));
+    page.click_css("#entity-list li[data-id='1'] .name").await;
+    page.frames(2).await;
+    assert_eq!(page.hook("selectionName()").await, json!("Ramp"));
+    assert!(page.disabled("tool-scale").await);
+    assert!(!page.disabled("tool-rotate").await);
+    assert_eq!(page.js(tool).await, json!("Move"));
+    assert_eq!(
+        page.js(sizes).await,
+        json!([["4.000", true], ["2.000", true], ["1.000", true]])
+    );
+    page.save_screenshot("mesh-selected.png").await;
+
+    // Drag it 1 m, undo, redo, and save: the file still holds the same triangles.
+    let before = page.pose("Ramp").await;
+    let (x, y, _) = page.handle_point("x", 0.0).await;
+    let (to_x, to_y, _) = page.handle_point("x", 1.0).await;
+    page.drag_canvas((x, y), (to_x, to_y), false).await;
+    let moved = page.pose("Ramp").await;
+    assert!((moved.origin - before.origin).length() > 0.5, "{moved:?}");
+    assert_eq!((moved.size, moved.rotation), (before.size, before.rotation));
+    page.click_css("#undo").await;
+    page.frames(2).await;
+    assert_eq!(page.pose("Ramp").await, before);
+    page.click_css("#redo").await;
+    page.frames(2).await;
+    assert_eq!(page.pose("Ramp").await, moved);
+    let read = |path: &Path| -> basil_core::Scene {
+        let project: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        serde_json::from_value(project["scene"].clone()).unwrap()
+    };
+    let saved = page.save_file().await;
+    let (was, now) = (read(&file), read(&saved));
+    assert_eq!(now.entities()[0].geometry, was.entities()[0].geometry);
+    assert_eq!(now.entities()[0].origin, moved.origin);
+    page.close().await;
+}

@@ -48,6 +48,7 @@ fn render() -> String {
         KeyChord::decl(&cfg),
         Keymap::decl(&cfg),
         Lifespan::decl(&cfg),
+        MeshData::decl(&cfg),
         Modifiers::decl(&cfg),
         Pose::decl(&cfg),
         PropertyValue::decl(&cfg),

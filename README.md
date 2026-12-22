@@ -416,6 +416,11 @@ where it was, so a beam stretched to meet a column doesn't pull away from the on
 meets, and a column stretched upward keeps its base. The dragged face snaps flush to other
 elements' snap points, else the size steps by 0.1 m. There is no uniform scaling.
 
+**An element can be a triangle mesh** (`{ type: "mesh", positions, triangles }`, MSH-001 to
+MSH-003) as well as a box. It is clicked where its triangles are, moves and turns without changing
+them, and snaps and shows dimensions by its bounds. It can't be resized, so Scale is off for it.
+Meshes draw as their bounds for now ([plan](docs/plans/active/mesh-geometry.md)).
+
 **Glass** is see-through: an appearance with `opacity` below 1 (the catalog's windows, for
 example) is drawn as a light tint over everything opaque, with its far edges outlined, so the
 elements and lines behind it stay visible; it casts no shadow (REN-017).

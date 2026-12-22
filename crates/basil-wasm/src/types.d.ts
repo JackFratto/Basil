@@ -168,7 +168,7 @@ export type EntityPose = { id: EntityId, pose: Pose, };
 
 export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "entitiesMoved", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, } | { "type": "terrainChanged", present: boolean, } | { "type": "connectionToleranceChanged", metres: number, };
 
-export type Geometry = { "type": "box", size: [number, number, number], };
+export type Geometry = { "type": "box", size: [number, number, number], } | { "type": "mesh" } & Mesh;
 
 export type Group = { id: GroupId, name: string, parent?: GroupId, };
 
@@ -256,6 +256,16 @@ export type Keymap = { bindings: Array<KeyBinding>, };
 
 export type Lifespan = { start?: Timestamp | null, end?: Timestamp | null, };
 
+export type Mesh = { 
+/**
+ * Vertices, in meters from the entity's origin along its own axes.
+ */
+positions: Array<[number, number, number]>, 
+/**
+ * Three indices into `positions` for each triangle.
+ */
+triangles: Array<[number, number, number]>, };
+
 export type Modifiers = { shift: boolean, ctrl: boolean, alt: boolean, meta: boolean, };
 
 export type Pose = { origin: [number, number, number], 
@@ -264,7 +274,8 @@ export type Pose = { origin: [number, number, number],
  */
 rotation: [number, number, number, number], 
 /**
- * Box dimensions along the entity's local axes (meters).
+ * Dimensions along the entity's local axes (meters): a box's size, or a mesh's bounds,
+ * which edits can't change.
  */
 size: [number, number, number], };
 

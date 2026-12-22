@@ -330,6 +330,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
   padding: 3px 6px; min-width: 0; flex: 1;
 }
 .detail-body input:focus, .detail-body select:focus { outline: 1.5px solid var(--accent); outline-offset: 0; }
+.detail-body input:disabled { color: var(--muted); background: var(--wash); cursor: not-allowed; }
 .detail-body input.unit { flex: 0 0 52px; }
 .detail-body .unit.muted { flex: none; }
 .detail-body h4 { margin: 6px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }

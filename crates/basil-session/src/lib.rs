@@ -955,12 +955,26 @@ impl Session {
         self.engine.request_redraw();
     }
 
+    /// The tool in use: the one chosen, or Move while the selected element can't use it.
     pub fn tool(&self) -> Tool {
-        self.tool
+        if self.can_use(self.tool) {
+            self.tool
+        } else {
+            Tool::Move
+        }
+    }
+
+    /// Whether `tool` works on the selected element. A mesh can't be scaled.
+    pub fn can_use(&self, tool: Tool) -> bool {
+        tool != Tool::Scale
+            || self
+                .selection()
+                .and_then(|id| self.engine.scene().get(id))
+                .is_none_or(Entity::is_resizable)
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
-        if tool == self.tool {
+        if tool == self.tool || !self.can_use(tool) {
             return;
         }
         self.finish_drag();
@@ -994,7 +1008,7 @@ impl Session {
         let tool = if self.selected.len() > 1 {
             Tool::Move
         } else {
-            self.tool
+            self.tool()
         };
         Some(Manipulator::new(
             tool,
@@ -1152,7 +1166,7 @@ impl Session {
                     .scene()
                     .get(one.id)
                     .map_or(String::new(), |e| e.name.clone());
-                format!("{} {name}", self.tool.label())
+                format!("{} {name}", self.tool().label())
             }
             many => format!("Move {} elements", many.len()),
         };
@@ -1713,7 +1727,11 @@ impl Session {
             Action::NextTool => {
                 // Rotating and scaling are for one element at a time.
                 if self.selection().is_some() {
-                    self.set_tool(self.tool.next());
+                    let mut next = self.tool().next();
+                    while !self.can_use(next) {
+                        next = next.next();
+                    }
+                    self.set_tool(next);
                 }
             }
             Action::Select { ids, mode } => self.select_many(ids, *mode),
@@ -2214,7 +2232,7 @@ impl Session {
             (_, Some((_, d))) => (ray.at(d), Vec3::Z, None),
             (Some((e, d)), None) => {
                 let p = ray.at(d);
-                (p, face_normal(&e.pose(), p), Some(e.id))
+                (p, surface_normal(e, &ray, p), Some(e.id))
             }
             (None, None) => {
                 // The ground plane, z = 0.
@@ -2499,6 +2517,11 @@ impl Session {
         if !(size.is_finite() && size.min_element() > 0.0) {
             return Err(EngineError::InvalidEntity { id });
         }
+        if !e.is_resizable() {
+            return Err(EngineError::InvalidEdit {
+                reason: "a mesh can be moved and turned, but not resized".into(),
+            });
+        }
         let mut next = e.clone();
         next.set_pose(Pose { size, ..e.pose() });
         let lift = e.world_bounds().min.z - next.world_bounds().min.z;
@@ -2525,6 +2548,12 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
         _ => (c, 0.0, x),
     };
     [r + m, g + m, b + m].map(|v| v.clamp(0.0, 1.0))
+}
+
+/// The outward normal of `e`'s surface at `p`, where `ray` hit it.
+fn surface_normal(e: &Entity, ray: &basil_core::Ray, p: basil_core::Vec3) -> basil_core::Vec3 {
+    e.mesh_normal(ray)
+        .unwrap_or_else(|| face_normal(&e.pose(), p))
 }
 
 /// The outward normal of the face of a box nearest to `p` (a point on its surface).

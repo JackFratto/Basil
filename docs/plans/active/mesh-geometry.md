@@ -1,11 +1,14 @@
 # Mesh geometry
 
-- Status: Draft. A person approves it before MESH-02 starts
+- Status: Draft. Nick asked on 2026-12-21 to widen this pull request (#23) and proceed, so it
+  also holds the code for steps 1, 2 and 5. The decisions and the first three invariants are
+  approved when a person approves it
 - Owner: Claude, directed by Nick
 - Epic: MESH (promises 1 and 3)
 - Links: [MESH tasks](../../backlog/mesh.md),
   [ADR 0003](../../decisions/0003-f64-core-camera-relative-f32.md),
-  [ADR 0011](../../decisions/0011-project-json.md)
+  [ADR 0011](../../decisions/0011-project-json.md),
+  [ADR 0012](../../decisions/0012-meshes-in-entities.md) (decisions 1 to 4)
 
 ## Goal
 
@@ -37,7 +40,9 @@ alone, so meshes, with more edges each, need another way.
 
 **JSON is large but fast.** 20,000 synthetic meshes of 100 vertices and 150 triangles came to
 99 MB, written in 136 ms and read in 198 ms natively. That matches ADR 0011's estimate. With a
-quarter as many unique meshes it was 25 MB.
+quarter as many unique meshes it was 25 MB. With the type as built, on the same desktop, 20,000
+such meshes are 106 MB, written in 195 ms and read in 559 ms: serde reads a tagged type into a
+buffer first. Chrome is likely slower, so opening may pass decision 4's 1 s limit before size does.
 
 **The browser draws with WebGL2**, which has no base instance, so many different meshes can't
 simply share one instanced draw. Terrain already shows the pattern to follow: an
@@ -79,7 +84,8 @@ boxes may need box outlines moved to the same path.
 
 ## New invariants
 
-Each is a spec change, approved in the pull request that adds it. IDs are assigned there.
+Each is a spec change, approved in the pull request that adds it. The first three are MSH-001,
+MSH-002 and MSH-003.
 
 | Invariant | Test | Task |
 |---|---|---|
@@ -90,7 +96,8 @@ Each is a spec change, approved in the pull request that adds it. IDs are assign
 
 ## Steps
 
-Each is one pull request. The [backlog](../../backlog/mesh.md) has the criteria.
+The [backlog](../../backlog/mesh.md) has the criteria. Steps 1, 2 and 5 are built together in #23.
+Until step 3, a mesh draws as its bounds. Each later step is one pull request.
 
 1. **MESH-02, the type.** `scene.rs`, `engine.rs`, conformance strategies, `types.d.ts`, and an
    ADR for decisions 1 to 4. Test: the first two invariants, and a save, open and undo round trip.
