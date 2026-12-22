@@ -4,6 +4,10 @@
 //! The parsing is ifc-lite's ([ADR 0009](../../../docs/decisions/0009-read-ifc-with-ifc-lite.md));
 //! every public type here is Basil's own, so an ifc-lite upgrade stays inside this crate.
 
+mod properties;
+
+pub use properties::{ProductProperties, product_properties};
+
 use basil_core::props::types;
 use ifc_lite_core::{
     EntityDecoder, EntityScanner, SchemaVersion, declared_schema_bounded, entity_info_for_schema,

@@ -228,6 +228,9 @@ pub mod props {
     pub const SYSTEM: &str = "system";
     /// [`PropertyValue::Text`]: what kind of element it is; see [`types`].
     pub const TYPE: &str = "type";
+    /// [`PropertyValue::Text`]: the element's IFC `GlobalId`, which finds it again in a later
+    /// export of the same model.
+    pub const GLOBAL_ID: &str = "GlobalId";
 
     /// Conventional values for [`TYPE`] (matched case-insensitively).
     pub mod types {
