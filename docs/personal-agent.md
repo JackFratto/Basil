@@ -5,6 +5,19 @@ following requests for your model and holds any provider credentials. A model
 API URL or an MCP server alone cannot answer this protocol. If your adapter
 uses a hosted model, check its data policy before connecting.
 
+From a checkout of this repository, `cargo xtask agent` is such an adapter for any
+command-line agent that reads a prompt on standard input and prints its answer. With
+the viewer running (`cargo xtask dev`), for example:
+
+```sh
+cargo xtask agent -- claude -p --safe-mode --tools ""
+```
+
+It listens on port 4777. Each request runs the command once in an empty folder, with
+this page and the request as its input. Turn the agent's tools off, as `--tools ""`
+does here: names in an imported model are untrusted text, and an agent that can run
+commands might follow instructions hidden in one.
+
 Open **Agent**, enter the adapter port and press **Connect**. Choose a single
 component and **Ask for move** to share its details. Check the translation
 in metres before applying it. With a pipe or tray selected, **Ask for path**
@@ -55,6 +68,54 @@ a link, set a date or name a service that wasn't listed.
 
 Adapters written before these two requests still work. Return an error for a
 type you don't support, and Basil says that no suggestion arrived.
+
+### Designing in words
+
+**Design** carries what a person typed, with the parts around what they selected:
+
+```json
+{"type":"design","id":5,"words":"open up the entrance, keep the sink near the drain",
+ "today":1804636800,
+ "parts":[{"entity":7,"name":"Service counter","type":"Equipment","group":"Counter assembly",
+   "at":[-0.4,-0.2,0.2],"size":[2.8,0.8,0.9],"turn":0,"start":1804118400,"end":null,
+   "change":true}],
+ "connections":[{"run":5,"parts":[3,8]}],
+ "catalog":[{"asset":"partition","name":"Partition","size":[3,0.12,2.8]}],
+ "earlier":[{"words":"make room for a queue","kept":false,"option":{"title":"Slide east",
+   "steps":[{"type":"move","entities":[7,8,9],"delta":[0.5,0,0]}]}}]}
+```
+
+`at` is the centre of a part's underside, in metres, with Z up. `size` is its width, depth
+and height along its own axes, and `turn` is degrees counterclockwise about the vertical,
+seen from above. Only parts with `change` set may be changed. The others are there to
+design around. `connections` lists the pipes and trays that join parts. `earlier` holds
+up to four previous rounds, oldest first, with the option on screen when the person asked
+again, or null. "Like that" means that option. If it was `kept`, the parts already show it.
+
+Reply with one to three options that differ in a way the person would notice:
+
+```json
+{"id":5,"options":[
+ {"title":"Slide east","steps":[{"type":"move","entities":[7,8,9],"delta":[1,0,0]}]},
+ {"title":"Turn to the wall","steps":[{"type":"turn","entities":[7,8,9],"degrees":90}]},
+ {"title":"Shorter, with a screen","steps":[
+  {"type":"resize","entity":7,"size":[2.2,0.8,0.9]},
+  {"type":"add","asset":"partition","at":[1.6,-0.9,0.2],"turn":90,"size":[1.5,0.12,1.2]},
+  {"type":"remove","entities":[9]}]}]}
+```
+
+- `move` shifts parts together. `turn` turns them together about the centre of their
+  shared bounds. `resize` keeps the centre of the underside where it is.
+- `add` places a catalog asset by the centre of its underside. `turn` and `size` are
+  optional.
+- Steps apply in order, at most 40 in an option. Titles are at most 40 characters.
+- Parts resting on another part, such as a sink on a counter, don't follow it. Move them
+  too. Keep parts inside the room, off each other and on the surface they stand on.
+- Pipes and trays never follow. Basil flags the ends that no longer meet and asks for a
+  repair separately, so don't avoid a good layout because of them, and don't move them.
+
+Basil drops an option that breaks these rules and shows the rest as previews. Nothing
+changes until the person keeps one.
 
 The example repair keeps the pipe from the fixed drain to the first bend,
 then runs across to the moved sink. The second bend can be moved before
