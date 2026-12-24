@@ -119,6 +119,15 @@ async fn cafe_design_refused_cancelled_and_outdated() {
     let adapter = Adapter::with_invalid_reply(true);
     page.click_css("#agent-toggle").await;
     page.connect(&adapter).await;
+    // Hidden parts are not shared, and the count says so straight away.
+    page.click_row("Sink").await;
+    page.press("h").await;
+    page.await_text("design-scope", "Asking shares 8 shown parts")
+        .await;
+    page.press("H").await;
+    page.await_text("design-scope", "Asking shares 9 shown parts")
+        .await;
+    page.press(ESCAPE).await;
     page.click_css("#design-ask").await;
     page.await_text("design-note", "Say what you'd like to change")
         .await;

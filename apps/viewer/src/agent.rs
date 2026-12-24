@@ -278,6 +278,7 @@ pub fn install(viewer: &WebViewer) -> [Listener; 3] {
         if matches!(
             e,
             basil_core::Event::SceneChanged { .. }
+                | basil_core::Event::VisibilityChanged { .. }
                 | basil_core::Event::EntitiesMoved { .. }
                 | basil_core::Event::EntitiesChanged { .. }
                 | basil_core::Event::ConnectionToleranceChanged { .. }
