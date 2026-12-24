@@ -76,6 +76,18 @@ pub enum Action {
     RetryRepair {
         ticket: u32,
     },
+    /// Draw one of the agent's design options in the scene, or none to see the layout as it is.
+    ShowOption {
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Step through the design options, and the layout as it is.
+    NextOption,
+    PreviousOption,
+    /// Apply the design option on screen, as one undo step.
+    KeepOption,
+    /// Put the design options away, or stop waiting for them.
+    DiscardOptions,
     /// Select elements: instead of the selection, added to it, or each toggled.
     Select {
         #[ts(type = "number[]")]
@@ -179,6 +191,7 @@ impl Action {
                 | Action::DrawAsset { .. }
                 | Action::DeleteSelection
                 | Action::DuplicateSelection
+                | Action::KeepOption
         )
     }
 }
@@ -291,7 +304,7 @@ pub struct Keymap {
 impl Default for Keymap {
     /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
     /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
-    /// G cycle edit tool · I insert · B draw · arrows / Page Up / Page Down nudge the selection (Shift:
+    /// G cycle edit tool · I insert · B draw · [ ] flip through design options · K keep one · arrows / Page Up / Page Down nudge the selection (Shift:
     /// 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it · Esc deselect · H hide the
     /// selection · Shift+H
     /// show all · Ctrl/⌘+Z undo · Ctrl/⌘+Shift+Z or Ctrl/⌘+Y redo.
@@ -347,6 +360,9 @@ impl Default for Keymap {
                 bind(k("KeyH").shift(false), Action::HideSelection),
                 bind(k("KeyH").shift(true), Action::ShowAll),
                 bind(k("KeyI"), Action::Insert),
+                bind(k("BracketRight"), Action::NextOption),
+                bind(k("BracketLeft"), Action::PreviousOption),
+                bind(k("KeyK"), Action::KeepOption),
                 bind(k("KeyB"), Action::Draw),
                 bind(k("Delete"), Action::DeleteSelection),
                 bind(k("Backspace"), Action::DeleteSelection),

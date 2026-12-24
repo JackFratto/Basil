@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// How far a reply may move a component, or place a bend from the points already sent, in
 /// metres. Anything farther is an adapter mistake, and reviewing it would lose the view.
-const MAX_REACH: f64 = 1_000.0;
+pub(super) const MAX_REACH: f64 = 1_000.0;
 
 #[derive(Default)]
 pub(super) struct Connection {
@@ -124,6 +124,7 @@ impl Session {
         }
         self.agent.connected = connected;
         self.agent.repairs.clear();
+        self.board = crate::design::Board::default();
         self.outbox.changes.tool = true;
         self.dismiss_agent_ask();
         self.request_redraw();
@@ -133,7 +134,7 @@ impl Session {
         self.agent.connected
     }
 
-    fn next_ticket(&mut self) -> Option<u32> {
+    pub(super) fn next_ticket(&mut self) -> Option<u32> {
         self.agent.serial = self.agent.serial.checked_add(1)?;
         Some(self.agent.serial)
     }

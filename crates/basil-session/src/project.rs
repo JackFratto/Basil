@@ -45,7 +45,7 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
 }
 
 /// The commands that build `scene` in an empty engine: groups first, since entities name them.
-fn contents(scene: &Scene) -> [Command; 5] {
+pub(super) fn contents(scene: &Scene) -> [Command; 5] {
     [
         Command::SetGroups {
             groups: scene.groups().to_vec(),
