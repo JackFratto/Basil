@@ -226,6 +226,8 @@ pub struct Change {
     pub label: String,
     pub undo: Vec<Command>,
     pub redo: Vec<Command>,
+    /// The round of design options this step kept one from.
+    design: Option<u32>,
 }
 
 impl Change {
@@ -304,6 +306,7 @@ impl Change {
             label: label.into(),
             undo,
             redo,
+            design: None,
         })
     }
 }
@@ -1187,6 +1190,7 @@ impl Session {
             label,
             undo: vec![poses(false)],
             redo: vec![poses(true)],
+            design: None,
         });
         self.outbox.edits.extend(edits);
     }
@@ -1257,6 +1261,7 @@ impl Session {
         for c in &change.undo {
             self.apply(c)?;
         }
+        self.board.set_kept(change.design, false);
         self.history.redo.push(change);
         Ok(true)
     }
@@ -1272,6 +1277,7 @@ impl Session {
         for c in &change.redo {
             self.apply(c)?;
         }
+        self.board.set_kept(change.design, true);
         self.history.undo.push(change);
         Ok(true)
     }
@@ -2080,6 +2086,7 @@ impl Session {
         match self.history.undo.last_mut() {
             Some(step) if continuing => step.redo = after,
             _ => self.record(Change {
+                design: None,
                 label,
                 undo: vec![Command::SetPoses {
                     poses: before

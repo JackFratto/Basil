@@ -32,7 +32,7 @@ async fn cafe_design_flip_keep_undo_and_repair() {
     page.select_counter().await;
     page.await_text(
         "design-scope",
-        "3 parts may change. Asking shares 9 shown parts",
+        "3 parts may change. Asking shares 9 parts of any date",
     )
     .await;
 
@@ -122,12 +122,23 @@ async fn cafe_design_refused_cancelled_and_outdated() {
     // Hidden parts are not shared, and the count says so straight away.
     page.click_row("Sink").await;
     page.press("h").await;
-    page.await_text("design-scope", "Asking shares 8 shown parts")
+    page.await_text("design-scope", "Asking shares 8 parts")
         .await;
     page.press("H").await;
-    page.await_text("design-scope", "Asking shares 9 shown parts")
+    page.await_text("design-scope", "Asking shares 9 parts")
         .await;
     page.press(ESCAPE).await;
+    // Before the counter stands it is still shared, but may not change.
+    let ruler = page.ruler().await;
+    for (key, scope) in [
+        (Key::Left, "4 parts may change. Asking shares 9 parts"),
+        (Key::Right, "7 parts may change. Asking shares 9 parts"),
+    ] {
+        for _ in 0..2 {
+            ruler.send_keys(key.clone()).await.unwrap();
+        }
+        page.await_text("design-scope", scope).await;
+    }
     page.click_css("#design-ask").await;
     page.await_text("design-note", "Say what you'd like to change")
         .await;
@@ -140,8 +151,13 @@ async fn cafe_design_refused_cancelled_and_outdated() {
         .await;
     assert!(page.hidden("design-round").await && !page.hidden("design-form").await);
 
+    // The words come back, to change and try again.
+    let typed = "return document.getElementById('design-words').value";
+    assert_eq!(page.js(typed).await, "open it up");
+
     // Typing is typing: no key in the words flips, keeps or draws anything.
     let words = page.driver.find(By::Css("#design-words")).await.unwrap();
+    words.clear().await.unwrap();
     words.send_keys("keep [this] back").await.unwrap();
     assert_eq!(adapter.requests("design").len(), 1);
     assert_eq!(page.run_data("Sink").await, sink);
@@ -154,6 +170,14 @@ async fn cafe_design_refused_cancelled_and_outdated() {
     page.ask_in_words("move the sink").await;
     page.click_css("#design-discard").await;
     page.frames(2).await;
+    assert_eq!(page.js(typed).await, "move the sink");
+    page.driver
+        .find(By::Css("#design-words"))
+        .await
+        .unwrap()
+        .clear()
+        .await
+        .unwrap();
     adapter.hold(false);
     page.frames(10).await;
     assert!(page.hidden("design-round").await);

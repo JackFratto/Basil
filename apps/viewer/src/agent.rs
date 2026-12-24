@@ -273,8 +273,13 @@ pub fn install(viewer: &WebViewer) -> [Listener; 3] {
             tool.set(true);
         }
     });
-    let model = dirty.clone();
+    // Which parts may change depends on the day.
+    let day = Rc::new(Cell::new(false));
+    let (model, moved) = (dirty.clone(), day.clone());
     viewer.on_event(move |e| {
+        if matches!(e, basil_core::Event::TimeChanged { .. }) {
+            moved.set(true);
+        }
         if matches!(
             e,
             basil_core::Event::SceneChanged { .. }
@@ -291,6 +296,9 @@ pub fn install(viewer: &WebViewer) -> [Listener; 3] {
     let (frame, v) = (bridge.clone(), viewer.clone());
     viewer.on_frame(move || {
         let (dirty, retry) = (dirty.replace(false), retry.replace(false));
+        if day.replace(false) && v.session().agent_connected() {
+            crate::design::sync(&v.session(), frame.note.get());
+        }
         if !(dirty || retry) || !v.session().agent_connected() {
             return;
         }

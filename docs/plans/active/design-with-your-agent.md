@@ -178,6 +178,8 @@ What changed on the way:
   card they covered the parts being designed.
 - A plain block has no price, so an option that adds one now says "cost unknown for 1 part".
   It said "same cost" before.
+- The agent sees parts of any date, but may change only those standing on the day in view.
+- Undoing a kept option tells the agent that it is no longer in the layout.
 - One option pushed the counter back into the drain. Basil doesn't detect clashes, so this is
   still the person's call.
 

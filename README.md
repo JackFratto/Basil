@@ -160,7 +160,8 @@ sink near the drain") and keep working while it thinks. Up to three options come
 drawn in blue over the building. Flip through them with **[** and **]**: each says what it
 changes, breaks, costs and delays, as counted by Basil. **K** keeps the one you see, as one
 undo step. **Esc** discards them all. Then ask again: "like that, but leave room for a queue".
-With nothing selected, any part except pipes and trays may change. Basil doesn't check for
+With nothing selected, any part except pipes and trays may change. The agent sees parts of
+any date, but changes only those standing on the day you're viewing. Basil doesn't check for
 clashes yet, so look for overlaps before you keep one.
 
 ### Review a suggestion from your agent

@@ -77,7 +77,10 @@ pub struct Offer {
 /// A previous round of the conversation, and the option on screen when it ended.
 #[derive(Clone, Debug, Serialize)]
 pub struct Earlier {
+    #[serde(skip)]
+    round: u32,
     pub words: String,
+    /// Whether the option is in the project: kept, and not undone since.
     pub kept: bool,
     pub option: Option<Suggestion>,
 }
@@ -470,6 +473,7 @@ impl Board {
             return; // Cancelled before anything came back.
         }
         self.earlier.push(Earlier {
+            round: round.id,
             option: round.shown_design().map(|d| d.suggestion.clone()),
             words: round.words,
             kept,
@@ -480,8 +484,20 @@ impl Board {
     }
 }
 
+impl Board {
+    /// The option kept from `round` was undone, or redone.
+    pub(super) fn set_kept(&mut self, round: Option<u32>, kept: bool) {
+        for e in &mut self.earlier {
+            if Some(e.round) == round {
+                e.kept = kept;
+            }
+        }
+    }
+}
+
 impl Session {
-    /// The parts a request would send, those that may change first, then the nearest.
+    /// The parts a request would send, those that may change first, then the nearest. The agent
+    /// sees parts of any date, so it can plan around them, but changes only what stands today.
     fn design_parts(&self) -> Vec<(&Entity, bool)> {
         let scene = self.engine.scene();
         let picked = |e: &Entity| match self.selected_group() {
@@ -493,7 +509,10 @@ impl Session {
             .iter()
             .filter(|e| !self.engine.is_hidden(e.id))
             // A run's path has its own review, so an option never changes one.
-            .map(|e| (e, picked(e) && e.route.is_none()))
+            .map(|e| {
+                let standing = e.lifespan.contains(self.engine.time());
+                (e, standing && picked(e) && e.route.is_none())
+            })
             .collect();
         if parts.len() > MAX_PARTS
             && let Some(focus) = bounds(parts.iter().filter(|p| p.1).map(|p| p.0))
@@ -685,7 +704,11 @@ impl Session {
         if self.building() || self.is_editing() {
             return Err(crate::routes::invalid("Finish what you're drawing first"));
         }
+        let round = self.designs().map(Round::id);
         self.edit(design.title(), &design.commands)?;
+        if let Some(change) = self.history.undo.last_mut() {
+            change.design = round;
+        }
         self.board.close(true);
         let ids: Vec<_> = design.after.iter().map(|(id, _)| *id).collect();
         self.select_many(&ids, SelectMode::Replace);

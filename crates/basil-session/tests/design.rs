@@ -2,7 +2,7 @@
 #![expect(clippy::unwrap_used, reason = "a failed observation fails the test")]
 #![expect(clippy::needless_pass_by_value, reason = "tests pass json! literals")]
 
-use basil_core::{Command, EntityId, Modifiers, PropertyValue, Vec3, props};
+use basil_core::{Command, EntityId, Modifiers, PropertyValue, Timestamp, Vec3, props};
 use basil_session::{
     Action, Session,
     design::{DesignReply, DesignRequest},
@@ -11,6 +11,8 @@ use basil_session::{
 use serde_json::{Value, json};
 
 const FLOOR: EntityId = EntityId(1);
+/// Everything in the café stands by now.
+const TODAY: Timestamp = Timestamp(1_804_636_800);
 const COUNTER: [EntityId; 3] = [EntityId(7), EntityId(8), EntityId(9)];
 
 fn cafe_at(offset: Vec3) -> Session {
@@ -22,6 +24,7 @@ fn cafe_at(offset: Vec3) -> Session {
         entities: p.entities,
     })
     .unwrap();
+    s.dispatch(&Command::SetTime { time: TODAY }).unwrap();
     s.set_agent_connected(true);
     s.select_many(&COUNTER, basil_session::SelectMode::Replace);
     s
@@ -90,6 +93,17 @@ fn a_request_shares_the_parts_around_the_selection() {
     assert_eq!(s.design_scope(), (7, 9));
     s.set_hidden(&[FLOOR], true).unwrap();
     assert_eq!(s.design_scope(), (6, 8));
+    // On the first day only the floor stands. The rest is shared, to plan around.
+    s.set_hidden(&[FLOOR], false).unwrap();
+    let first = s.engine().scene().get(FLOOR).unwrap().lifespan.start;
+    s.dispatch(&Command::SetTime {
+        time: first.unwrap(),
+    })
+    .unwrap();
+    assert_eq!(s.design_scope(), (1, 9));
+    s.select_many(&COUNTER, basil_session::SelectMode::Replace);
+    assert_eq!(s.design_scope(), (0, 9));
+    assert!(s.request_designs("move it").is_none());
     s.set_agent_connected(false);
     assert!(s.request_designs("anything").is_none());
 }
@@ -366,6 +380,37 @@ fn the_next_ask_remembers_what_was_on_screen() {
     let r = serde_json::to_value(ask(&mut s)).unwrap();
     assert_eq!(r["earlier"].as_array().unwrap().len(), 4);
     assert_eq!(r["earlier"][3]["kept"], true);
+}
+
+#[test]
+fn an_undone_option_no_longer_counts_as_kept() {
+    let mut s = cafe();
+    let kept = |s: &mut Session| -> Vec<bool> {
+        let r = ask(s);
+        r.earlier.iter().map(|e| e.kept).collect()
+    };
+    for x in [0.5, 1.0] {
+        assert!(offer(&mut s, json!([slide(x)])));
+        s.perform(&Action::KeepOption).unwrap();
+    }
+    assert_eq!(kept(&mut s), [true, true]);
+    s.perform(&Action::Undo).unwrap();
+    assert_eq!(kept(&mut s), [true, false]);
+    s.perform(&Action::Undo).unwrap();
+    assert_eq!(kept(&mut s), [false, false]);
+    s.perform(&Action::Redo).unwrap();
+    assert_eq!(kept(&mut s), [true, false]);
+    // An edit by hand leaves no way to redo the second, and it stays undone.
+    let delta = Vec3::X;
+    s.edit(
+        "Nudge",
+        &[Command::MoveEntities {
+            ids: COUNTER.to_vec(),
+            delta,
+        }],
+    )
+    .unwrap();
+    assert_eq!(kept(&mut s), [true, false]);
 }
 
 #[test]

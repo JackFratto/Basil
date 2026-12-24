@@ -89,7 +89,8 @@ A `design` request carries what a person typed, with the parts around what they 
 `at` is the centre of a part's underside, in metres, with Z up. `size` is its width, depth
 and height along its own axes, and `turn` is degrees counterclockwise about the vertical,
 seen from above. Only parts with `change` set may be changed. The others are there to
-design around. `connections` lists the pipes and trays that join parts. `earlier` holds
+design around. They include parts that `start` after `today` or `end` before it, so leave
+room for what comes later. `connections` lists the pipes and trays that join parts. `earlier` holds
 up to four previous rounds, oldest first, with the option on screen when the person asked
 again, or null. "Like that" means that option. If it was `kept`, the parts already show it.
 

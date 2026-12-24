@@ -32,8 +32,8 @@ pub fn sync(s: &Session, note: &str) {
     set_text(
         "design-scope",
         &format!(
-            "{change} part{plural} may change. Asking shares {seen} shown parts: names, sizes, \
-             positions and dates."
+            "{change} part{plural} may change. Asking shares {seen} parts of any date: names, \
+             sizes, positions and dates."
         ),
     );
     let Some(round) = round else { return };
@@ -96,7 +96,7 @@ pub fn ask(v: &WebViewer, port: u16, failed: impl Fn(&'static str) + 'static) {
         return;
     }
     let Some(request) = v.update(|s| s.request_designs(&words)) else {
-        failed("Finish editing first, and show a part that may change.");
+        failed("Finish editing first, and pick a part that stands on the day you're viewing.");
         return;
     };
     field.set_value("");
@@ -112,16 +112,30 @@ pub fn ask(v: &WebViewer, port: u16, failed: impl Fn(&'static str) + 'static) {
             .designs()
             .is_some_and(|r| r.id() == request.id && r.options().is_none());
         if waiting && !viewer.update(|s| s.receive_designs(request.id, reply)) {
+            restore(&request.words);
             failed("No usable options came back. Try saying it another way.");
         }
     });
+}
+
+/// Put words that brought nothing back in the field, unless there is something newer.
+fn restore(words: &str) {
+    let field = el::<HtmlInputElement>("design-words");
+    if field.value().is_empty() {
+        field.set_value(words);
+    }
 }
 
 /// A click on one of the card's buttons. False if it isn't one.
 pub fn click(v: &WebViewer, button: &Element) -> bool {
     let action = match button.id().as_str() {
         "design-keep" => Action::KeepOption,
-        "design-discard" => Action::DiscardOptions,
+        "design-discard" => {
+            if let Some(round) = v.session().designs().filter(|r| r.options().is_none()) {
+                restore(round.words());
+            }
+            Action::DiscardOptions
+        }
         _ => match data_u32(button, "option") {
             Some(slot) => Action::ShowOption {
                 index: (slot as usize).checked_sub(1),
