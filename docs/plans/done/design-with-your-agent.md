@@ -1,12 +1,12 @@
 # Design with your agent
 
 - Status: Approved by Nick on 2026-12-24, including sharing the parts around the selection.
-  Implemented, awaiting review
+  Done in #25
 - Owner: Nick with Claude
 - Epic: [LAYOUT](../../backlog/layout.md), with [AGENT](../../backlog/agent.md)
 - Links: [Vision](../../vision.md), [adapter contract](../../personal-agent.md),
   [ADR 0007](../../decisions/0007-ai-acts-through-commands.md) (proposed),
-  [Draw](draw-tool.md), [café coordination](cafe-coordination.md)
+  [Draw](../active/draw-tool.md), [café coordination](../active/cafe-coordination.md)
 
 ## Goal
 
@@ -57,7 +57,7 @@ Approaches considered:
 |---|---|---|
 | **A. Ghost options in the scene (recommended)** | Comparing and choosing is the fun part. The person decides. Builds on the adapter, undo and the Insert ghost | Adds a request to the contract |
 | B. Chat panel, agent edits live | Familiar | Attention moves from the building to a transcript, and edits land before anyone agrees, against the vision's first principle |
-| C. MCP server first ([plan](agent-command-surface.md)) | The most general | Needs schemas and a CLI host first, with nothing new to see in the viewer |
+| C. MCP server first ([plan](../active/agent-command-surface.md)) | The most general | Needs schemas and a CLI host first, with nothing new to see in the viewer |
 
 A doesn't block C: options are lists of ordinary `Command`s, which MCP tools can produce later.
 
