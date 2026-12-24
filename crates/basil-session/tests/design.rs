@@ -331,8 +331,15 @@ fn consequences_are_counted_not_claimed() {
         facts(&s),
         "Removes 1 part · breaks 1 connection · $80 less · finishes the same day"
     );
+    // A plain block has no price, so the cost isn't "the same".
+    let block = json!([{"type":"add","asset":"block","at":[2,-2,0.2]}]);
+    assert!(offer(&mut s, json!([option("Block", block), slide(1.0)])));
+    assert_eq!(
+        facts(&s),
+        "Adds 1 part · cost unknown for 1 part · finishes the same day"
+    );
     // Sliding back mends what sliding away broke.
-    s.perform(&Action::ShowOption { index: Some(0) }).unwrap();
+    s.perform(&Action::ShowOption { index: Some(1) }).unwrap();
     s.perform(&Action::KeepOption).unwrap();
     assert!(offer(&mut s, json!([slide(-1.0)])));
     assert_eq!(

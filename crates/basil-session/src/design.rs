@@ -138,6 +138,8 @@ pub struct Effects {
     pub mends: usize,
     /// Cost of the parts added less those removed, when they share a currency.
     pub cost: Option<(f64, String)>,
+    /// Parts added or removed whose cost can't be counted: unpriced, or in another currency.
+    pub uncosted: usize,
     /// How many days later the last part goes in (negative: earlier).
     pub finish_days: i64,
 }
@@ -149,6 +151,8 @@ impl Effects {
         let mut price = |part: &Entity, sign: f64| {
             if let Some((amount, currency)) = cost(part) {
                 costs.push((sign * amount, currency.into()));
+            } else {
+                e.uncosted += 1;
             }
         };
         for part in after.entities() {
@@ -167,11 +171,13 @@ impl Effects {
                 price(part, -1.0);
             }
         }
-        if let Some((_, currency)) = costs.first().cloned()
-            && costs.iter().all(|(_, c)| *c == currency)
-        {
-            let total = costs.iter().map(|(amount, _)| amount).sum();
-            e.cost = (total != 0.0).then_some((total, currency));
+        if let Some((_, currency)) = costs.first().cloned() {
+            if costs.iter().all(|(_, c)| *c == currency) {
+                let total = costs.iter().map(|(amount, _)| amount).sum();
+                e.cost = (total != 0.0).then_some((total, currency));
+            } else {
+                e.uncosted += costs.len();
+            }
         }
         let broken = |scene: &Scene| -> BTreeSet<_> {
             scene
@@ -212,14 +218,15 @@ impl Effects {
                 facts.push(format!("{verb} {}", count(n, noun)));
             }
         }
-        facts.push(match &self.cost {
-            Some((amount, currency)) => format!(
-                "{} {}",
-                money(amount.abs(), currency),
-                if *amount > 0.0 { "more" } else { "less" }
-            ),
-            None => "same cost".into(),
-        });
+        if let Some((amount, currency)) = &self.cost {
+            let than = if *amount > 0.0 { "more" } else { "less" };
+            facts.push(format!("{} {than}", money(amount.abs(), currency)));
+        } else if self.uncosted == 0 {
+            facts.push("same cost".into());
+        }
+        if self.uncosted > 0 {
+            facts.push(format!("cost unknown for {}", count(self.uncosted, "part")));
+        }
         let days = count(self.finish_days.unsigned_abs() as usize, "day");
         facts.push(match self.finish_days {
             0 => "finishes the same day".into(),
