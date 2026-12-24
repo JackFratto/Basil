@@ -1,6 +1,7 @@
 # Design with your agent
 
-- Status: Approved by Nick on 2026-12-24, including sharing the parts around the selection
+- Status: Approved by Nick on 2026-12-24, including sharing the parts around the selection.
+  Implemented, awaiting review
 - Owner: Nick with Claude
 - Epic: [LAYOUT](../../backlog/layout.md), with [AGENT](../../backlog/agent.md)
 - Links: [Vision](../../vision.md), [adapter contract](../../personal-agent.md),
@@ -156,6 +157,29 @@ Run `cargo xtask ci` at the end. No invariant, fixture value or project format c
 **If it runs long,** cut in this order: `resize`, then the earlier rounds in **Ask again**. The
 adapter, the ghosts and the consequences stay together, because each is hard to judge without the
 others.
+
+## Results
+
+The ten café requests were run twice on 2026-12-24 with Claude through `cargo xtask agent`, its
+tools off. Usable means that at least one option did what the words asked.
+
+| Run | Usable | Median wait | Longest wait |
+|---|---|---|---|
+| Straight to the adapter, before the viewer work | 10 of 10 | 8.8 s | 12.2 s |
+| In the viewer | 10 of 10 | 9.5 s | 14.7 s |
+
+An eleventh request in the viewer, "like that, but leave more room for a queue by the counter",
+built on the option on screen. This is one small room and one model, judged by Claude from the
+replies and screenshots. It says nothing yet about larger buildings or what designers think.
+
+What changed on the way:
+
+- The words and options moved from the Agent card to a bar along the bottom of the view. In the
+  card they covered the parts being designed.
+- A plain block has no price, so an option that adds one now says "cost unknown for 1 part".
+  It said "same cost" before.
+- One option pushed the counter back into the drain. Basil doesn't detect clashes, so this is
+  still the person's call.
 
 ## Out of scope
 

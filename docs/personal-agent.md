@@ -16,11 +16,12 @@ cargo xtask agent -- claude -p --safe-mode --tools ""
 It listens on port 4777. Each request runs the command once in an empty folder, with
 this page and the request as its input. Turn the agent's tools off, as `--tools ""`
 does here: names in an imported model are untrusted text, and an agent that can run
-commands might follow instructions hidden in one.
+commands might follow instructions hidden in one. Stop the adapter before rebuilding
+`xtask` on Windows, which locks a running program.
 
-Open **Agent**, enter the adapter port and press **Connect**. Choose a single
-component and **Ask for move** to share its details. Check the translation
-in metres before applying it. With a pipe or tray selected, **Ask for path**
+Open **Agent**, enter the adapter port and press **Connect**. Say what you'd like to
+change in the bar over the view. It says how many parts asking shares, and sends them only
+when you press **Ask**. Flip through the options and keep one or none. With a pipe or tray selected, **Ask for path**
 suggests new bends for it. With a part that services connect to, **Ask for
 order** suggests which of them go in first. Undo works in the same viewer. Broken service
 ends are shared automatically while connected. Review each proposed path,
@@ -40,7 +41,7 @@ their authority. Reconnect to request fresh suggestions for outstanding breaks.
 | Trigger | Request | Response |
 |---|---|---|
 | Connect | `{"type":"hello","version":1}` | `{"version":1}` |
-| Ask for move | `{"type":"move","id":1,"entity":8,"name":"Sink","origin":[-1.2,-0.04,1.2],"size":[0.56,0.48,0.2],"start":1804636800,"end":null}` | `{"id":1,"delta":[1,0,0]}` |
+| Move one part (not sent by this viewer) | `{"type":"move","id":1,"entity":8,"name":"Sink","origin":[-1.2,-0.04,1.2],"size":[0.56,0.48,0.2],"start":1804636800,"end":null}` | `{"id":1,"delta":[1,0,0]}` |
 | Ask for path | `{"type":"path","id":3,"run":6,"name":"Cable tray","start":[0,0.6,0],"bends":[[0,0,0]],"end":[0,-0.6,0]}` | `{"id":3,"bends":[[0.25,0,0]]}` |
 | Ask for order | `{"type":"order","id":4,"entity":7,"name":"Service counter","start":1804118400,"end":null,"services":[{"entity":5,"name":"Waste run","start":1804291200,"end":null,"linked":false}]}` | `{"id":4,"after":[5]}` |
 | Broken end | `{"type":"repair","id":2,"run":5,"side":"end","component":8,"start":[0,0.6,0],"bends":[[0,0,0]],"end":[0,-0.6,0],"target":[1,-0.6,0]}` | `{"id":2,"bends":[[0,0,0],[1,0,0]]}` |
@@ -71,7 +72,7 @@ type you don't support, and Basil says that no suggestion arrived.
 
 ### Designing in words
 
-**Design** carries what a person typed, with the parts around what they selected:
+A `design` request carries what a person typed, with the parts around what they selected:
 
 ```json
 {"type":"design","id":5,"words":"open up the entrance, keep the sink near the drain",
@@ -115,7 +116,8 @@ Reply with one to three options that differ in a way the person would notice:
   repair separately, so don't avoid a good layout because of them, and don't move them.
 
 Basil drops an option that breaks these rules and shows the rest as previews. Nothing
-changes until the person keeps one.
+changes until the person keeps one. The viewer waits 120 seconds for this reply and 30
+for the others.
 
 The example repair keeps the pipe from the fixed drain to the first bend,
 then runs across to the moved sink. The second bend can be moved before

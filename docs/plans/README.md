@@ -17,7 +17,7 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 ## Active
 
 - [Design with your agent](active/design-with-your-agent.md): ask in words, flip through ghost
-  options in the building and keep one (approved; in progress)
+  options in the building and keep one (approved; implemented, awaiting review)
 - [Mesh geometry](active/mesh-geometry.md): real shapes as well as boxes, so an architect's own
   building can open, draw and be edited (draft)
 - [Café coordination](active/cafe-coordination.md) follows a counter move through

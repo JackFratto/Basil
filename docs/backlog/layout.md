@@ -7,6 +7,7 @@ for the [vision](../vision.md). The tasks below describe product intent from the
 Use [the first four tasks](#layout-01-build-a-small-café-sample) for a visible demo.
 The service boxes illustrate gaps. LAYOUT-07 is the first automatic diagnosis.
 The [approved live adapter](../personal-agent.md) uses a narrower session interface.
+[Designing in words](../plans/active/design-with-your-agent.md) builds on it with options to flip through.
 The separate CLI, MCP tools and storey sequencing stay in the AGENT backlog.
 
 Use existing boxes, system colors, moves and playback without IFC or a new asset
