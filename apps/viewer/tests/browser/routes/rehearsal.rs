@@ -129,17 +129,18 @@ async fn cafe_by_hand_and_through_an_agent_end_the_same() {
     assert_eq!(page.project().await, early);
     page.click_css("#agent-toggle").await;
     page.connect(&adapter).await;
-    for name in [COUNTER, "Sink", "Power outlet"] {
-        let before = page.run_data(name).await;
-        page.click_row(name).await;
-        page.ask_and_apply("#agent-ask", &format!("Move {name} by X +1"))
-            .await;
-        // It saw the size and dates before suggesting anything.
-        let seen = adapter.requests("move").pop().unwrap();
-        assert_eq!(seen["origin"], before["origin"]);
-        assert_eq!(seen["size"], before["geometry"]["size"]);
-        assert_eq!(seen["start"], before["lifespan"]["start"]);
+    page.select_counter().await;
+    page.ask_in_words("slide the counter a metre east").await;
+    page.await_text("design-options", "Slide a metre east")
+        .await;
+    // It saw the sizes and dates before suggesting anything.
+    let asked = adapter.requests("design").pop().unwrap();
+    for part in asked["parts"].as_array().unwrap() {
+        let before = page.run_data(part["name"].as_str().unwrap()).await;
+        assert_eq!(part["start"], before["lifespan"]["start"]);
+        assert_eq!(part["size"].as_array().unwrap().len(), 3);
     }
+    page.click_css("#design-keep").await;
     page.press(ESCAPE).await;
     for run in ["Waste run", "Cable tray"] {
         page.accept_suggestion(run).await;
@@ -169,7 +170,7 @@ async fn cafe_by_hand_and_through_an_agent_end_the_same() {
     assert_eq!(by_agent["warnings"], "");
     assert_eq!(by_agent["playback"], original["playback"]);
     assert_ne!(early["playback"], original["playback"]);
-    assert_eq!(page.undo_all().await, 9);
+    assert_eq!(page.undo_all().await, 7);
     assert_eq!(page.project().await, original);
     page.close().await;
 }
@@ -211,7 +212,7 @@ async fn cafe_people_and_an_agent_edit_each_others_work_then_reopen_it() {
     page.click_css("#agent-path").await;
     page.await_text("route-tools", "Accept path").await;
     assert_eq!(page.run_data("Cable tray").await, drawn);
-    assert!(page.hidden("agent-ask").await && page.hidden("agent-path").await);
+    assert!(page.hidden("agent-path").await);
     page.save_screenshot("rehearsal-path.png").await;
     let asked = adapter.requests("path").pop().unwrap();
     assert_eq!(asked["bends"], drawn["route"]["bends"]);

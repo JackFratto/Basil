@@ -12,6 +12,8 @@ pub(super) struct Adapter {
     invalid: Arc<AtomicBool>,
     /// Repairs move only the broken end, as reconnecting by hand does.
     keep_bends: bool,
+    /// While set, a design request waits for its answer.
+    held: Arc<AtomicBool>,
     log: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -24,7 +26,7 @@ impl Adapter {
         Self::with(false, true)
     }
 
-    fn with_invalid_reply(invalid: bool) -> Self {
+    pub(super) fn with_invalid_reply(invalid: bool) -> Self {
         Self::with(invalid, false)
     }
 
@@ -35,6 +37,7 @@ impl Adapter {
             log: Arc::default(),
             invalid: Arc::new(AtomicBool::new(invalid)),
             keep_bends,
+            held: Arc::default(),
         };
         let server = adapter.clone();
         std::thread::spawn(move || {
@@ -46,6 +49,32 @@ impl Adapter {
             }
         });
         adapter
+    }
+
+    pub(super) fn hold(&self, on: bool) {
+        self.held.store(on, Ordering::Relaxed);
+    }
+
+    /// Three ways to change what may change.
+    fn options(&self, req: &Value) -> Value {
+        if self.invalid.load(Ordering::Relaxed) {
+            return json!([{"title":"Move the floor",
+                "steps":[{"type":"move","entities":[1],"delta":[1,0,0]}]}]);
+        }
+        let ids: Vec<_> = req["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["change"] == true)
+            .map(|p| p["entity"].clone())
+            .collect();
+        let slide = |x: f64| json!({"type":"move","entities":ids,"delta":[x,0,0]});
+        json!([
+            {"title":"Slide a metre east","steps":[slide(1.0)]},
+            {"title":"Turn it","steps":[{"type":"turn","entities":ids,"degrees":90}]},
+            {"title":"Slide, with a screen","steps":[slide(-0.5),
+                {"type":"add","asset":"partition","at":[1.6,-0.9,0.2],"turn":90,"size":[1.5,0.12,1.2]}]},
+        ])
     }
 
     fn respond(&self, stream: &mut TcpStream) -> std::io::Result<()> {
@@ -91,7 +120,12 @@ impl Adapter {
                 .push(req.clone());
             match req["type"].as_str().unwrap_or_default() {
                 "hello" => json!({"version":1}),
-                "move" => json!({"id":req["id"],"delta":[1,0,0]}),
+                "design" => {
+                    while self.held.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    json!({"id":req["id"],"options":self.options(&req)})
+                }
                 "repair" if self.invalid.load(Ordering::Relaxed) => {
                     json!({"id":req["id"],"bends":[],"action":"acceptRepair"})
                 }
@@ -167,18 +201,26 @@ async fn cafe_agent_confirms_move_undo_and_handoff() {
     let sink = page.run_data("Sink").await;
     page.click_css("#agent-toggle").await;
     page.connect(&first).await;
-    assert!(first.requests("move").is_empty());
-    page.click_css("#agent-ask").await;
-    page.await_text("agent-status", "Move Sink").await;
-    let request = first.requests("move").pop().unwrap();
-    assert_eq!(request["entity"], sink["id"]);
-    assert_eq!(request["origin"], sink["origin"]);
-    assert_eq!(request["size"], sink["geometry"]["size"]);
-    assert_eq!(request["start"], sink["lifespan"]["start"]);
-    assert_eq!(request["end"], sink["lifespan"]["end"]);
+    assert!(first.requests("design").is_empty());
+    page.ask_in_words("slide it east").await;
+    page.await_text("design-options", "Slide a metre east")
+        .await;
+    let request = first.requests("design").pop().unwrap();
+    let change: Vec<_> = request["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["change"] == true)
+        .collect();
+    assert_eq!(change.len(), 1);
+    assert_eq!(change[0]["entity"], sink["id"]);
+    assert_eq!(change[0]["at"], json!([-1.2, -0.04, 1.1]));
+    assert_eq!(change[0]["size"], json!([0.56, 0.48, 0.2]));
+    assert_eq!(change[0]["start"], sink["lifespan"]["start"]);
+    assert_eq!(change[0]["end"], sink["lifespan"]["end"]);
     assert_eq!(page.run_data("Sink").await, sink);
     page.save_screenshot("agent-confirm.png").await;
-    page.click_css("#agent-apply").await;
+    page.click_css("#design-keep").await;
     page.await_text("route-tools", "1 disconnected end").await;
     let mut moved = sink.clone();
     moved["origin"][0] = json!(sink["origin"][0].as_f64().unwrap() + 1.);
@@ -189,10 +231,12 @@ async fn cafe_agent_confirms_move_undo_and_handoff() {
     assert_eq!(page.run_data("Sink").await, sink);
     page.click_css("#agent-off").await;
     page.connect(&second).await;
-    page.click_css("#agent-ask").await;
-    page.await_text("agent-status", "Move Sink").await;
-    assert_eq!(second.requests("move").len(), 1);
-    assert_eq!(first.requests("move").len(), 1);
+    page.ask_in_words("slide it east").await;
+    page.await_text("design-options", "Slide a metre east")
+        .await;
+    assert_eq!(second.requests("design").len(), 1);
+    assert_eq!(second.requests("design")[0]["earlier"], json!([]));
+    assert_eq!(first.requests("design").len(), 1);
     page.click_css("#agent-off").await;
     page.click_css("#redo").await;
     assert_eq!(page.run_data("Sink").await, moved);

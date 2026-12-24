@@ -59,16 +59,15 @@
             <section id="agent-card" aria-label="Personal agent" hidden>
               <strong>Personal agent</strong>
               <div id="agent-setup">
-                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Selection details, and the services that connect to it, are shared only when you ask.</p>
+                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Everything else is shared only when you ask.</p>
                 <label>Local port <input id="agent-port" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="Port"></label>
                 <button type="button" id="agent-connect">Connect</button>
               </div>
               <p role="status" id="agent-status"></p>
               <div id="agent-actions" hidden>
-                <button type="button" id="agent-ask">Ask for move</button>
                 <button type="button" id="agent-path" title="Suggest a new path for the selected run. Both ends stay." hidden>Ask for path</button>
                 <button type="button" id="agent-order" title="Suggest which connected services go in before the selected part" hidden>Ask for order</button>
-                <button type="button" id="agent-apply" hidden>Apply move</button>
+                <button type="button" id="agent-apply" hidden>Apply order</button>
                 <button type="button" id="agent-dismiss" hidden>Cancel</button>
                 <button type="button" id="agent-off">Disconnect</button>
               </div>
@@ -109,6 +108,26 @@
           </div>
           <div id="legend" class="panel legend" hidden aria-label="Building systems"></div>
         </div>
+        <!-- With an agent connected: ask in words, then flip through the options it sends. Along
+             the bottom of the uncovered view, so the scene they are drawn in stays clear. -->
+        <section id="design" class="panel" aria-label="Design with your agent" hidden>
+          <div id="design-round" hidden>
+            <p id="design-words-asked"></p>
+            <p id="design-thinking" role="status" hidden>Your agent is thinking. Keep working.</p>
+            <div id="design-options" role="group" aria-label="Options"></div>
+            <div class="actions">
+              <p id="design-facts" role="status"></p>
+              <button type="button" id="design-keep" title="Apply this option (K). Undo takes it back in one step">Keep</button>
+              <button type="button" id="design-discard" title="Leave the layout as it is (Esc)">Discard</button>
+            </div>
+          </div>
+          <form id="design-form">
+            <input type="text" id="design-words" autocomplete="off" maxlength="500" aria-label="What would you like to change?" aria-describedby="design-scope" placeholder="What would you like to change?">
+            <button type="submit" id="design-ask">Ask</button>
+          </form>
+          <p id="design-note" role="status"></p>
+          <p id="design-scope"></p>
+        </section>
         <div id="wheel" class="wheel" hidden></div>
         <div id="file-menu" class="panel catalog file-menu" role="menu" aria-label="File" hidden>
           <button type="button" class="asset" role="menuitem" id="file-open">Open…</button>
