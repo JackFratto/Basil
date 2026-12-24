@@ -149,12 +149,24 @@ sink in blue. **Cancel** leaves the gap open. **Reconnect** moves just this end
 and keeps the cable tray warning visible. Undo restores the gap. If an intended
 component was deleted, restore it before reconnecting.
 
-### Review a suggestion from your agent
+### Design with your agent
 
 Connect a [personal adapter](docs/personal-agent.md) under **Agent**. This
 requires compatible software running locally. You can also leave it off and
-use the same manual tools. Choose **Ask for move** to share a selected part
-and confirm a translation. Select a pipe or tray and choose **Ask for path** for
+use the same manual tools.
+
+Select the parts you want to change, say what you'd like ("open up the entrance, keep the
+sink near the drain") and keep working while it thinks. Up to three options come back,
+drawn in blue over the building. Flip through them with **[** and **]**: each says what it
+changes, breaks, costs and delays, as counted by Basil. **K** keeps the one you see, as one
+undo step. **Esc** discards them all. Then ask again: "like that, but leave room for a queue".
+With nothing selected, any part except pipes and trays may change. The agent sees parts of
+any date, but changes only those standing on the day you're viewing. Basil doesn't check for
+clashes yet, so look for overlaps before you keep one.
+
+### Review a suggestion from your agent
+
+Select a pipe or tray and choose **Ask for path** for
 new bends between the same ends. Select the counter and choose **Ask for order**
 for the services to install before it. After a break, open **Review suggestion** under
 the relevant warning. Compare the blue path with the existing run, optionally
@@ -219,7 +231,9 @@ one-metre move, repair the waste connection alone, then restore both runs.
 | Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
-| Esc | Close the menu of panels, else cancel Insert or Draw, else clear the selection |
+| [ / ] | With options from your agent: show the previous / next one |
+| K | Keep the option shown |
+| Esc | Close the menu of panels, else cancel Insert or Draw, else discard your agent's options, else clear the selection |
 | L | Collapse / open the slot showing the Sequence |
 | ⌘/Ctrl + wheel over the sequence | Zoom its time axis |
 | ⌘G / Ctrl+G | New group, inside the selected one (opens the Entities slot to name it) |

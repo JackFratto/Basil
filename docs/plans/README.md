@@ -40,6 +40,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Done
 
+- [Design with your agent](done/design-with-your-agent.md): ask in words, flip through ghost
+  options in the building and keep one (#25)
 - [IFC metadata](done/ifc-metadata.md): element types, properties and materials from an IFC file
 - [Café with mixed editing](done/mixed-editing.md) replays the demo by hand, through an agent
   and with both (LAYOUT-15).

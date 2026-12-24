@@ -32,7 +32,7 @@ pub enum RouteTool {
     },
 }
 
-fn invalid(reason: &str) -> EngineError {
+pub(super) fn invalid(reason: &str) -> EngineError {
     EngineError::InvalidEdit {
         reason: reason.into(),
     }

@@ -1,6 +1,6 @@
 #agent { padding: 4px; font-size: 12px; }
 #agent button { padding: 5px 9px; }
-#agent-toggle[aria-expanded="true"], #agent-apply, #agent-connect {
+#agent-toggle[aria-expanded="true"], #agent-apply, #agent-connect, #design-keep, #design-ask {
   background: #164d58; color: white; border-color: #123e47;
 }
 #agent-toggle.connected::before {
@@ -18,6 +18,36 @@
 #agent-card input { width: 65px; margin: 0 4px; padding: 5px; }
 #agent-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
 #agent-card [hidden] { display: none; }
+
+/* Asking in words, and the options that come back: a bar above the bottom slot. */
+#design {
+  z-index: 4; left: var(--view-left); right: var(--view-right);
+  bottom: calc(var(--h-bottom) + 2 * var(--gap));
+  max-width: 720px; margin-inline: auto; display: grid; gap: 6px; font-size: 12px;
+}
+.layout:has(> #dock-bottom:is(.collapsed, .collapsing)) #design { bottom: 28px; }
+#design[hidden], #design [hidden] { display: none; }
+#design p { margin: 0; color: #42535a; overflow-wrap: anywhere; }
+#design p:empty { display: none; }
+#design button { padding: 5px 9px; }
+#design-form, #design-options, #design-round .actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+#design-round { display: grid; gap: 6px; }
+#design-words { flex: 1; min-width: 0; padding: 5px 8px; font: inherit; }
+#design #design-words-asked { color: inherit; font-weight: 550; }
+#design-options button { flex: 1 1 auto; white-space: normal; }
+#design-options button[aria-pressed="true"] { background: #e5f3f5; border-color: #1a6070; color: #124958; }
+#design-facts { flex: 1; }
+#design #design-note { color: #9a330f; }
+#design #design-scope { color: var(--muted); font-size: 11px; }
+@media (max-width: 720px) { #design { top: calc(var(--gap) + 46px); bottom: auto; } }
+#design-thinking::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px;
+  border-radius: 50%; background: var(--annotation); animation: thinking 1.2s ease-in-out infinite alternate;
+}
+@keyframes thinking { to { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { #design-thinking::before { animation: none; } }
 
 /* Scoped to the route card below the existing tools. */
 #route-tools {

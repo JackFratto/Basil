@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
+mod agent;
 mod arch;
 
 type Result<T = ()> = std::result::Result<T, String>;
@@ -35,6 +36,8 @@ cargo xtask <command>
   agent-hook post-edit | stop: what coding agents' hooks run (Claude Code: .claude/settings.json).
              post-edit formats; stop fails (exit 2) while the check uncommitted changes need fails
   dev      Serve the demo viewer with live reload (trunk serve) on http://localhost:5173
+  agent      Answer the viewer's agent requests with a command-line agent of your own:
+             `cargo xtask agent -- <command>` (docs/personal-agent.md)
   desktop    Run the native desktop app (gpui, macOS). BASIL_BENCH=<frames> orbits and
              reports frame costs, then exits
   build      Release build of the demo viewer (apps/viewer/dist) and the npm package
@@ -79,6 +82,7 @@ fn main() -> ExitCode {
         Some("precommit") => precommit(),
         Some("agent-hook") => return agent_hook(&rest),
         Some("dev") => dev(&rest),
+        Some("agent") => agent::run(&rest),
         Some("desktop") => desktop(&rest),
         Some("build") => build(),
         Some("package") => package(),

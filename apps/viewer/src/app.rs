@@ -132,6 +132,14 @@ fn sync_hover(viewer: &WebViewer, panel: &Panel, sequence: &Sequence, blueprint:
     blueprint.sync_hover(id);
 }
 
+/// The windows that float over the view: the three slots, and the bar for designing in words.
+fn floating() -> impl Iterator<Item = HtmlElement> {
+    crate::dock::Slot::ALL
+        .into_iter()
+        .map(|slot| slot.element())
+        .chain([el("design")])
+}
+
 /// The part of the viewport no floating window covers, in viewport px: `[left, top, right,
 /// bottom]`. Each shown window covers the view in from the edge it's docked to (the entity
 /// window from the right, the blackprint from the left, the drawer from the bottom; on a narrow
@@ -139,8 +147,7 @@ fn sync_hover(viewer: &WebViewer, panel: &Panel, sequence: &Sequence, blueprint:
 fn free_area(viewer: &WebViewer) -> [f64; 4] {
     let c = viewer.canvas().get_bounding_client_rect();
     let mut area = [0.0, 0.0, c.width(), c.height()];
-    for slot in crate::dock::Slot::ALL {
-        let e = slot.element();
+    for e in floating() {
         let r = e.get_bounding_client_rect();
         if e.hidden() || r.width() <= 0.0 || r.height() <= 0.0 {
             continue;
@@ -528,7 +535,7 @@ pub async fn run() -> Result<(), String> {
     panel.update_history();
 
     let mut listeners = Vec::new();
-    listeners.push(crate::agent::install(&viewer));
+    listeners.extend(crate::agent::install(&viewer));
     let perform = |action: Action| {
         let v = viewer.clone();
         move || report(v.perform(&action))
@@ -600,8 +607,8 @@ pub async fn run() -> Result<(), String> {
             sync_details(&v);
         });
         if let Ok(observer) = web_sys::ResizeObserver::new(changed.as_ref().unchecked_ref()) {
-            for slot in crate::dock::Slot::ALL {
-                observer.observe(&slot.element());
+            for window in floating() {
+                observer.observe(&window);
             }
             observer.observe(viewer.canvas());
         }

@@ -3,11 +3,13 @@ use super::*;
 
 #[path = "routes/agent.rs"]
 mod agent;
+#[path = "routes/design.rs"]
+mod design;
 #[path = "routes/rehearsal.rs"]
 mod rehearsal;
 
 impl Page {
-    pub(super) async fn move_counter_one_metre(&self) {
+    pub(super) async fn select_counter(&self) {
         // A left-to-right window encloses the three parts without catching either run.
         let mut bounds = self.screen_box("Service counter").await;
         for name in ["Sink", "Power outlet"] {
@@ -25,6 +27,10 @@ impl Page {
         .await;
         self.frames(2).await;
         assert_eq!(self.text("detail-name").await, "3 elements");
+    }
+
+    pub(super) async fn move_counter_one_metre(&self) {
+        self.select_counter().await;
         self.chord(&[SHIFT, "\u{E014}"]).await; // Shift+Right, one metre along +X.
     }
 

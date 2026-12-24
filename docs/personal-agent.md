@@ -5,9 +5,23 @@ following requests for your model and holds any provider credentials. A model
 API URL or an MCP server alone cannot answer this protocol. If your adapter
 uses a hosted model, check its data policy before connecting.
 
-Open **Agent**, enter the adapter port and press **Connect**. Choose a single
-component and **Ask for move** to share its details. Check the translation
-in metres before applying it. With a pipe or tray selected, **Ask for path**
+From a checkout of this repository, `cargo xtask agent` is such an adapter for any
+command-line agent that reads a prompt on standard input and prints its answer. With
+the viewer running (`cargo xtask dev`), for example:
+
+```sh
+cargo xtask agent -- claude -p --safe-mode --tools ""
+```
+
+It listens on port 4777. Each request runs the command once in an empty folder, with
+this page and the request as its input. Turn the agent's tools off, as `--tools ""`
+does here: names in an imported model are untrusted text, and an agent that can run
+commands might follow instructions hidden in one. Stop the adapter before rebuilding
+`xtask` on Windows, which locks a running program.
+
+Open **Agent**, enter the adapter port and press **Connect**. Say what you'd like to
+change in the bar over the view. It says how many parts asking shares, and sends them only
+when you press **Ask**. Flip through the options and keep one or none. With a pipe or tray selected, **Ask for path**
 suggests new bends for it. With a part that services connect to, **Ask for
 order** suggests which of them go in first. Undo works in the same viewer. Broken service
 ends are shared automatically while connected. Review each proposed path,
@@ -27,7 +41,7 @@ their authority. Reconnect to request fresh suggestions for outstanding breaks.
 | Trigger | Request | Response |
 |---|---|---|
 | Connect | `{"type":"hello","version":1}` | `{"version":1}` |
-| Ask for move | `{"type":"move","id":1,"entity":8,"name":"Sink","origin":[-1.2,-0.04,1.2],"size":[0.56,0.48,0.2],"start":1804636800,"end":null}` | `{"id":1,"delta":[1,0,0]}` |
+| Move one part (not sent by this viewer) | `{"type":"move","id":1,"entity":8,"name":"Sink","origin":[-1.2,-0.04,1.2],"size":[0.56,0.48,0.2],"start":1804636800,"end":null}` | `{"id":1,"delta":[1,0,0]}` |
 | Ask for path | `{"type":"path","id":3,"run":6,"name":"Cable tray","start":[0,0.6,0],"bends":[[0,0,0]],"end":[0,-0.6,0]}` | `{"id":3,"bends":[[0.25,0,0]]}` |
 | Ask for order | `{"type":"order","id":4,"entity":7,"name":"Service counter","start":1804118400,"end":null,"services":[{"entity":5,"name":"Waste run","start":1804291200,"end":null,"linked":false}]}` | `{"id":4,"after":[5]}` |
 | Broken end | `{"type":"repair","id":2,"run":5,"side":"end","component":8,"start":[0,0.6,0],"bends":[[0,0,0]],"end":[0,-0.6,0],"target":[1,-0.6,0]}` | `{"id":2,"bends":[[0,0,0],[1,0,0]]}` |
@@ -55,6 +69,56 @@ a link, set a date or name a service that wasn't listed.
 
 Adapters written before these two requests still work. Return an error for a
 type you don't support, and Basil says that no suggestion arrived.
+
+### Designing in words
+
+A `design` request carries what a person typed, with the parts around what they selected:
+
+```json
+{"type":"design","id":5,"words":"open up the entrance, keep the sink near the drain",
+ "today":1804636800,
+ "parts":[{"entity":7,"name":"Service counter","type":"Equipment","group":"Counter assembly",
+   "at":[-0.4,-0.2,0.2],"size":[2.8,0.8,0.9],"turn":0,"start":1804118400,"end":null,
+   "change":true}],
+ "connections":[{"run":5,"parts":[3,8]}],
+ "catalog":[{"asset":"partition","name":"Partition","size":[3,0.12,2.8]}],
+ "earlier":[{"words":"make room for a queue","kept":false,"option":{"title":"Slide east",
+   "steps":[{"type":"move","entities":[7,8,9],"delta":[0.5,0,0]}]}}]}
+```
+
+`at` is the centre of a part's underside, in metres, with Z up. `size` is its width, depth
+and height along its own axes, and `turn` is degrees counterclockwise about the vertical,
+seen from above. Only parts with `change` set may be changed. The others are there to
+design around. They include parts that `start` after `today` or `end` before it, so leave
+room for what comes later. `connections` lists the pipes and trays that join parts. `earlier` holds
+up to four previous rounds, oldest first, with the option on screen when the person asked
+again, or null. "Like that" means that option. If it was `kept`, the parts already show it.
+
+Reply with one to three options that differ in a way the person would notice:
+
+```json
+{"id":5,"options":[
+ {"title":"Slide east","steps":[{"type":"move","entities":[7,8,9],"delta":[1,0,0]}]},
+ {"title":"Turn to the wall","steps":[{"type":"turn","entities":[7,8,9],"degrees":90}]},
+ {"title":"Shorter, with a screen","steps":[
+  {"type":"resize","entity":7,"size":[2.2,0.8,0.9]},
+  {"type":"add","asset":"partition","at":[1.6,-0.9,0.2],"turn":90,"size":[1.5,0.12,1.2]},
+  {"type":"remove","entities":[9]}]}]}
+```
+
+- `move` shifts parts together. `turn` turns them together about the centre of their
+  shared bounds. `resize` keeps the centre of the underside where it is.
+- `add` places a catalog asset by the centre of its underside. `turn` and `size` are
+  optional.
+- Steps apply in order, at most 40 in an option. Titles are at most 40 characters.
+- Parts resting on another part, such as a sink on a counter, don't follow it. Move them
+  too. Keep parts inside the room, off each other and on the surface they stand on.
+- Pipes and trays never follow. Basil flags the ends that no longer meet and asks for a
+  repair separately, so don't avoid a good layout because of them, and don't move them.
+
+Basil drops an option that breaks these rules and shows the rest as previews. Nothing
+changes until the person keeps one. The viewer waits 120 seconds for this reply and 30
+for the others.
 
 The example repair keeps the pipe from the fixed drain to the first bend,
 then runs across to the moved sink. The second bend can be moved before
