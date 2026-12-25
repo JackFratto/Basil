@@ -79,7 +79,8 @@ impl Session {
     /// Replace the project with `project`'s, already validated by [`load`] or built through
     /// commands. Undo history, selection, unfinished tools, hidden elements and the old
     /// schedule range go. Drawing options, key bindings and an agent connection stay, but the
-    /// agent's outstanding suggestions don't. The view frames the project on its last day.
+    /// agent's outstanding suggestions don't. The view frames the project on its last day, with
+    /// what `project` hides hidden.
     pub fn open(&mut self, project: &Session) -> Result<(), EngineError> {
         let scene = project.engine.scene();
         self.finish_drag();
@@ -97,8 +98,13 @@ impl Session {
         self.outbox.changes.history = true;
         self.set_agent_connected(self.agent_connected());
         self.set_schedule_range(None);
-        if let Some((_, end)) = self.schedule_range() {
-            self.dispatch(&Command::SetTime { time: end })?;
+        let hidden: Vec<_> = project.engine.hidden().iter().copied().collect();
+        self.set_hidden(&hidden, true)?;
+        // Without a range, everything is installed on one day.
+        let starts = scene.entities().iter().filter_map(|e| e.lifespan.start);
+        let last = self.schedule_range().map(|(_, end)| end);
+        if let Some(time) = last.or_else(|| starts.max()) {
+            self.dispatch(&Command::SetTime { time })?;
         }
         self.dispatch(&Command::FrameAll)?;
         self.mark_saved();

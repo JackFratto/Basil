@@ -654,13 +654,16 @@ impl<M: CameraModel> Engine<M> {
                     return Err(EngineError::InvalidEntity { id: bad.id });
                 }
                 let mut next = self.scene.entities().to_vec();
+                let mut places: std::collections::HashMap<EntityId, usize> =
+                    next.iter().zip(0..).map(|(e, i)| (e.id, i)).collect();
                 for e in entities {
-                    match next.iter_mut().find(|x| x.id == e.id) {
+                    let place = *places.entry(e.id).or_insert(next.len());
+                    match next.get_mut(place) {
                         Some(slot) => *slot = e.clone(),
                         None => next.push(e.clone()),
                     }
                 }
-                let ids: std::collections::HashSet<EntityId> = next.iter().map(|e| e.id).collect();
+                let ids: std::collections::HashSet<EntityId> = places.into_keys().collect();
                 // Undoing deletion of a run may restore a previously broken connection.
                 // Require an exact accounting of missing components in that snapshot.
                 let restoring = if let Command::RestoreEntities { missing, .. } = command {
