@@ -17,12 +17,14 @@ pub mod coords;
 pub mod engine;
 pub mod geom;
 pub mod hull;
+pub mod import;
 pub mod input;
 pub mod manipulator;
 pub mod mesh;
 pub mod outline;
 pub mod scene;
 pub mod schedule;
+pub mod shapes;
 pub mod sketch;
 pub mod snap;
 pub mod terrain;
@@ -37,6 +39,7 @@ pub use coords::{Vec3, WORLD_UP};
 pub use engine::{Command, Engine, EngineError, EntityPose, Event, Insets};
 pub use geom::{Aabb, Ray};
 pub use hull::{Hull, convex_hull};
+pub use import::{ImportIssue, ImportReport, ImportedModel};
 pub use input::{InputBindings, InputEvent, Modifiers, PointerButton};
 pub use manipulator::{Edit, Handle, Manipulator, Tool};
 pub use mesh::{Mesh, MeshData, MeshError};
@@ -44,6 +47,7 @@ pub use scene::{
     Appearance, Attachment, BrokenConnection, Entity, EntityId, EntityPatch, Geometry, Group,
     GroupId, Pose, Predecessor, PropertyValue, Route, RouteEnd, RouteSide, Scene, System, props,
 };
+pub use shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};
 pub use voxels::{ColumnEdit, Edge, Material, Outlines, Rim, Run, Voxels};

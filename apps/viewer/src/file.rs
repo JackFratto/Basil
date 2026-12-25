@@ -1,10 +1,14 @@
-//! The File menu: open a project file, save one, or start from a sample. The session validates
-//! and replaces the project; this module picks files, downloads them and asks first.
+//! The File menu: open a project or an architect's IFC file, import one into the project, save,
+//! or start from a sample. The session validates and replaces the project; this module picks
+//! files, downloads them and asks first.
 
-use crate::ui::{el, on_click, report, set_pressed, set_text, target_closest, window};
-use basil_core::{Aabb, CameraCommand, Command, EngineError, Timestamp};
+use crate::read::{Answer, Reader};
+use crate::ui::{
+    append, create, el, on_click, report, set_pressed, set_text, target_closest, window,
+};
+use basil_core::{Aabb, CameraCommand, Command, EngineError, ImportedModel, Timestamp};
 use basil_sample::{PROJECT_END, PROJECT_START, SURVEY_OFFSET, cafe_project, reference_project};
-use basil_web::session::{Session, project};
+use basil_web::session::{Session, describe, import, project};
 use basil_web::{Listener, WebViewer};
 use glam::DVec3;
 use std::cell::{Cell, RefCell};
@@ -13,7 +17,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     Blob, BlobPropertyBag, Element, File, HtmlAnchorElement, HtmlDialogElement, HtmlElement,
-    HtmlInputElement, Url,
+    HtmlInputElement, HtmlProgressElement, Url,
 };
 
 /// What Save calls a project that wasn't opened from a file.
@@ -102,7 +106,37 @@ pub fn set_coords(offset: &Cell<DVec3>, utm: bool) {
 /// A replacement for the project that is ready, but may need confirming.
 enum Next {
     Sample(Sample),
-    File { name: String, project: Box<Session> },
+    File {
+        name: String,
+        project: Box<Session>,
+        /// What to say once it is open.
+        summary: Option<Summary>,
+    },
+}
+
+/// What to do with a picked file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Open,
+    Import,
+}
+
+impl Purpose {
+    /// The file picker for it, which offers the files it takes.
+    fn input(self) -> HtmlInputElement {
+        el(match self {
+            Purpose::Open => "file-input",
+            Purpose::Import => "import-input",
+        })
+    }
+}
+
+/// What became of a file's elements, and each problem in it.
+type Summary = (String, Vec<String>);
+
+fn summary_of(name: &str, model: &ImportedModel) -> Summary {
+    let text = format!("{name}: {}", import::summary(model));
+    (text, import::details(&model.report))
 }
 
 struct Files {
@@ -111,6 +145,10 @@ struct Files {
     /// The file name Save offers.
     name: RefCell<String>,
     pending: RefCell<Option<Next>>,
+    /// The file being read, if one is.
+    reader: RefCell<Option<Reader>>,
+    /// What the last picked file was for, to pick another one after it failed.
+    purpose: Cell<Purpose>,
     /// The last download, kept until the next one: the browser reads it after the click.
     download: RefCell<Option<String>>,
     /// Lets the panels drop what they remember about the old project.
@@ -146,14 +184,57 @@ fn show_dialog(title: &str, text: &str, confirm: bool) {
     }
 }
 
-fn pick_file() {
-    let input: HtmlInputElement = el("file-input");
+fn pick_file(purpose: Purpose) {
+    let input = purpose.input();
     // Picking the same file again (after fixing it) must still count as a change.
     input.set_value("");
     input.click();
 }
 
-async fn read(file: &File) -> Result<Session, String> {
+/// Say how the file is doing in the panel over the view. `close` is what its button does.
+fn show_reading(text: &str, close: &str, problems: &[String]) {
+    set_text("reading-text", text);
+    set_text("reading-count", "");
+    set_text("reading-close", close);
+    set_text("reading-list", "");
+    let list: Element = el("reading-list");
+    for problem in problems {
+        append(&list, &[&create("li", "", problem)]);
+    }
+    let details: HtmlElement = el("reading-problems");
+    details.set_hidden(problems.is_empty());
+    let _ = details.remove_attribute("open");
+    el::<HtmlElement>("reading").set_hidden(false);
+}
+
+fn show_summary((text, problems): &Summary) {
+    show_reading(text, "Close", problems);
+    el::<HtmlElement>("reading-progress").set_hidden(true);
+}
+
+/// The day it is here, at midnight UTC, as the date fields have it.
+fn today() -> Timestamp {
+    let now = js_sys::Date::new_0();
+    let days = describe::days_from_civil(
+        now.get_full_year().into(),
+        now.get_month() + 1,
+        now.get_date(),
+    );
+    Timestamp(days * 86_400)
+}
+
+/// The name of an IFC file without its ending, or nothing for another file.
+fn ifc_stem(name: &str) -> Option<&str> {
+    let (stem, ending) = name.rsplit_once('.')?;
+    ending.eq_ignore_ascii_case("ifc").then_some(stem)
+}
+
+/// What Save calls a project from the file `name`. It writes a project, never an IFC file.
+fn save_name(name: &str) -> String {
+    ifc_stem(name).map_or_else(|| name.to_owned(), |stem| format!("{stem}.json"))
+}
+
+async fn load(file: &File) -> Result<Session, String> {
     let buffer = JsFuture::from(file.array_buffer())
         .await
         .map_err(|_| "The browser could not read the file".to_string())?;
@@ -214,13 +295,20 @@ impl Files {
     }
 
     fn replace(&self, next: Next) {
+        self.stop_reading();
+        let mut summary = None;
         let (result, name, utm) = match next {
             Next::Sample(sample) => (
                 sample.open(&self.viewer).map(drop),
                 UNTITLED.to_string(),
                 false,
             ),
-            Next::File { name, project } => {
+            Next::File {
+                name,
+                project,
+                summary: about,
+            } => {
+                summary = about;
                 // The Local/UTM switch moves the project between two places: which is it near?
                 let utm = project
                     .engine()
@@ -228,37 +316,131 @@ impl Files {
                     .bounds()
                     .map(|b| b.center())
                     .is_some_and(|c| c.distance(SURVEY_OFFSET) < c.length());
-                (self.viewer.update(|s| s.open(&project)), name, utm)
+                (
+                    self.viewer.update(|s| s.open(&project)),
+                    save_name(&name),
+                    utm,
+                )
             }
         };
         if result.is_ok() {
             self.name.replace(name);
             set_coords(&self.offset, utm);
             (self.replaced)();
+            if let Some(summary) = &summary {
+                show_summary(summary);
+            }
         }
         report(result);
     }
 
-    /// Read a picked file. Until it proves to be a project, nothing changes.
-    fn open(self: &Rc<Self>, file: File) {
+    /// Stop reading a file, and close the panel about the last one.
+    fn stop_reading(&self) {
+        self.reader.take();
+        el::<HtmlElement>("reading").set_hidden(true);
+    }
+
+    fn fail(&self, purpose: Purpose, name: &str, reason: &str) {
+        self.pending.take();
+        let verb = match purpose {
+            Purpose::Open => "open",
+            Purpose::Import => "import",
+        };
+        let mut letters = reason.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        let reason: String = first.chain(letters).collect();
+        show_dialog(
+            &format!("Could not {verb} “{name}”"),
+            &format!("{reason}. Your current project hasn't changed."),
+            false,
+        );
+    }
+
+    /// Read a picked file. Until it proves to be one Basil can use, nothing changes.
+    fn picked(self: &Rc<Self>, purpose: Purpose) {
+        let files = purpose.input().files();
+        let Some(file) = files.and_then(|list| list.get(0)) else {
+            return;
+        };
+        self.purpose.set(purpose);
+        self.stop_reading();
+        let name = file.name();
+        // Import only takes models from other tools.
+        if purpose == Purpose::Import || ifc_stem(&name).is_some() {
+            self.read(file, &name, purpose);
+            return;
+        }
         let files = self.clone();
         spawn_local(async move {
-            let name = file.name();
-            match read(&file).await {
+            match load(&file).await {
                 Ok(project) => files.offer(Next::File {
                     name,
                     project: Box::new(project),
+                    summary: None,
                 }),
-                Err(reason) => {
-                    files.pending.take();
-                    show_dialog(
-                        &format!("Could not open “{name}”"),
-                        &format!("{reason}. Your current project hasn't changed."),
-                        false,
-                    );
-                }
+                Err(reason) => files.fail(purpose, &name, &reason),
             }
         });
+    }
+
+    fn read(self: &Rc<Self>, file: File, name: &str, purpose: Purpose) {
+        show_reading(&format!("Reading {name}…"), "Cancel", &[]);
+        let progress: HtmlProgressElement = el("reading-progress");
+        progress.set_hidden(false);
+        // Without a value it shows that something is going on.
+        let _ = progress.remove_attribute("value");
+
+        let installed = match purpose {
+            Purpose::Open => today(),
+            Purpose::Import => self.viewer.session().first_day(),
+        };
+        let (files, picked) = (self.clone(), name.to_owned());
+        let reader = Reader::start(file, installed, move |answer| match answer {
+            Answer::Progress { done, total } => {
+                progress.set_max(total);
+                progress.set_value(done);
+                set_text("reading-count", &format!("{done} of {total}"));
+            }
+            Answer::Model(model) => {
+                files.stop_reading();
+                files.finish(purpose, &picked, model);
+            }
+            Answer::Failed(reason) => {
+                files.stop_reading();
+                files.fail(purpose, &picked, &reason);
+            }
+        });
+        match reader {
+            Ok(reader) => {
+                self.reader.replace(Some(reader));
+            }
+            Err(e) => {
+                web_sys::console::error_1(&e);
+                self.stop_reading();
+                self.fail(purpose, name, "This browser could not start the reader");
+            }
+        }
+    }
+
+    /// Use a model that was read.
+    fn finish(&self, purpose: Purpose, name: &str, model: ImportedModel) {
+        let summary = summary_of(name, &model);
+        let result = match purpose {
+            Purpose::Open => import::project(model).map(|project| {
+                self.offer(Next::File {
+                    name: name.to_owned(),
+                    project: Box::new(project),
+                    summary: Some(summary),
+                });
+            }),
+            Purpose::Import => self
+                .viewer
+                .update(|s| s.import(name, model))
+                .map(|()| show_summary(&summary)),
+        };
+        if let Err(e) = result {
+            self.fail(purpose, name, &e.to_string());
+        }
     }
 }
 
@@ -273,6 +455,8 @@ pub fn install(
         offset,
         name: RefCell::new(UNTITLED.into()),
         pending: RefCell::default(),
+        reader: RefCell::default(),
+        purpose: Cell::new(Purpose::Open),
         download: RefCell::default(),
         replaced: Box::new(replaced),
     });
@@ -286,13 +470,20 @@ pub fn install(
         }),
         on_click("file-open", || {
             set_open(false);
-            pick_file();
+            pick_file(Purpose::Open);
         }),
-        on_click("file-retry", || {
-            dialog().close();
-            pick_file();
+        on_click("file-import", || {
+            set_open(false);
+            pick_file(Purpose::Import);
         }),
     ];
+    let f = files.clone();
+    out.push(on_click("file-retry", move || {
+        dialog().close();
+        pick_file(f.purpose.get());
+    }));
+    let f = files.clone();
+    out.push(on_click("reading-close", move || f.stop_reading()));
     let f = files.clone();
     out.push(on_click("file-save", move || {
         set_open(false);
@@ -318,18 +509,12 @@ pub fn install(
             }
         },
     ));
-    let f = files.clone();
-    out.push(Listener::new(
-        el::<HtmlElement>("file-input").as_ref(),
-        "change",
-        None,
-        move |_| {
-            let input: HtmlInputElement = el("file-input");
-            if let Some(file) = input.files().and_then(|list| list.get(0)) {
-                f.open(file);
-            }
-        },
-    ));
+    for purpose in [Purpose::Open, Purpose::Import] {
+        let f = files.clone();
+        out.push(Listener::new(&purpose.input(), "change", None, move |_| {
+            f.picked(purpose);
+        }));
+    }
     let f = files.clone();
     out.push(on_click("file-replace", move || {
         dialog().close();

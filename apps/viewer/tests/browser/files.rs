@@ -10,8 +10,12 @@ impl Page {
 
     /// Hand the picker a file, as choosing it in the system's dialog does.
     pub(super) async fn pick_file(&self, path: &Path) {
+        self.pick("file-input", path).await;
+    }
+
+    pub(super) async fn pick(&self, input: &str, path: &Path) {
         self.driver
-            .find(By::Id("file-input"))
+            .find(By::Id(input))
             .await
             .unwrap()
             .send_keys(path.to_str().unwrap())
@@ -22,8 +26,12 @@ impl Page {
 
     /// Save, and wait for the finished download.
     pub(super) async fn save_file(&self) -> PathBuf {
+        self.save_as("basil-project.json").await
+    }
+
+    pub(super) async fn save_as(&self, name: &str) -> PathBuf {
         self.file_menu("#file-save").await;
-        let path = self.downloads().join("basil-project.json");
+        let path = self.downloads().join(name);
         for _ in 0..100 {
             if path.is_file() {
                 return path;
@@ -33,8 +41,9 @@ impl Page {
         panic!("no download at {}", path.display());
     }
 
-    async fn dialog_says(&self, needle: &str) {
-        for _ in 0..100 {
+    pub(super) async fn dialog_says(&self, needle: &str) {
+        // A worker that isn't loaded yet can take seconds in a debug build.
+        for _ in 0..600 {
             if self
                 .js("return document.getElementById('file-dialog').open")
                 .await
@@ -51,7 +60,7 @@ impl Page {
         );
     }
 
-    async fn no_dialog(&self) {
+    pub(super) async fn no_dialog(&self) {
         assert_eq!(
             self.js("return document.getElementById('file-dialog').open")
                 .await,
@@ -288,8 +297,15 @@ async fn a_mesh_opens_moves_undoes_and_saves_but_does_not_resize() {
     page.frames(2).await;
     assert_eq!(page.pose("Ramp").await, moved);
     let read = |path: &Path| -> basil_core::Scene {
-        let project: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        serde_json::from_value(project["scene"].clone()).unwrap()
+        let mut project: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut scene: basil_core::Scene = serde_json::from_value(project["scene"].take()).unwrap();
+        // Version 1, which the test opened, has no list of shapes.
+        if let Some(shapes) = project.get_mut("shapes") {
+            let shapes: Vec<basil_core::SharedShape> =
+                serde_json::from_value(shapes.take()).unwrap();
+            scene.put_shapes(&shapes).unwrap();
+        }
+        scene
     };
     let saved = page.save_file().await;
     let (was, now) = (read(&file), read(&saved));

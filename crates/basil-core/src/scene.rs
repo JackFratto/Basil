@@ -7,6 +7,7 @@
 use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::{Aabb, Ray};
 use crate::mesh::{Mesh, MeshData, MeshHit};
+use crate::shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
 use serde::de::Error as _;
@@ -233,6 +234,8 @@ pub mod props {
     /// [`PropertyValue::Text`]: the element's IFC `GlobalId`, which finds it again in a later
     /// export of the same model.
     pub const GLOBAL_ID: &str = "GlobalId";
+    /// [`PropertyValue::Text`]: the name of the storey the element is on, for a phase plan.
+    pub const STOREY: &str = "storey";
 
     /// Conventional values for [`TYPE`] (matched case-insensitively).
     pub mod types {
@@ -852,7 +855,17 @@ impl Scene {
     }
 
     pub fn get(&self, id: EntityId) -> Option<&Entity> {
-        self.entities.iter().find(|e| e.id == id)
+        self.entities.get(self.place(id)?)
+    }
+
+    /// Where an entity is in the list. New ones get higher IDs and go last, so nearly every one is
+    /// where its ID says. Undoing a deletion puts one out of order, and that takes a look at all.
+    fn place(&self, id: EntityId) -> Option<usize> {
+        let ordered = self.entities.partition_point(|e| e.id < id);
+        match self.entities.get(ordered) {
+            Some(e) if e.id == id => Some(ordered),
+            _ => self.entities.iter().position(|e| e.id == id),
+        }
     }
 
     /// Allocate above both live entities and missing components still named by routes.
@@ -896,12 +909,13 @@ impl Scene {
     }
 
     pub fn get_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
-        self.entities.iter_mut().find(|e| e.id == id)
+        let place = self.place(id)?;
+        self.entities.get_mut(place)
     }
 
     /// Insert or replace an entity, matched by id.
     pub fn upsert(&mut self, entity: Entity) {
-        match self.entities.iter_mut().find(|e| e.id == entity.id) {
+        match self.get_mut(entity.id) {
             Some(slot) => *slot = entity,
             None => self.entities.push(entity),
         }
@@ -910,6 +924,20 @@ impl Scene {
     /// Replace every entity (the engine validates and reschedules first).
     pub fn set_entities(&mut self, entities: Vec<Entity>) {
         self.entities = entities;
+    }
+
+    /// Takes the meshes out, to write each once, and leaves a box of the same size in place of each.
+    pub fn take_shapes(&mut self) -> Vec<SharedShape> {
+        take_shapes(&mut self.entities)
+    }
+
+    /// Undoes [`Scene::take_shapes`].
+    ///
+    /// # Errors
+    ///
+    /// When the shapes don't fit the entities.
+    pub fn put_shapes(&mut self, shapes: &[SharedShape]) -> Result<(), ShapeMismatch> {
+        put_shapes(&mut self.entities, shapes)
     }
 
     /// Remove every entity and group, and the terrain.
@@ -1188,6 +1216,23 @@ mod tests {
         Entity {
             lifespan,
             ..Entity::boxed(id, "", origin, Vec3::splat(2.0), [0.5; 3])
+        }
+    }
+
+    #[test]
+    fn entities_are_found_by_id_in_any_order() {
+        for ids in [[1, 2, 5, 8, 9], [5, 9, 1, 8, 2], [9, 8, 5, 2, 1]] {
+            let mut scene = Scene::new();
+            for id in ids {
+                scene.upsert(boxed(id, Vec3::ZERO, Lifespan::ALWAYS));
+            }
+            assert_eq!(scene.len(), 5);
+            for id in 0..11 {
+                let found = scene.get(EntityId(id)).map(|e| e.id.0);
+                assert_eq!(found, ids.contains(&id).then_some(id), "{ids:?}");
+                let found = scene.get_mut(EntityId(id)).map(|e| e.id.0);
+                assert_eq!(found, ids.contains(&id).then_some(id), "{ids:?}");
+            }
         }
     }
 

@@ -4,15 +4,18 @@
 //! The parsing is ifc-lite's ([ADR 0009](../../../docs/decisions/0009-read-ifc-with-ifc-lite.md));
 //! every public type here is Basil's own, so an ifc-lite upgrade stays inside this crate.
 
+mod color;
+mod faces;
+mod file;
+mod import;
 mod properties;
 
+pub use import::{import, import_with_progress};
 pub use properties::{ProductProperties, product_properties};
 
 use basil_core::props::types;
-use ifc_lite_core::{
-    EntityDecoder, EntityScanner, SchemaVersion, declared_schema_bounded, entity_info_for_schema,
-    is_subtype_of_for_schema,
-};
+use file::File;
+use ifc_lite_core::EntityDecoder;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One product in an IFC file: a physical element such as a wall or a slab, a space, or a part of
@@ -98,6 +101,10 @@ pub enum IfcError {
     NoGlobalId { id: u32, class: String },
     #[error("invalid IFC spatial structure: {0}")]
     InvalidStructure(&'static str),
+    #[error("the file is cut off: its last line is missing")]
+    CutOff,
+    #[error("nothing in the file has a shape to show")]
+    NothingToShow,
 }
 
 /// Every product in an IFC file (each entity whose class is a subtype of `IfcProduct` in the
@@ -108,86 +115,12 @@ pub enum IfcError {
 /// When the bytes aren't IFC, the schema isn't one Basil reads, or a product can't be decoded or
 /// has no `GlobalId`.
 pub fn products(bytes: &[u8]) -> Result<Vec<Product>, IfcError> {
-    let mut products = Vec::new();
-    scan(bytes, None, |_, product, _| {
-        products.push(product);
-        Ok(())
-    })?;
-    Ok(products)
-}
-
-// Only the spatial reader needs relationships and unit conversion. The product
-// listing must still work when the hierarchy is broken or IDs are ambiguous.
-fn scan(
-    bytes: &[u8],
-    mut parents: Option<&mut BTreeMap<u32, u32>>,
-    mut visit: impl FnMut(u32, Product, Option<f64>) -> Result<(), IfcError>,
-) -> Result<(), IfcError> {
-    let schema = declared_schema_bounded(bytes).ok_or(IfcError::NotIfc)?;
-    if SchemaVersion::from_file_schema(&schema).is_none() {
-        return Err(IfcError::UnsupportedSchema(schema));
-    }
-    let mut decoder = EntityDecoder::new(bytes);
-    let mut scanner = EntityScanner::new(bytes);
-    while let Some((id, keyword, start, end)) = scanner.next_entity() {
-        let aggregate = keyword.eq_ignore_ascii_case("IFCRELAGGREGATES");
-        let links = parents.as_deref_mut().filter(|_| {
-            aggregate || keyword.eq_ignore_ascii_case("IFCRELCONTAINEDINSPATIALSTRUCTURE")
-        });
-        if links.is_none() && !is_subtype_of_for_schema(&schema, keyword, "IfcProduct") {
-            continue;
-        }
-        let class = entity_info_for_schema(&schema, keyword)
-            .map_or_else(|| keyword.to_ascii_uppercase(), |info| info.name.to_owned());
-        let entity = decoder
-            .decode_at_uncached(start, end)
-            .map_err(|e| IfcError::BadEntity {
-                id,
-                class: class.clone(),
-                reason: e.to_string(),
-            })?;
-        if let Some(links) = links {
-            // Aggregation stores parent then children. Containment reverses those attributes.
-            let (one, many) = if aggregate { (4, 5) } else { (5, 4) };
-            let (Some(parent), Some(children)) = (entity.get_ref(one), entity.get_refs(many))
-            else {
-                return Err(IfcError::BadEntity {
-                    id,
-                    class,
-                    reason: "missing parent or children".into(),
-                });
-            };
-            for child in children {
-                if links
-                    .insert(child, parent)
-                    .is_some_and(|prior| prior != parent)
-                {
-                    return Err(IfcError::InvalidStructure("conflicting parents"));
-                }
-            }
-            continue;
-        }
-        // IfcRoot's attributes come first in every product: GlobalId, OwnerHistory, Name.
-        let Some(global_id) = entity.get_string(0) else {
-            return Err(IfcError::NoGlobalId { id, class });
-        };
-        let elevation = if parents.is_some() && class == "IFCBUILDINGSTOREY" {
-            let metres = entity.get_float(9).map(|z| z * decoder.length_unit_scale());
-            if metres.is_some_and(|z| !z.is_finite()) {
-                return Err(IfcError::InvalidStructure("non-finite storey elevation"));
-            }
-            metres
-        } else {
-            None
-        };
-        let product = Product {
-            global_id: global_id.to_owned(),
-            name: entity.get_string(2).map(str::to_owned),
-            class,
-        };
-        visit(id, product, elevation)?;
-    }
-    Ok(())
+    let file = File::open(bytes)?;
+    Ok(file
+        .products
+        .into_iter()
+        .map(|(_, product)| product)
+        .collect())
 }
 
 /// The IFC spatial levels used for grouping, plus a root for products outside the tree.
@@ -220,8 +153,8 @@ pub struct SpatialStructure {
     pub membership: BTreeMap<String, usize>,
 }
 
-struct Node {
-    product: Product,
+struct Node<'a> {
+    product: &'a Product,
     kind: Option<SpatialKind>,
     elevation_m: Option<f64>,
 }
@@ -243,13 +176,22 @@ impl SpatialStructure {
 /// Returns a reader error or rejects ambiguous product identities, conflicting parents
 /// and cycles, which cannot form a group forest (GRP-001).
 pub fn spatial_structure(bytes: &[u8]) -> Result<SpatialStructure, IfcError> {
+    structure_of(&File::open(bytes)?)
+}
+
+fn structure_of(file: &File<'_>) -> Result<SpatialStructure, IfcError> {
     let mut nodes = BTreeMap::new();
-    let mut parents = BTreeMap::new();
-    scan(bytes, Some(&mut parents), |id, product, elevation_m| {
+    // One for all storeys: it looks through the file for the unit of length once.
+    let mut decoder = file.decoder();
+    for (id, product) in &file.products {
         let kind = match product.class.as_str() {
             "IFCSITE" => Some(SpatialKind::Site),
             "IFCBUILDING" => Some(SpatialKind::Building),
             "IFCBUILDINGSTOREY" => Some(SpatialKind::Storey),
+            _ => None,
+        };
+        let elevation_m = match kind {
+            Some(SpatialKind::Storey) => elevation(file, &mut decoder, *id)?,
             _ => None,
         };
         let node = Node {
@@ -257,17 +199,59 @@ pub fn spatial_structure(bytes: &[u8]) -> Result<SpatialStructure, IfcError> {
             kind,
             elevation_m,
         };
-        if nodes.insert(id, node).is_some() {
+        if nodes.insert(*id, node).is_some() {
             return Err(IfcError::InvalidStructure("duplicate product STEP ID"));
         }
-        Ok(())
-    })?;
+    }
+    build_tree(nodes, &parents(file)?)
+}
 
-    build_tree(nodes, &parents)
+/// How high a storey is, in metres, when the file says.
+fn elevation(
+    file: &File<'_>,
+    decoder: &mut EntityDecoder<'_>,
+    storey: u32,
+) -> Result<Option<f64>, IfcError> {
+    let height = file.record(storey).and_then(|storey| storey.get_float(9));
+    let metres = height.map(|z| z * decoder.length_unit_scale());
+    if metres.is_some_and(|z| !z.is_finite()) {
+        return Err(IfcError::InvalidStructure("non-finite storey elevation"));
+    }
+    Ok(metres)
+}
+
+/// What each record is part of or stands in.
+fn parents(file: &File<'_>) -> Result<BTreeMap<u32, u32>, IfcError> {
+    let mut parents = BTreeMap::new();
+    let classes = ["IFCRELAGGREGATES", "IFCRELCONTAINEDINSPATIALSTRUCTURE"];
+    for (id, class, record) in file.links(&classes) {
+        let bad = |reason: String| IfcError::BadEntity {
+            id,
+            class: class.to_owned(),
+            reason,
+        };
+        let record = record.map_err(bad)?;
+        // Aggregation stores parent then children. Containment reverses those attributes.
+        let (one, many) = if class == "IFCRELAGGREGATES" {
+            (4, 5)
+        } else {
+            (5, 4)
+        };
+        let (Some(parent), Some(children)) = (record.get_ref(one), record.get_refs(many)) else {
+            return Err(bad("missing parent or children".into()));
+        };
+        for child in children {
+            let prior = parents.insert(child, parent);
+            if prior.is_some_and(|prior| prior != parent) {
+                return Err(IfcError::InvalidStructure("conflicting parents"));
+            }
+        }
+    }
+    Ok(parents)
 }
 
 fn build_tree(
-    mut nodes: BTreeMap<u32, Node>,
+    mut nodes: BTreeMap<u32, Node<'_>>,
     parents: &BTreeMap<u32, u32>,
 ) -> Result<SpatialStructure, IfcError> {
     // The project itself is not a product. Its children start the forest.
@@ -275,7 +259,7 @@ fn build_tree(
     let mut populated = BTreeSet::new();
     let mut ids = BTreeSet::new();
     for (&id, node) in &nodes {
-        if !ids.insert(&node.product.global_id) {
+        if !ids.insert(node.product.global_id.as_str()) {
             return Err(IfcError::InvalidStructure("duplicate product GlobalId"));
         }
         let parent = parents.get(&id).copied().filter(|p| nodes.contains_key(p));
@@ -312,8 +296,11 @@ fn build_tree(
         let group = match node.kind {
             Some(kind) if populated.contains(&id) => Some(tree.push_group(SpatialGroup {
                 kind,
-                global_id: Some(node.product.global_id),
-                name: node.product.name.unwrap_or(node.product.class),
+                global_id: Some(node.product.global_id.clone()),
+                name: match &node.product.name {
+                    Some(name) if !name.trim().is_empty() => name.clone(),
+                    _ => format!("{kind:?}"),
+                },
                 parent,
                 elevation_m: node.elevation_m,
             })),
@@ -331,7 +318,8 @@ fn build_tree(
                         })
                     }),
                 };
-                tree.membership.insert(node.product.global_id, index);
+                tree.membership
+                    .insert(node.product.global_id.clone(), index);
                 Some(index)
             }
         };
@@ -391,6 +379,7 @@ pub fn global_id_overlap(old: &[u8], new: &[u8]) -> Result<GlobalIdOverlap, IfcE
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use ifc_lite_core::is_subtype_of_for_schema;
 
     fn ifc(schema: &str, data: &str) -> Vec<u8> {
         format!(

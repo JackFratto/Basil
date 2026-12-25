@@ -251,7 +251,7 @@ async fn cafe_people_and_an_agent_edit_each_others_work_then_reopen_it() {
     let saved: Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(
         saved.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["version", "scene"]
+        ["version", "scene", "shapes"]
     );
     assert_eq!(
         adapter.requests("hello").len() + adapter.requests("repair").len(),

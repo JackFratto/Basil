@@ -8,15 +8,18 @@
 //! - [`WgpuRenderer`]: the wgpu backend (WebGL2 in browsers today; WebGPU, Metal, Vulkan, and
 //!   DX12 available through the same code).
 
+mod edges;
 mod frame;
+mod mesh;
 mod terrain;
 mod theme;
 mod wgpu_backend;
 
 pub use frame::{
     AnnotationLine, BoxInstance, ColorBy, DEFAULT_SURFACE, FrameData, FrameOptions, GROUP_COLOR,
-    GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkerParams, OverlayBox, SUN_DIRECTION,
-    ShadowParams, SketchVertex, TerrainDraw, ViewMode, hull_outline,
+    GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkerParams, MeshPen, OverlayBox,
+    SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw, ViewMode,
+    hull_outline,
 };
 pub use terrain::{CHUNK, GroundStyle, SITE_COLOR, TerrainChunk, TerrainMesh, TerrainVertex};
 pub use theme::{Palette, Theme};

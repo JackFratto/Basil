@@ -114,6 +114,26 @@ the café. If you have unsaved changes or undo history, Basil says what you woul
 lose and asks before replacing the project. A file it can't read leaves your
 project as it was. The view, the selection and an agent connection aren't saved.
 
+### Open or import an architect's model
+
+**Open…** also takes an IFC file (IFC2X3, IFC4 or IFC4X3), which Revit, ArchiCAD and
+most other tools can export. The building becomes a project of its own: walls, doors, stairs
+and the rest as elements, grouped by site, building and storey, with their materials and
+properties. **Save** then writes a Basil project, not an IFC file.
+
+**Import…** adds an IFC file to the project you have open, in a group named after the file.
+One undo takes it out again.
+
+- You can keep working while a file is read, or press **Cancel**. The file never leaves
+  your computer.
+- When it is done, Basil says how many elements there are. It counts the parts the file gives
+  no shape for, and **What's missing** lists those it couldn't read.
+- Rooms start hidden. The eye next to one in **Entities** shows it.
+- Opened elements all start today, and imported ones on the first day of your schedule, until
+  you give them dates.
+- A building sits where its file puts it around the origin. Map coordinates in the file
+  aren't used yet.
+
 ### Try the café counter move
 
 1. Press **C** for system colors. Hover over the counter and hold **Alt** to see
@@ -478,7 +498,8 @@ elements' snap points, else the size steps by 0.1 m. There is no uniform scaling
 **An element can be a triangle mesh** (`{ type: "mesh", positions, triangles }`, MSH-001 to
 MSH-003) as well as a box. It is clicked where its triangles are, moves and turns without changing
 them, and snaps and shows dimensions by its bounds. It can't be resized, so Scale is off for it.
-Meshes draw as their bounds for now ([plan](docs/plans/active/mesh-geometry.md)).
+Ink follows its creases, its open borders and the silhouette of its curves, but not the seams
+between triangles of one flat face.
 
 **Glass** is see-through: an appearance with `opacity` below 1 (the catalog's windows, for
 example) is drawn as a light tint over everything opaque, with its far edges outlined, so the
@@ -589,7 +610,7 @@ crates/basil-session         Session: selection, gizmo drags, editing with undo/
 crates/basil-sample          the demo project: nested groups, install logic, schedule, costs, materials
 crates/basil-web             WebViewer: a Session on a canvas + DOM input + resize + on-demand rAF loop (web-sys)
 crates/basil-wasm            generated JS bindings (BasilEngine, Viewer) + types.d.ts + in-browser tests
-apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline + WebDriver tests
+apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline, IFC worker + WebDriver tests
 apps/desktop                 native demo (gpui, macOS; spike): the same Session with the viewport embedded
 xtask                        cargo xtask: setup, hooks, lint, docs-check, precommit, agent-hook, dev, desktop,
                              build, package, test, ci, bless

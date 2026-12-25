@@ -1,15 +1,15 @@
 //! What an architect specified about each product: property sets, materials and identity, as the
 //! property map its Basil entity will carry (IFC-06).
 
-use crate::{IfcError, Product, scan};
+use crate::IfcError;
+use crate::file::File;
 use basil_core::{PropertyValue, props};
 use ifc_lite_core::{
-    AttributeValue, DecodedEntity, EntityDecoder, EntityIndex, EntityScanner, Logical,
-    ProjectUnits, build_entity_index, find_project_id, resolve_unit_by_ref,
+    AttributeValue, EntityDecoder, Logical, ProjectUnits, find_project_id, resolve_unit_by_ref,
 };
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// The properties of every product in a file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,48 +37,53 @@ pub struct ProductProperties {
 /// When the products can't be listed ([`crate::products`]) or two share a `GlobalId`. A property
 /// that can't be read is counted in [`ProductProperties::skipped`] instead.
 pub fn product_properties(bytes: &[u8]) -> Result<ProductProperties, IfcError> {
-    let mut listed: Vec<(u32, Product)> = Vec::new();
-    scan(bytes, None, |id, product, _| {
-        listed.push((id, product));
-        Ok(())
-    })?;
-    let mut reader = Reader::new(bytes);
-    let links = reader.links(bytes);
+    properties_of(&File::open(bytes)?)
+}
+
+pub(crate) fn properties_of(file: &File<'_>) -> Result<ProductProperties, IfcError> {
+    let mut reader = Reader::new(file);
+    let links = reader.links();
 
     let mut products = BTreeMap::new();
-    for (id, product) in listed {
-        let kind = links.kinds.get(&id).copied();
-        let mut properties = BTreeMap::new();
-        for set in kind.map(|k| reader.type_sets(k)).unwrap_or_default() {
-            properties.extend(reader.set(set).iter().cloned());
-        }
-        let mut own = BTreeMap::new();
-        for set in links.sets.get(&id).into_iter().flatten() {
+    for (id, product) in &file.products {
+        let kind = links.kinds.get(id).copied();
+        let mut properties: BTreeMap<String, PropertyValue> = BTreeMap::new();
+        for set in links.sets.get(id).into_iter().flatten() {
             for (key, value) in reader.set(*set).iter() {
-                // Two sets of the same name can disagree. Keep the first and say so.
-                if own.get(key).is_some_and(|prior| prior != value) {
-                    reader.skipped += 1;
-                } else {
-                    own.insert(key.clone(), value.clone());
+                match properties.entry(key.clone()) {
+                    Entry::Vacant(place) => {
+                        place.insert(value.clone());
+                    }
+                    // Two sets of the same name can disagree. Keep the first and say so.
+                    Entry::Occupied(prior) if prior.get() != value => reader.skipped += 1,
+                    Entry::Occupied(_) => {}
                 }
             }
         }
-        properties.extend(own);
+        // Then what its type gives, of which the last value counts.
+        let type_sets = kind.map(|k| reader.type_sets(k)).unwrap_or_default();
+        for set in type_sets.into_iter().rev() {
+            for (key, value) in reader.set(set).iter().rev() {
+                let place = properties.entry(key.clone());
+                place.or_insert_with(|| value.clone());
+            }
+        }
         let material = links
             .materials
-            .get(&id)
+            .get(id)
             .or_else(|| links.materials.get(&kind?))
             .and_then(|m| reader.material(*m));
         if let Some(name) = material {
-            properties.insert(props::MATERIAL.into(), name);
+            properties.insert(props::MATERIAL.into(), PropertyValue::text(name));
         }
-        properties.insert(props::TYPE.into(), product.element_type().into());
-        properties.insert(props::GLOBAL_ID.into(), product.global_id.clone());
-        let properties = properties
-            .into_iter()
-            .map(|(key, value)| (key, PropertyValue::text(value)))
-            .collect();
-        if products.insert(product.global_id, properties).is_some() {
+        for (key, value) in [
+            (props::TYPE, product.element_type()),
+            (props::GLOBAL_ID, &product.global_id),
+        ] {
+            properties.insert(key.into(), PropertyValue::text(value));
+        }
+        let id = product.global_id.clone();
+        if products.insert(id, properties).is_some() {
             return Err(IfcError::InvalidStructure("duplicate product GlobalId"));
         }
     }
@@ -99,56 +104,53 @@ struct Links {
     materials: BTreeMap<u32, u32>,
 }
 
-type Properties = Rc<Vec<(String, String)>>;
+/// The properties in a set, by set and name.
+type Set = Rc<Vec<(String, PropertyValue)>>;
 
 /// A property whose kind isn't supported, or whose record is broken.
 struct Unreadable;
 
 struct Reader<'a> {
+    file: &'a File<'a>,
     decoder: EntityDecoder<'a>,
-    /// Where each record is in the file.
-    index: Arc<EntityIndex>,
     units: ProjectUnits,
     /// Exporters share one set or material between thousands of elements: read each once.
-    sets: BTreeMap<u32, Properties>,
+    sets: BTreeMap<u32, Set>,
+    /// The sets by their name and the properties they list. Revit writes a set for each element,
+    /// and most say the same as another.
+    alike: HashMap<(String, Vec<u32>), Set>,
     type_sets: BTreeMap<u32, Vec<u32>>,
     materials: BTreeMap<u32, Option<String>>,
     skipped: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        let index = Arc::new(build_entity_index(bytes));
-        let mut decoder = EntityDecoder::with_arc_index(bytes, Arc::clone(&index));
-        let units = find_project_id(bytes)
+    fn new(file: &'a File<'a>) -> Self {
+        let mut decoder = file.decoder();
+        let units = find_project_id(file.bytes)
             .map(|project| ProjectUnits::resolve(&mut decoder, project))
             .unwrap_or_default();
         Reader {
+            file,
             decoder,
-            index,
             units,
             sets: BTreeMap::new(),
+            alike: HashMap::new(),
             type_sets: BTreeMap::new(),
             materials: BTreeMap::new(),
             skipped: 0,
         }
     }
 
-    fn links(&mut self, bytes: &[u8]) -> Links {
+    fn links(&mut self) -> Links {
         let mut links = Links::default();
-        let mut scanner = EntityScanner::new(bytes);
-        while let Some((_, keyword, start, end)) = scanner.next_entity() {
-            let keyword = keyword.to_ascii_uppercase();
-            if !matches!(
-                keyword.as_str(),
-                "IFCRELDEFINESBYPROPERTIES" | "IFCRELDEFINESBYTYPE" | "IFCRELASSOCIATESMATERIAL"
-            ) {
-                continue;
-            }
+        for (_, class, record) in self.file.links(&[
+            "IFCRELDEFINESBYPROPERTIES",
+            "IFCRELDEFINESBYTYPE",
+            "IFCRELASSOCIATESMATERIAL",
+        ]) {
             // All three list the related objects, then what they share.
-            let ends = self
-                .decoder
-                .decode_at_uncached(start, end)
+            let ends = record
                 .ok()
                 .and_then(|r| Some((r.get_refs(4)?, r.get_refs(5)?)));
             let Some((objects, shared)) = ends else {
@@ -156,7 +158,7 @@ impl<'a> Reader<'a> {
                 continue;
             };
             for object in objects {
-                match keyword.as_str() {
+                match class {
                     "IFCRELDEFINESBYPROPERTIES" => {
                         links.sets.entry(object).or_default().extend(&shared);
                     }
@@ -175,19 +177,12 @@ impl<'a> Reader<'a> {
         links
     }
 
-    /// Read a record without the decoder keeping a copy. What elements share is kept above, so
-    /// copies of every record would only cost memory and time.
-    fn decode(&self, id: u32) -> Option<DecodedEntity> {
-        let (start, end) = *self.index.get(&id)?;
-        self.decoder.decode_at_uncached(start, end).ok()
-    }
-
     /// The property sets a type gives its products.
     fn type_sets(&mut self, kind: u32) -> Vec<u32> {
         if let Some(sets) = self.type_sets.get(&kind) {
             return sets.clone();
         }
-        let sets = if let Some(kind) = self.decode(kind) {
+        let sets = if let Some(kind) = self.file.record(kind) {
             kind.get_refs(5).unwrap_or_default()
         } else {
             self.skipped += 1;
@@ -197,33 +192,50 @@ impl<'a> Reader<'a> {
         sets
     }
 
-    fn set(&mut self, id: u32) -> Properties {
+    fn set(&mut self, id: u32) -> Set {
         if let Some(set) = self.sets.get(&id) {
             return Rc::clone(set);
         }
-        let mut read = Vec::new();
-        match self.decode(id) {
+        let set = match self.file.record(id) {
             Some(set) if set.ifc_type.as_str() == "IFCPROPERTYSET" => {
                 let name = set.get_string(2).unwrap_or("Properties").to_owned();
-                for property in set.get_refs(4).unwrap_or_default() {
-                    match self.property(property) {
-                        Ok((key, Some(value))) => read.push((format!("{name}.{key}"), value)),
-                        Ok((_, None)) => {}
-                        Err(Unreadable) => self.skipped += 1,
-                    }
-                }
+                self.listed(name, set.get_refs(4).unwrap_or_default())
             }
-            Some(set) if set.ifc_type.as_str() == "IFCELEMENTQUANTITY" => {}
-            _ => self.skipped += 1,
+            Some(set) if set.ifc_type.as_str() == "IFCELEMENTQUANTITY" => Set::default(),
+            _ => {
+                self.skipped += 1;
+                Set::default()
+            }
+        };
+        self.sets.insert(id, Rc::clone(&set));
+        set
+    }
+
+    /// The properties `listed` in a set called `name`.
+    fn listed(&mut self, name: String, listed: Vec<u32>) -> Set {
+        let key = (name, listed);
+        if let Some(set) = self.alike.get(&key) {
+            return Rc::clone(set);
         }
-        let read = Rc::new(read);
-        self.sets.insert(id, Rc::clone(&read));
-        read
+        let (name, listed) = &key;
+        let mut read = Vec::new();
+        for property in listed {
+            match self.property(*property) {
+                Ok((key, Some(value))) => {
+                    read.push((format!("{name}.{key}"), PropertyValue::text(value)));
+                }
+                Ok((_, None)) => {}
+                Err(Unreadable) => self.skipped += 1,
+            }
+        }
+        let set = Rc::new(read);
+        self.alike.insert(key, Rc::clone(&set));
+        set
     }
 
     /// A property's name and value (`None` when it was left blank).
     fn property(&mut self, id: u32) -> Result<(String, Option<String>), Unreadable> {
-        let p = self.decode(id).ok_or(Unreadable)?;
+        let p = self.file.record(id).ok_or(Unreadable)?;
         let name = p.get_string(0).ok_or(Unreadable)?.to_owned();
         let value = match p.ifc_type.as_str() {
             "IFCPROPERTYSINGLEVALUE" | "IFCPROPERTYLISTVALUE" => {
@@ -319,7 +331,7 @@ impl<'a> Reader<'a> {
 
     /// Add the distinct material names in the definition `id`. False if part of it can't be read.
     fn material_names(&mut self, id: u32, names: &mut Vec<String>) -> bool {
-        let Some(m) = self.decode(id) else {
+        let Some(m) = self.file.record(id) else {
             return false;
         };
         // Each class leads only to the ones below it, so a corrupt file can't make a cycle.
@@ -352,7 +364,8 @@ impl<'a> Reader<'a> {
         // An air gap is a layer with no material.
         for id in m.get_refs(part).unwrap_or_default() {
             let expected = self
-                .decode(id)
+                .file
+                .record(id)
                 .is_some_and(|next| below.contains(&next.ifc_type.as_str()));
             complete &= expected && self.material_names(id, names);
         }

@@ -238,6 +238,21 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .file-dialog-actions button { padding: 6px 12px; }
 .file-dialog-actions .primary { background: #164d58; border-color: #123e47; color: white; }
 .file-dialog-actions [hidden] { display: none; }
+/* A file from another tool: how far it is read, then what became of its elements. */
+.reading {
+  /* Clear of the button on the edge that opens the left slot. */
+  z-index: 5; left: calc(var(--view-left) + 18px); bottom: calc(var(--h-bottom) + 2 * var(--gap));
+  width: min(320px, calc(100% - var(--view-left) - var(--view-right) - 18px)); max-height: 40vh; overflow-y: auto;
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; font-size: 12px;
+}
+.layout:has(> #dock-bottom:is(.collapsed, .collapsing)) .reading { bottom: 28px; }
+.reading > progress, .reading > span, .reading > details { grid-column: 1 / -1; }
+.reading p { margin: 0; overflow-wrap: anywhere; }
+.reading progress { width: 100%; height: 6px; accent-color: #164d58; }
+.reading > span { font-variant-numeric: tabular-nums; }
+.reading > span:empty { display: none; }
+.reading summary { cursor: pointer; }
+.reading ul { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 /* The Draw menu (styled like the catalog, one column) and the step bar shown while drawing. */
 .draw-menu { width: 260px; }
 .draw-menu .asset { width: 100%; }
@@ -351,7 +366,8 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 
 /* Entities panel */
 .entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 0; }
-.entity-list li { --depth: 0; }
+/* The browser skips the rows that are scrolled out of view: a building has thousands. */
+.entity-list li { --depth: 0; content-visibility: auto; contain-intrinsic-height: auto 25.4px; }
 .entity-list li[data-id] { display: flex; align-items: stretch; }
 .entity-list li > button.row {
   all: unset; box-sizing: border-box; width: 100%; cursor: pointer;
@@ -515,10 +531,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .seq-temp { fill: none; stroke: var(--text); stroke-width: 1.6; stroke-dasharray: 5 4; }
 /* A node: its install day's cell filled in its system's color, the name beside it on a tint of
    the same color. Square and flush with its neighbors: work installed back to back reads as
-   one run of cells. */
+   one run of cells. As in the list, those out of view are skipped. */
 .seq-node {
   --sys: #7d8590;
-  position: absolute; height: 24px; box-sizing: border-box; z-index: 2; cursor: grab;
+  position: absolute; height: 24px; box-sizing: border-box; z-index: 2; cursor: grab; content-visibility: auto;
   display: flex; align-items: center; gap: 6px; padding: 0 16px 0 calc(var(--day) + 6px);
   background: color-mix(in srgb, var(--sys) 14%, var(--field));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sys) 55%, transparent);

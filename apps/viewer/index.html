@@ -9,6 +9,8 @@
     <!-- Measurements are set in DotGothic16, shipped with basil-session (OFL; see its README). -->
     <link data-trunk rel="copy-file" href="../../crates/basil-session/assets/fonts/DotGothic16.ttf" data-target-path="fonts" />
     <link data-trunk rel="rust" data-bin="basil-viewer" />
+    <!-- Reads IFC files in a worker. The page loads it for the first one. -->
+    <link data-trunk rel="rust" data-type="worker" data-bin="basil-reader" data-loader-shim />
   </head>
   <body>
     <div class="layout">
@@ -22,7 +24,7 @@
         <div class="view-bar">
           <section id="route-tools" aria-label="Service routes" aria-live="polite" hidden></section>
           <div class="panel modebar">
-            <button id="file" type="button" class="chip" aria-haspopup="menu" aria-expanded="false" title="Open or save a project, or start from a sample">File</button>
+            <button id="file" type="button" class="chip" aria-haspopup="menu" aria-expanded="false" title="Open or save a project, import a model, or start from a sample">File</button>
             <span class="divider" aria-hidden="true"></span>
             <div class="tools" role="group" aria-label="Edit tools (select an element first)">
               <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="true" disabled title="Move — drag an arrow along its axis, a square across a plane, or the center in the view (G cycles tools · Alt moves freely)">
@@ -131,6 +133,7 @@
         <div id="wheel" class="wheel" hidden></div>
         <div id="file-menu" class="panel catalog file-menu" role="menu" aria-label="File" hidden>
           <button type="button" class="asset" role="menuitem" id="file-open">Open…</button>
+          <button type="button" class="asset" role="menuitem" id="file-import">Import…</button>
           <button type="button" class="asset" role="menuitem" id="file-save">Save</button>
           <h3>New from sample</h3>
           <button type="button" class="asset" role="menuitem" data-sample="reference">Three-storey building</button>
@@ -138,7 +141,20 @@
           <hr>
           <button type="button" class="asset" role="menuitem" id="settings" aria-haspopup="dialog" aria-expanded="false">Settings…</button>
         </div>
-        <input type="file" id="file-input" accept=".json,application/json" aria-label="Project file" hidden>
+        <input type="file" id="file-input" accept=".json,.ifc,application/json" aria-label="Project or IFC file" hidden>
+        <input type="file" id="import-input" accept=".ifc" aria-label="IFC file to import" hidden>
+        <!-- A file from another tool while it is read, and then what became of its elements. The view
+             still works meanwhile. -->
+        <section id="reading" class="panel reading" aria-label="File from another tool" hidden>
+          <p id="reading-text" role="status"></p>
+          <button type="button" id="reading-close"></button>
+          <progress id="reading-progress" aria-label="Elements read"></progress>
+          <span id="reading-count" class="muted"></span>
+          <details id="reading-problems">
+            <summary>What’s missing</summary>
+            <ul id="reading-list"></ul>
+          </details>
+        </section>
         <dialog id="file-dialog" class="file-dialog" aria-labelledby="file-dialog-title" aria-describedby="file-dialog-text">
           <h2 id="file-dialog-title"></h2>
           <p id="file-dialog-text"></p>

@@ -1,20 +1,27 @@
-//! Versioned scene bytes (ADR 0011). The host owns file I/O.
-use crate::{History, Session};
-use basil_core::{Command, EngineError, Scene};
+//! Versioned scene bytes (ADR 0013). The host owns file I/O.
+use crate::{History, Kind, Session};
+use basil_core::{Command, EngineError, Scene, SharedShape};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
-struct Project<S> {
+struct Project {
     version: u32,
-    scene: S,
+    /// An element with a shape is written as the box around it.
+    scene: Scene,
+    /// Version 1 has none: each element holds its own.
+    #[serde(default)]
+    shapes: Vec<SharedShape>,
 }
 
 pub fn save(session: &Session) -> Result<Vec<u8>, serde_json::Error> {
+    let mut scene = session.engine().scene().clone();
+    let shapes = scene.take_shapes();
     serde_json::to_vec(&Project {
         version: VERSION,
-        scene: session.engine().scene(),
+        scene,
+        shapes,
     })
 }
 
@@ -26,11 +33,13 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
         version: u32,
     }
     let header: Header = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if header.version != VERSION {
+    if !(1..=VERSION).contains(&header.version) {
         return Err(format!("Unsupported project version {}", header.version));
     }
-    let Project { scene, .. }: Project<Scene> =
-        serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let Project {
+        mut scene, shapes, ..
+    } = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    scene.put_shapes(&shapes).map_err(|e| e.to_string())?;
     let mut session = Session::new();
     for command in contents(&scene) {
         session.dispatch(&command).map_err(|e| e.to_string())?;
@@ -40,6 +49,15 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
     if session.engine().scene() != &scene {
         return Err("Project has duplicate IDs or inconsistent install dates".into());
     }
+    // What is hidden isn't saved, and the air in a room would cover what is in it.
+    let rooms = scene
+        .entities()
+        .iter()
+        .filter(|e| Kind::of(e) == Kind::Space);
+    let rooms: Vec<_> = rooms.map(|e| e.id).collect();
+    session
+        .set_hidden(&rooms, true)
+        .map_err(|e| e.to_string())?;
     session.mark_saved();
     Ok(session)
 }
@@ -70,7 +88,8 @@ impl Session {
     /// Replace the project with `project`'s, already validated by [`load`] or built through
     /// commands. Undo history, selection, unfinished tools, hidden elements and the old
     /// schedule range go. Drawing options, key bindings and an agent connection stay, but the
-    /// agent's outstanding suggestions don't. The view frames the project on its last day.
+    /// agent's outstanding suggestions don't. The view frames the project on its last day, with
+    /// what `project` hides hidden.
     pub fn open(&mut self, project: &Session) -> Result<(), EngineError> {
         let scene = project.engine.scene();
         self.finish_drag();
@@ -89,8 +108,13 @@ impl Session {
         self.outbox.changes.history = true;
         self.set_agent_connected(self.agent_connected());
         self.set_schedule_range(None);
-        if let Some((_, end)) = self.schedule_range() {
-            self.dispatch(&Command::SetTime { time: end })?;
+        let hidden: Vec<_> = project.engine.hidden().iter().copied().collect();
+        self.set_hidden(&hidden, true)?;
+        // Without a range, everything is installed on one day.
+        let starts = scene.entities().iter().filter_map(|e| e.lifespan.start);
+        let last = self.schedule_range().map(|(_, end)| end);
+        if let Some(time) = last.or_else(|| starts.max()) {
+            self.dispatch(&Command::SetTime { time })?;
         }
         self.dispatch(&Command::FrameAll)?;
         self.mark_saved();

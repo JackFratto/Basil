@@ -228,3 +228,23 @@ fn refuses_products_that_share_a_global_id() {
         Err(IfcError::InvalidStructure(_))
     ));
 }
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn sets_that_say_the_same_count_once() {
+    // Revit writes a set for each element, though most say the same as another.
+    let read = read(
+        "#20=IFCPROPERTYSINGLEVALUE('Kept',$,IFCLABEL('yes'),$);\n\
+         #21=IFCCOMPLEXPROPERTY('Nested',$,'Use',(#20));\n\
+         #30=IFCPROPERTYSET('0Basil0000000000000030',$,'Set',$,(#20,#21));\n\
+         #31=IFCPROPERTYSET('0Basil0000000000000031',$,'Set',$,(#20,#21));\n\
+         #32=IFCPROPERTYSET('0Basil0000000000000032',$,'Other',$,(#20));\n\
+         #33=IFCRELDEFINESBYPROPERTIES('0Basil0000000000000033',$,$,$,(#10),#30);\n\
+         #34=IFCRELDEFINESBYPROPERTIES('0Basil0000000000000034',$,$,$,(#10),#31);\n\
+         #35=IFCRELDEFINESBYPROPERTIES('0Basil0000000000000035',$,$,$,(#10),#32);",
+    );
+    for key in ["Set.Kept", "Other.Kept"] {
+        assert_eq!(text(&read, WALL, key), Some("yes"), "{key}");
+    }
+    assert_eq!(read.skipped, 1);
+}

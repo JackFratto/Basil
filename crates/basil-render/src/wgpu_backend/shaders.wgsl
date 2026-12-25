@@ -38,6 +38,8 @@ struct Globals {
     paper: vec4<f32>,
     // rgb: hull wash color (sRGB); a: opacity
     hull: vec4<f32>,
+    // Lines hidden behind something: opacity, width, overshoot and dash period (logical px)
+    hidden_pen: vec4<f32>,
     // xyz: terrain mesh origin relative to the eye; w: 1 if there is a terrain
     terrain_a: vec4<f32>,
     // x: level interval; y: the mesh origin's height modulo it (so sheet edges sit on
@@ -52,6 +54,8 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
+// Mesh elements: where each one is and how it looks (`Element` in shapes.rs).
+@group(0) @binding(1) var elements: texture_2d<f32>;
 // Render mode only.
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
@@ -201,7 +205,7 @@ fn hatch(frag: vec2<f32>, darkness: f32) -> f32 {
     return ink * pressure * smoothstep(0.02, 0.2, darkness);
 }
 
-// ------------------------------------------------------------------ boxes (instanced)
+// ------------------------------------------------------------------ boxes and meshes (instanced)
 
 struct BoxIn {
     @location(0) pos: vec3<f32>,
@@ -211,7 +215,8 @@ struct BoxIn {
     @location(4) color: vec3<f32>,
     @location(5) surface: vec2<f32>,
     @location(6) rotation: vec4<f32>,
-    // x: per-entity seed; y: emphasis (0 normal, 1 hovered, 2 selected); z: opacity
+    // x: per-entity seed; y: emphasis (0 normal, 1 hovered, 2 selected); z: opacity; w: 1 for
+    // a mesh, whose vertices are in meters (a box's are shares of its size)
     @location(7) extra: vec4<f32>,
 };
 
@@ -228,15 +233,31 @@ struct BoxOut {
     @location(7) @interpolate(flat) extra: vec4<f32>,
 };
 
+/// The vertex in meters from the element's center, along its own axes.
+fn own_position(in: BoxIn) -> vec3<f32> {
+    return select(in.pos * in.size, in.pos, in.extra.w > 0.5);
+}
+
+/// The surface's normal on the side the viewer sees: a mesh may be seen from behind.
+fn facing_normal(in: BoxOut, front: bool) -> vec3<f32> {
+    return normalize(select(-in.normal, in.normal, front));
+}
+
 @vertex
 fn vs_box(in: BoxIn) -> BoxOut {
+    return place(in);
+}
+
+fn place(in: BoxIn) -> BoxOut {
     var out: BoxOut;
-    let rel = in.offset + rotate(in.rotation, in.pos * in.size);
+    let own = own_position(in);
+    let rel = in.offset + rotate(in.rotation, own);
     out.clip = g.view_proj * vec4(rel, 1.0);
     out.normal = rotate(in.rotation, in.normal);
     out.lnormal = in.normal;
     out.color = in.color;
-    out.local = in.pos;
+    // (A flat mesh has no size along one of its axes.)
+    out.local = select(in.pos, own / max(in.size, vec3(1e-9)), in.extra.w > 0.5);
     out.size = in.size;
     out.rel = rel;
     out.surface = in.surface;
@@ -244,10 +265,70 @@ fn vs_box(in: BoxIn) -> BoxOut {
     return out;
 }
 
+// Meshes merged into one buffer: each vertex names its element, which the table describes.
+struct MergedIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) element: u32,
+};
+
+const OPAQUE: f32 = 1.0;
+const GHOST: f32 = 2.0;
+
+/// The texel after `skip` others of an element in the table.
+fn element_texel(element: u32, skip: i32) -> vec4<f32> {
+    let row = i32(element / 256u);
+    return textureLoad(elements, vec2(i32(element % 256u) * 8 + skip, row), 0);
+}
+
+/// Whether an element is drawn in this frame as `kind`.
+fn is_drawn(element: u32, kind: f32) -> bool {
+    return abs(element_texel(element, 4).w - kind) < 0.5;
+}
+
+/// The vertex as if its element were an instance.
+fn unmerge(in: MergedIn) -> BoxIn {
+    let a = element_texel(in.element, 0);
+    let b = element_texel(in.element, 1);
+    let c = element_texel(in.element, 2);
+    let d = element_texel(in.element, 3);
+    let e = element_texel(in.element, 4);
+    var out: BoxIn;
+    out.pos = in.pos;
+    out.normal = in.normal;
+    out.offset = a.xyz;
+    out.size = vec3(a.w, b.xy);
+    out.color = vec3(b.zw, c.x);
+    out.surface = c.yz;
+    out.rotation = vec4(c.w, d.xyz);
+    out.extra = vec4(d.w, e.xyz);
+    return out;
+}
+
+fn place_merged(in: MergedIn, kind: f32) -> BoxOut {
+    if !is_drawn(in.element, kind) {
+        // All of a triangle's corners at one point: nothing is drawn.
+        var none: BoxOut;
+        none.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return none;
+    }
+    return place(unmerge(in));
+}
+
+@vertex
+fn vs_merged(in: MergedIn) -> BoxOut {
+    return place_merged(in, OPAQUE);
+}
+
+@vertex
+fn vs_merged_ghost(in: MergedIn) -> BoxOut {
+    return place_merged(in, GHOST);
+}
+
 // Inspect mode: a wash of each entity's display color, shaded like a marker drawing.
 @fragment
-fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+fn fs_box(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = facing_normal(in, front);
     let strength = emphasis_strength(in.extra.y, 0.5);
     let c = wash(in.clip.xy, in.local, in.size, in.lnormal, in.color, strength, in.extra.x);
     return emit(c * marker_tone(n), 1.0);
@@ -264,8 +345,8 @@ fn fs_ghost(in: BoxOut) -> @location(0) vec4<f32> {
 // Wireframe mode: a translucent wash colored by component on the nearest faces (with a
 // coloring; plain wireframe is lines only).
 @fragment
-fn fs_fill(in: BoxOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+fn fs_fill(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = facing_normal(in, front);
     let p = (in.local + vec3(0.5)) * in.size;
     let blot = noise3(p * 0.45 + vec3(in.extra.x * 91.0));
     let base = select(0.0, 0.42, g.scene.z > 0.5);
@@ -322,8 +403,8 @@ fn sun_visibility(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // Render mode: material washes shaded by the sun, with shade and cast shadow hatched.
 @fragment
-fn fs_box_lit(in: BoxOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+fn fs_box_lit(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = facing_normal(in, front);
     let visibility = sun_visibility(in.rel, n);
     let light = max(dot(n, g.sun.xyz), 0.0) * visibility;
     let strength = emphasis_strength(in.extra.y, 0.62);
@@ -338,7 +419,19 @@ fn fs_box_lit(in: BoxOut) -> @location(0) vec4<f32> {
 // Shadow map pass: depth only, from the sun.
 @vertex
 fn vs_shadow(in: BoxIn) -> @builtin(position) vec4<f32> {
-    return g.light_view_proj * vec4(in.offset + rotate(in.rotation, in.pos * in.size), 1.0);
+    return from_sun(in);
+}
+
+@vertex
+fn vs_merged_shadow(in: MergedIn) -> @builtin(position) vec4<f32> {
+    if !is_drawn(in.element, OPAQUE) {
+        return vec4(0.0, 0.0, -1.0, 1.0);
+    }
+    return from_sun(unmerge(in));
+}
+
+fn from_sun(in: BoxIn) -> vec4<f32> {
+    return g.light_view_proj * vec4(in.offset + rotate(in.rotation, own_position(in)), 1.0);
 }
 
 // Overlay (tool handles): flat colors with a hint of shape, always on top.
@@ -560,7 +653,9 @@ struct LineOut {
     @location(1) @interpolate(flat) seg: vec4<f32>,
     // half width, length, dash period (physical px), seed
     @location(2) @interpolate(flat) params: vec4<f32>,
-    @location(3) @interpolate(flat) over: f32,
+    // How far it runs past its start and its end (-1: another stroke carries on there), and the
+    // length of the whole line it is part of.
+    @location(3) @interpolate(flat) over: vec3<f32>,
 };
 
 fn to_framebuffer(c: vec4<f32>) -> vec2<f32> {
@@ -568,14 +663,29 @@ fn to_framebuffer(c: vec4<f32>) -> vec2<f32> {
     return vec2((c.x / c.w * 0.5 + 0.5) * size.x, (0.5 - c.y / c.w * 0.5) * size.y);
 }
 
+/// The corners of a stroke, in order around it: along it (0 at its start) and across it.
+fn stroke_corner(i: u32) -> vec2<f32> {
+    var corners = array<vec2<f32>, 4>(
+        vec2(0.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
+    );
+    return corners[i];
+}
+
+/// The same for the six corners of a stroke's two triangles.
+fn stroke_vertex(vi: u32) -> vec2<f32> {
+    var order = array<u32, 6>(0u, 1u, 2u, 0u, 2u, 3u);
+    return stroke_corner(order[vi]);
+}
+
 @vertex
 fn vs_line(@builtin(vertex_index) vi: u32, in: LineIn) -> LineOut {
+    return stroke(stroke_vertex(vi), in, vec2(1.0), 1.0);
+}
+
+/// A corner of a stroke. `ends` is 1 where it may run past its start and its end, and 0 where
+/// the line goes on as another stroke. `line` is how many times longer that whole line is.
+fn stroke(corner: vec2<f32>, in: LineIn, ends: vec2<f32>, line: f32) -> LineOut {
     var out: LineOut;
-    var corners = array<vec2<f32>, 6>(
-        vec2(0.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
-        vec2(0.0, -1.0), vec2(1.0, 1.0), vec2(0.0, 1.0),
-    );
-    let corner = corners[vi];
     // Pull depth-tested strokes slightly toward the eye so they win over the faces they lie on.
     let pull = select(0.9985, 1.0, in.style.w < 0.0);
     var ca = g.view_proj * vec4(in.a * pull, 1.0);
@@ -601,24 +711,25 @@ fn vs_line(@builtin(vertex_index) vi: u32, in: LineIn) -> LineOut {
     // Short strokes stay delicate: overshoot is at most a third of the stroke, and the pen is
     // never much wider than a fifth of its length. (Drafted annotation lines are exact.)
     let hand = in.style.w >= 0.0;
+    let whole = len * line;
     let half_w = select(
         0.5 * in.style.x * ratio,
-        min(0.5 * in.style.x * ratio, max(0.3 * ratio, 0.1 * len)),
+        min(0.5 * in.style.x * ratio, max(0.3 * ratio, 0.1 * whole)),
         hand,
     );
-    let over = select(in.style.y * ratio, min(in.style.y * ratio, 0.3 * len), hand);
+    let over = select(in.style.y * ratio, min(in.style.y * ratio, 0.3 * whole), hand) * ends;
     // Room for anti-aliasing and drift.
     let reach = half_w + 1.5 * ratio + 1.0;
     let at_b = corner.x > 0.5;
     let end = select(ca, cb, at_b);
-    let p = select(fa, fb, at_b) + dir * select(-over - 1.0, over + 1.0, at_b) + nrm * corner.y * reach;
+    let p = select(fa, fb, at_b) + dir * select(-over.x - 1.0, over.y + 1.0, at_b) + nrm * corner.y * reach;
     let size = g.target_info.xy;
     let ndc = vec2(p.x / size.x * 2.0 - 1.0, 1.0 - p.y / size.y * 2.0);
     out.clip = vec4(ndc * end.w, end.z, end.w);
     out.color = in.color;
     out.seg = vec4(fa, dir);
     out.params = vec4(half_w, len, in.style.z * ratio, in.style.w);
-    out.over = over;
+    out.over = vec3(select(vec2(-1.0), over, ends > vec2(0.5)), whole);
     return out;
 }
 
@@ -637,15 +748,22 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     if !drafted {
         // A hand never holds the pen perfectly still: slow drift and pressure changes.
         let s = along / ratio;
-        drift = (noise1(s * 0.018 + seed * 57.0) - 0.5) * 1.4 * ratio;
-        half_w = half_w * (0.75 + 0.5 * noise1(s * 0.03 + seed * 23.0));
+        // Where another stroke carries on, both meet on the exact line.
+        let joint = min(
+            select(len, along, in.over.x < 0.0),
+            select(len, len - along, in.over.y < 0.0),
+        );
+        let loose = select(1.0, smoothstep(0.0, 12.0 * ratio, joint), min(in.over.x, in.over.y) < 0.0);
+        drift = (noise1(s * 0.018 + seed * 57.0) - 0.5) * 1.4 * ratio * loose;
+        half_w = half_w * (1.0 + (0.5 * noise1(s * 0.03 + seed * 23.0) - 0.25) * loose);
     }
     let d = abs(across - drift);
     var a = 1.0 - smoothstep(half_w - 0.6, half_w + 0.6, d);
     // Past the corner, the stroke tapers off as the pen lifts.
     let tail = max(-along, along - len);
     if tail > 0.0 {
-        a = a * (1.0 - smoothstep(0.0, max(in.over, 0.5), tail));
+        let over = select(in.over.y, in.over.x, along < 0.0);
+        a = a * (1.0 - smoothstep(0.0, max(over, 0.5), tail));
     }
     let dash = in.params.z;
     if dash > 0.0 {
@@ -654,7 +772,7 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     }
     if !drafted {
         // Tiny strokes are lighter, so small details don't blot.
-        a = a * mix(0.45, 1.0, smoothstep(1.5 * ratio, 12.0 * ratio, len));
+        a = a * mix(0.45, 1.0, smoothstep(1.5 * ratio, 12.0 * ratio, in.over.z));
         // Dry ink: a little tooth from the paper shows through.
         a = a * (0.82 + 0.18 * hash21(floor(in.clip.xy / ratio)));
     }
@@ -663,6 +781,167 @@ fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
         discard;
     }
     return emit(srgb_to_linear(in.color.rgb), a);
+}
+
+// ------------------------------------------------------------------ mesh outlines
+//
+// A shape's edges are found once (edges.rs). Which of them show, and how heavily, follows from
+// where the viewer is, as `box_edges` in frame.rs works out for a box.
+
+struct EdgeIn {
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    // Square to the edge, from it to the far side of the face on each side (zero: no face)
+    @location(2) across_a: vec3<f32>,
+    @location(3) across_b: vec3<f32>,
+    // kind, seed, free ends (1: a, 2: b), length of the whole line (times this edge's)
+    @location(4) info: vec4<f32>,
+};
+
+struct MergedEdgeIn {
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) across_a: vec3<f32>,
+    @location(3) across_b: vec3<f32>,
+    @location(4) info: vec4<f32>,
+    @location(5) element: u32,
+};
+
+// `EdgeKind` in edges.rs.
+const CURVE: f32 = 0.0;
+const CREASE: f32 = 1.0;
+const BORDER: f32 = 3.0;
+
+fn no_stroke() -> LineOut {
+    var none: LineOut;
+    none.clip = vec4(0.0, 0.0, -1.0, 1.0);
+    return none;
+}
+
+/// The direction from `rel` toward the viewer: the eye, or in a parallel view, the way it looks.
+fn toward_viewer(rel: vec3<f32>) -> vec3<f32> {
+    let m = g.view_proj;
+    let parallel = abs(m[0].w) + abs(m[1].w) + abs(m[2].w) < 1e-6;
+    return select(-rel, -g.cam_forward.xyz, parallel);
+}
+
+/// The distance on screen between two points (logical px), or a long way if one is behind the
+/// viewer.
+fn px_between(p: vec3<f32>, q: vec3<f32>) -> f32 {
+    let a = g.view_proj * vec4(p, 1.0);
+    let b = g.view_proj * vec4(q, 1.0);
+    if a.w <= 0.0 || b.w <= 0.0 {
+        return 1e6;
+    }
+    return distance(to_framebuffer(a), to_framebuffer(b)) / g.target_info.w;
+}
+
+fn edge_stroke(corner: vec2<f32>, in: EdgeIn, element: u32, hidden: bool) -> LineOut {
+    let at = element_texel(element, 0).xyz;
+    let turn = element_texel(element, 2);
+    let turn_and_seed = element_texel(element, 3);
+    let q = vec4(turn.w, turn_and_seed.xyz);
+    let color = element_texel(element, 5);
+    // silhouette width, crease width, overshoot, dash period
+    let pen = element_texel(element, 6);
+    // opacity kept on small features; 1 = far edges too
+    let more = element_texel(element, 7);
+    if color.a <= 0.0 {
+        return no_stroke();
+    }
+
+    let a = at + rotate(q, in.a);
+    let b = at + rotate(q, in.b);
+    let across_a = rotate(q, in.across_a);
+    let across_b = rotate(q, in.across_b);
+    let middle = (a + b) * 0.5;
+    let view = toward_viewer(middle);
+    let front_a = dot(cross(b - a, across_a), view) > 0.0;
+    let front_b = dot(cross(across_b, b - a), view) > 0.0;
+    let kind = in.info.x;
+    let border = kind == BORDER;
+    let silhouette = border || front_a != front_b;
+    let turned_away = kind == CREASE && !front_a && more.y < 0.5;
+    if !silhouette && (kind == CURVE || turned_away) {
+        return no_stroke();
+    }
+
+    // Pen weight follows the size of the feature: the distance on screen across the faces that
+    // are seen (or across both, if neither is).
+    let any_front = front_a || front_b;
+    var feature = 1e6;
+    if front_a || !any_front || border {
+        feature = min(feature, px_between(middle, middle + across_a));
+    }
+    if (front_b || !any_front) && !border {
+        feature = min(feature, px_between(middle, middle + across_b));
+    }
+    let fine = smoothstep(2.5, 18.0, feature);
+
+    let r = hash21(vec2(turn_and_seed.w * 977.0, in.info.y * 613.0));
+    let r2 = hash21(vec2(in.info.y * 409.0, turn_and_seed.w * 811.0));
+    var alpha = color.a;
+    var width = select(pen.y, pen.x, silhouette);
+    var overshoot = pen.z;
+    var dash = pen.w;
+    if hidden {
+        alpha = g.hidden_pen.x;
+        width = g.hidden_pen.y;
+        overshoot = g.hidden_pen.z;
+        dash = g.hidden_pen.w;
+    }
+    var line: LineIn;
+    line.a = a;
+    line.b = b;
+    line.color = vec4(color.rgb, alpha * mix(more.x, 1.0, fine));
+    line.style = vec4(
+        width * (0.85 + 0.3 * r) * (0.38 + 0.62 * fine),
+        overshoot * (0.35 + 0.65 * r2) * fine,
+        dash,
+        r,
+    );
+    // Nothing overshoots where a curved surface turns away: there is no corner there.
+    let free_b = step(1.5, in.info.z);
+    let free = vec2(in.info.z - 2.0 * free_b, free_b);
+    return stroke(corner, line, select(free, vec2(0.0), kind == CURVE), in.info.w);
+}
+
+@vertex
+fn vs_mesh_edge(@builtin(vertex_index) vi: u32, @builtin(instance_index) element: u32, in: EdgeIn) -> LineOut {
+    return edge_stroke(stroke_corner(vi % 4u), in, element, false);
+}
+
+@vertex
+fn vs_mesh_hidden_edge(@builtin(vertex_index) vi: u32, @builtin(instance_index) element: u32, in: EdgeIn) -> LineOut {
+    return edge_stroke(stroke_corner(vi % 4u), in, element, true);
+}
+
+fn merged_edge_stroke(vi: u32, in: MergedEdgeIn, kind: f32, hidden: bool) -> LineOut {
+    if !is_drawn(in.element, kind) {
+        return no_stroke();
+    }
+    var edge: EdgeIn;
+    edge.a = in.a;
+    edge.b = in.b;
+    edge.across_a = in.across_a;
+    edge.across_b = in.across_b;
+    edge.info = in.info;
+    return edge_stroke(stroke_vertex(vi), edge, in.element, hidden);
+}
+
+@vertex
+fn vs_merged_edge(@builtin(vertex_index) vi: u32, in: MergedEdgeIn) -> LineOut {
+    return merged_edge_stroke(vi, in, OPAQUE, false);
+}
+
+@vertex
+fn vs_merged_ghost_edge(@builtin(vertex_index) vi: u32, in: MergedEdgeIn) -> LineOut {
+    return merged_edge_stroke(vi, in, GHOST, false);
+}
+
+@vertex
+fn vs_merged_hidden_edge(@builtin(vertex_index) vi: u32, in: MergedEdgeIn) -> LineOut {
+    return merged_edge_stroke(vi, in, OPAQUE, true);
 }
 
 // ------------------------------------------------------------------ drafting grid (z = 0)
