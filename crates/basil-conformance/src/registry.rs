@@ -243,35 +243,35 @@ pub const INVARIANTS: &[Invariant] = &[
         "SCH-001",
         Engine,
         "sch_001_links_drive_dates",
-        "After any edit, every entity installs no earlier than each dated predecessor plus the link's lag: linking, unlinking and redating push dates later as needed.",
+        "After any edit, every entity installs no earlier than each dated predecessor plus the link's lag, and everything in a group no earlier than the last of everything in each group it installs after, plus that link's lag: linking, unlinking, redating and regrouping push dates later as needed.",
         "Install logic drives the 4D schedule, like a P6 or MS Project network: what must come first does."
     ),
     inv!(
         "SCH-002",
         Engine,
         "sch_002_links_never_form_a_cycle",
-        "Install links never form a cycle: a link that would loop back is rejected and changes nothing (nor does any other rejected edit).",
+        "Install links never form a cycle, through entities, groups or both: an edit that would loop back is rejected and changes nothing (nor does any other rejected edit).",
         "A cyclic sequence can't be built or scheduled."
     ),
     inv!(
         "SCH-003",
         Engine,
         "sch_003_rescheduling_is_minimal",
-        "Rescheduling is minimal: every start is exactly the later of the requested date and what its predecessors require; nothing moves earlier or further than needed, and a pushed entity keeps its duration.",
+        "Rescheduling is minimal: every start is exactly the later of the requested date and what its predecessors and its groups' require; nothing moves earlier or further than needed, and a pushed entity keeps its duration.",
         "Automatic rescheduling must be predictable: it never invents slack or loses a removal date."
     ),
     inv!(
         "SCH-004",
         Engine,
         "sch_004_installation_order_follows_links",
-        "Installation order lists every entity after all of its predecessors (then by date).",
+        "Installation order lists every entity after all of its predecessors, and after everything in the groups its own install after (then by date).",
         "Placement numbers must agree with the logic, even for entities installed the same day."
     ),
     inv!(
         "SCH-005",
         Engine,
         "sch_005_removal_removes_links",
-        "Removing an element removes it and every install link to it; nothing else changes (no dates move) and the logic still holds.",
+        "Removing an element or a group removes it and every install link to it; no dates move, removing an element changes nothing else, and the logic still holds.",
         "Deleting (or undoing an insert) must not leave dangling links or quietly reschedule other work."
     ),
     inv!(

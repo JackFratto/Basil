@@ -12,7 +12,7 @@ use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
@@ -32,6 +32,21 @@ pub struct Group {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub parent: Option<GroupId>,
+    /// Install logic: the groups this one installs after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<GroupLink>>", optional)]
+    pub predecessors: Vec<GroupLink>,
+}
+
+/// Install logic between groups: everything in the group carrying this, at any depth, installs
+/// at least `lag` seconds after the last of everything in group `id` (SCH-001).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GroupLink {
+    pub id: GroupId,
+    /// Seconds, ≥ 0.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub lag: i64,
 }
 
 /// Install logic: the entity carrying this installs after entity `id`, at least `lag` seconds
@@ -837,6 +852,18 @@ pub fn groups_form_forest(groups: &[Group]) -> bool {
     })
 }
 
+/// Whether every link between `groups` names another of them, once, with no negative lag. Loops are
+/// for [`crate::schedule::topological_order`] to find.
+pub fn group_links_are_valid(groups: &[Group]) -> bool {
+    let ids: HashSet<GroupId> = groups.iter().map(|g| g.id).collect();
+    groups.iter().all(|g| {
+        let mut seen = HashSet::new();
+        g.predecessors
+            .iter()
+            .all(|p| p.lag >= 0 && p.id != g.id && ids.contains(&p.id) && seen.insert(p.id))
+    })
+}
+
 impl Scene {
     pub fn new() -> Self {
         Scene::default()
@@ -1112,11 +1139,11 @@ impl Scene {
         Some(it.fold(first, |acc, e| acc.union(&e.world_bounds())))
     }
 
-    /// Installation order: every entity after its predecessors (SCH-003), otherwise by
+    /// Installation order: every entity after its predecessors and its groups' (SCH-004), otherwise by
     /// lifespan start (no start = existing, first), ties broken by id. Index 0 is installed
     /// first.
     pub fn installation_order(&self) -> Vec<&Entity> {
-        match topological_order(&self.entities) {
+        match crate::schedule::topological_order(&self.entities, &self.groups) {
             Some(order) => order.into_iter().map(|i| &self.entities[i]).collect(),
             None => {
                 let mut v: Vec<&Entity> = self.entities.iter().collect();
@@ -1167,45 +1194,8 @@ impl Scene {
     }
 }
 
-fn install_key(e: &Entity) -> (Timestamp, EntityId) {
+pub(crate) fn install_key(e: &Entity) -> (Timestamp, EntityId) {
     (e.lifespan.start.unwrap_or(Timestamp::MIN), e.id)
-}
-
-/// Indices of `entities` with every entity after its predecessors, otherwise earliest start
-/// first (ties by id). `None` if the predecessor links contain a cycle. Links to entities that
-/// aren't in the slice are ignored.
-pub fn topological_order(entities: &[Entity]) -> Option<Vec<usize>> {
-    let index: HashMap<EntityId, usize> = entities
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id, i))
-        .collect();
-    let mut waiting = vec![0usize; entities.len()];
-    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); entities.len()];
-    for (i, e) in entities.iter().enumerate() {
-        for p in &e.predecessors {
-            if let Some(&j) = index.get(&p.id) {
-                waiting[i] += 1;
-                successors[j].push(i);
-            }
-        }
-    }
-    let key = |i: usize| std::cmp::Reverse((install_key(&entities[i]), i));
-    let mut ready: BinaryHeap<_> = (0..entities.len())
-        .filter(|&i| waiting[i] == 0)
-        .map(key)
-        .collect();
-    let mut order = Vec::with_capacity(entities.len());
-    while let Some(std::cmp::Reverse((_, i))) = ready.pop() {
-        order.push(i);
-        for &s in &successors[i] {
-            waiting[s] -= 1;
-            if waiting[s] == 0 {
-                ready.push(key(s));
-            }
-        }
-    }
-    (order.len() == entities.len()).then_some(order)
 }
 
 #[cfg(test)]
@@ -1386,6 +1376,7 @@ mod tests {
             id: GroupId(id),
             name: name.into(),
             parent: parent.map(GroupId),
+            predecessors: vec![],
         };
         let groups = vec![g(1, "Level 2", None), g(2, "Services", Some(1))];
         assert!(groups_form_forest(&groups));

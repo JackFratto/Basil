@@ -237,6 +237,7 @@ fn undo_restores_a_route_even_when_its_component_is_still_missing() {
             Command::RestoreEntities {
                 entities: vec![tray],
                 missing: vec![SINK],
+                groups: None,
             },
         ] {
             assert!(s.dispatch(&command).is_err());

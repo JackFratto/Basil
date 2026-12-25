@@ -39,8 +39,8 @@ and one undo restores the previous tree.
 - [ ] Elements without the property go into a group named "Other"
 - [ ] It applies as one edit (`Session::edit`), a single undo restores the previous groups
       exactly, and GRP-001 holds
-- [ ] Must not: change any date, link or pose (a test compares every entity's lifespan and pose
-      before and after)
+- [ ] Must not: change any date, pose or link between elements (a test compares every entity
+      before and after). Links between the old groups go with them, and the viewer says how many
 
 **Out of scope.** The panel (PHASE-02); nesting by two properties.
 
@@ -62,8 +62,8 @@ says the API gained an `Action`.
 storey.
 
 **Acceptance criteria**
-- [ ] The menu lists the properties at least one element has, starting with type, system and
-      storey
+- [ ] The menu lists type, system and storey, each if at least one element has it. An imported
+      building can have hundreds of other properties
 - [ ] Choosing one performs `GroupBy`, and the panel's tree updates
 - [ ] A WebDriver test groups the sample by type, checks the group names, and undoes it
 - [ ] Must not: change the panel's other controls
@@ -84,18 +84,19 @@ pass, and the pull request shows a screenshot.
 - Why: opportunity 1. Bottom-up by storey is the first sequence nearly every building gets.
 
 **Outcome.** A session action links a group's child groups lowest first, so playback builds
-them one after another.
+them one after another ([ADR 0015](../decisions/0015-link-groups.md)).
 
 **Acceptance criteria**
-- [ ] A serializable `Action` sequences sibling groups by elevation with the tie rules
-      from PHASE-07, or by panel order when asked
-- [ ] Use the chosen lag (default one day) and PHASE-07's approved link rules. Check
-      the link count on the design example and the outcome after a later edit
+- [ ] A serializable `Action` sequences sibling groups by the median height of their elements'
+      undersides, or by panel order when asked. Heights that match to the centimeter keep their
+      listed order, and empty groups are skipped
+- [ ] Use the chosen lag (default one day) and one link per pair of neighbors. Each group moves as
+      a block, earlier if need be. A new lag or order replaces the links between those groups
 - [ ] One undo restores the exact links and dates. Repeating an identical sequence adds
       no history entry. SCH-001 to SCH-005 hold
 - [ ] Test a building with two child storeys in reverse file order and multiple
       elements per storey. Also exercise a nested group in the sample
-- [ ] Must not: remove or overwrite user links or lags. Refuse conflicts and cycles with
+- [ ] Must not: remove or overwrite links between elements. Refuse conflicts and cycles with
       a reason and no partial changes to dates, links or history (SCH-002)
 
 **Out of scope.** The panel (PHASE-04); durations (PHASE-06).
@@ -142,12 +143,14 @@ pass and the pull request shows the control and the resulting timeline.
 - Why: architects present phasing as colors ("phase 1 blue, phase 2 green"). Install status
   shows progress at a date, not which phase an element belongs to.
 
-**Outcome.** A **Phase** coloring colors each element by its top-level group, in every view
-mode, with a legend.
+**Outcome.** A **Phase** coloring colors each element by its phase, in every view mode, with a
+legend. An imported building's top-level group is its site, so a phase is the outermost group
+with a link to or from another or, with no such links, a group at the first level that has two
+or more.
 
 **Acceptance criteria**
-- [ ] A new coloring key, alongside the existing `@status` pseudo-key, colors by top-level
-      group, with a palette that stays stable when groups are renamed
+- [ ] A new coloring key, alongside the existing `@status` pseudo-key, colors by phase,
+      with a palette that stays stable when groups are renamed
 - [ ] REN-018 holds: the coloring applies in every view mode (a render test)
 - [ ] The display wheel (Z) and the switcher offer it, with a legend naming each group
 - [ ] Must not: change the existing colorings or their palettes
@@ -237,7 +240,7 @@ the viewer and opening the saved project.
 - [ ] Scrub to each install date and check the walls' statuses, first one in place,
       then both. One undo restores the original dates and links, redo restores the sequence
 - [ ] Save, open the downloaded project in a fresh page and compare the walls' GlobalIds,
-      storeys, dates and predecessor lag. Scrub again and get the same statuses
+      storeys, dates and the link between the storeys. Scrub again and get the same statuses
 - [ ] Must not: inject a prepared scene, inspect private state, wait a fixed number of
       seconds or depend on a client's file
 

@@ -568,7 +568,7 @@ impl Panel {
         let add = with(create("select", "", ""), &[("data-field", "add-pred")]);
         let _ = add.append_child(&option("", "+ Installs after…", true));
         // A link from something that installs after this one would close a cycle.
-        let later = dependents(scene.entities(), id);
+        let later = dependents(scene.entities(), scene.groups(), id);
         for other in scene.installation_order() {
             if other.id == id || e.predecessor(other.id).is_some() || later.contains(&other.id) {
                 continue;

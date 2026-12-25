@@ -16,6 +16,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Active
 
+- [Phase a building](active/phase-a-building.md): sequence a building storey by storey with one
+  link per pair of groups, on a timeline that stays readable (approved)
 - [Open a real building](active/open-a-real-building.md): open and import IFC files with real
   geometry, and keep your work when the design changes (approved)
 - [Mesh geometry](active/mesh-geometry.md): real shapes as well as boxes, so an architect's own

@@ -100,6 +100,22 @@ pub enum Action {
         #[serde(default)]
         mode: crate::select::SelectMode,
     },
+    /// Put the groups in `group` (or the project's own) one after another: each starts `lag`
+    /// seconds after the last install of the one before, and stays linked to it.
+    Sequence {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        group: Option<basil_core::GroupId>,
+        #[ts(type = "number")]
+        lag: i64,
+        #[serde(default)]
+        order: crate::phase::SequenceOrder,
+    },
+    /// Replace the groups with one for each value of a property (`"type"`, `"system"`,
+    /// `"storey"`). Dates stay; links between the old groups go.
+    GroupBy {
+        property: String,
+    },
     /// Hide the selected elements (or everything in the selected group).
     HideSelection,
     /// Show every hidden element.
@@ -237,6 +253,8 @@ impl Action {
                 | Action::DeleteSelection
                 | Action::DuplicateSelection
                 | Action::KeepOption
+                | Action::Sequence { .. }
+                | Action::GroupBy { .. }
         )
     }
 }

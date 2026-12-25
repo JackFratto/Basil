@@ -3,7 +3,9 @@ use crate::{History, Kind, Session};
 use basil_core::{Command, EngineError, Scene, SharedShape};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 2;
+/// 2 writes each shape once (ADR 0013). 3 has links between groups (ADR 0015), which a build that
+/// doesn't know them would lose.
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Project {
@@ -80,6 +82,7 @@ pub(super) fn contents(scene: &Scene) -> [Command; 5] {
         Command::RestoreEntities {
             entities: scene.entities().to_vec(),
             missing: scene.missing_route_targets(scene.entities()),
+            groups: None,
         },
     ]
 }

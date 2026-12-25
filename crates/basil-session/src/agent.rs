@@ -1,7 +1,7 @@
 //! Ephemeral personal agent state. Hosts own the transport and call the same
 //! session as manual edits. A reply can only populate its matching preview.
 use crate::Session;
-use basil_core::schedule::creates_cycle;
+use basil_core::schedule::dependents;
 use basil_core::{
     BrokenConnection, Command, EngineError, EntityId, Pose, Route, RouteSide, Scene, Timestamp,
     Vec3,
@@ -246,6 +246,8 @@ impl Session {
         else {
             return vec![];
         };
+        // One that installs after the part can't also go in before it.
+        let later = dependents(scene.entities(), scene.groups(), part.id);
         let beside = |id: EntityId| {
             id == part.id
                 || part.group.is_some() && scene.get(id).is_some_and(|e| e.group == part.group)
@@ -261,7 +263,7 @@ impl Session {
                             .flatten()
                             .any(|a| beside(a.entity))
                     })
-                    && !creates_cycle(scene.entities(), run.id, part.id)
+                    && !later.contains(&run.id)
             })
             .map(|run| Service {
                 entity: run.id,

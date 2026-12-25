@@ -40,6 +40,7 @@ pub mod draw;
 pub mod ground;
 pub mod import;
 pub mod kind;
+pub mod phase;
 pub mod project;
 pub mod routes;
 pub mod select;
@@ -243,7 +244,8 @@ pub struct Change {
 
 impl Change {
     /// The step that turns `before` into `after`: groups replaced wholesale, changed entities
-    /// restored by id. `None` if nothing changed.
+    /// restored by id, both in one command: links between groups could push dates, or be a loop,
+    /// with only one of them back. `None` if nothing changed.
     fn between(label: &str, before: &Scene, after: &Scene) -> Option<Change> {
         let (mut undo, mut redo) = (Vec::new(), Vec::new());
         if before.terrain() != after.terrain() {
@@ -270,14 +272,6 @@ impl Change {
                 systems: after.systems().to_vec(),
             });
         }
-        if before.groups() != after.groups() {
-            undo.push(Command::SetGroups {
-                groups: before.groups().to_vec(),
-            });
-            redo.push(Command::SetGroups {
-                groups: after.groups().to_vec(),
-            });
-        }
         // An import adds thousands of elements in one step, too many to look for one by one.
         type ById<'a> = HashMap<EntityId, &'a Entity>;
         let by_id = |scene| -> ById<'_> {
@@ -296,6 +290,7 @@ impl Change {
             .filter(|e| new.get(&e.id).is_some_and(|a| a != e))
             .map(|e| e.id)
             .collect();
+        let regrouped = before.groups() != after.groups();
         let restore = |scene: &Scene, by_id: &ById<'_>, ids: &[&[EntityId]]| {
             let entities: Vec<_> = ids
                 .iter()
@@ -303,10 +298,15 @@ impl Change {
                 .filter_map(|id| by_id.get(id).map(|e| Entity::clone(e)))
                 .collect();
             let missing = scene.missing_route_targets(&entities);
-            if missing.is_empty() {
-                Command::UpsertEntities { entities }
-            } else {
-                Command::RestoreEntities { entities, missing }
+            let groups = regrouped.then(|| scene.groups().to_vec());
+            match groups {
+                Some(groups) if entities.is_empty() => Command::SetGroups { groups },
+                None if missing.is_empty() => Command::UpsertEntities { entities },
+                groups => Command::RestoreEntities {
+                    entities,
+                    missing,
+                    groups,
+                },
             }
         };
         // Removals first, then one upsert (so restored links find their elements).
@@ -318,10 +318,10 @@ impl Change {
                 ids: removed.clone(),
             });
         }
-        if !changed.is_empty() || !removed.is_empty() {
+        if regrouped || !changed.is_empty() || !removed.is_empty() {
             undo.push(restore(before, &old, &[&removed, &changed]));
         }
-        if !changed.is_empty() || !added.is_empty() {
+        if regrouped || !changed.is_empty() || !added.is_empty() {
             redo.push(restore(after, &new, &[&added, &changed]));
         }
         (!undo.is_empty()).then(|| Change {
@@ -1461,6 +1461,7 @@ impl Session {
                     id,
                     name: name.into(),
                     parent,
+                    predecessors: vec![],
                 }],
             }],
         )?;
@@ -1847,6 +1848,8 @@ impl Session {
                 }
             }
             Action::Select { ids, mode } => self.select_many(ids, *mode),
+            Action::Sequence { group, lag, order } => self.sequence(*group, *lag, *order)?,
+            Action::GroupBy { property } => self.group_by(property)?,
             Action::SetTool { tool } => self.set_tool(*tool),
             Action::SketchRoute => self.begin_route(None)?,
             Action::PickRouteEnd => self.pick_route_end()?,
