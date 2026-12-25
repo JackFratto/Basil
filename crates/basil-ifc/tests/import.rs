@@ -250,3 +250,17 @@ fn a_repeated_global_id_is_refused() {
         Err(IfcError::InvalidStructure("duplicate product GlobalId"))
     );
 }
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_material_list_that_names_itself_still_gives_its_color() {
+    let looped = std::str::from_utf8(TURNED)
+        .expect("the sample is ASCII")
+        .replace("(#87,#98),#100);", "(#87,#98),#180);")
+        .replace(
+            "#100=IFCMATERIAL(",
+            "#180=IFCMATERIALLIST((#180,#180,#100));\n#100=IFCMATERIAL(",
+        );
+    let model = read(looped.as_bytes());
+    assert_eq!(element(&model, "Column 1").color, [0.7, 0.7, 0.65]);
+}

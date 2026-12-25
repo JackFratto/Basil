@@ -2,7 +2,7 @@
 
 use ifc_lite_core::{DecodedEntity, EntityDecoder, EntityScanner};
 use ifc_lite_geometry::SubMesh;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// An sRGB color, and how much of it blocks what is behind.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,8 +72,13 @@ impl Colors {
                 }
             }
         }
+        // Exporters often associate the same material with one product at a time.
+        let mut found = HashMap::new();
         for (products, material) in uses {
-            if let Some(color) = first_color(material, &materials, decoder) {
+            let color = *found
+                .entry(material)
+                .or_insert_with(|| first_color(material, &materials, decoder));
+            if let Some(color) = color {
                 colors.products.extend(products.iter().map(|p| (*p, color)));
             }
         }
@@ -202,9 +207,12 @@ fn first_color(
     decoder: &mut EntityDecoder<'_>,
 ) -> Option<Color> {
     let mut pending = vec![material];
-    // A set names its layers, a layer its material: a few steps, even if a broken file loops.
-    for _ in 0..1000 {
-        let id = pending.pop()?;
+    // Each record once, as a broken file can name the same ones over and over.
+    let mut seen = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
         if let Some(color) = materials.get(&id) {
             return Some(*color);
         }
@@ -215,11 +223,13 @@ fn first_color(
             "IFCMATERIALLAYERSETUSAGE"
             | "IFCMATERIALPROFILESETUSAGE"
             | "IFCMATERIALLAYER"
+            | "IFCMATERIALLAYERWITHOFFSETS"
             | "IFCMATERIALLIST"
             | "IFCMATERIALLAYERSET" => 0,
             "IFCMATERIALPROFILESET"
             | "IFCMATERIALCONSTITUENTSET"
             | "IFCMATERIALPROFILE"
+            | "IFCMATERIALPROFILEWITHOFFSETS"
             | "IFCMATERIALCONSTITUENT" => 2,
             _ => continue,
         };
