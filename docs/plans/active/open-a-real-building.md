@@ -91,6 +91,11 @@ tree already uses, on a Ryzen 7 9700X.
 - **Nested parts already work.** `spatial_structure` puts a roof's slabs in the same group as the
   roof.
 
+- **The whole import costs what its shapes do.** Measured on 2026-12-24 after step 4, natively on the
+  same computer: 1.8 s for 5,000 walls with a window opening each, and 7.5 s for 20,000. All 18
+  building and infrastructure files in buildingSMART's Simple-Scene samples import in 30 ms or less
+  each, with every product accounted for and none failed.
+
 Real exports were not tested. We have none until [USR-02](../../backlog/users.md).
 
 ### Approaches to reading a large file
@@ -169,10 +174,11 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
    buffers, where each vertex names its element and the shader looks up that element's pose and
    color. Shapes with many repeats stay instanced. Then, once step 2 is in, measure 20,000 mostly
    different shapes as well as repeated ones.
-4. **Turn products into entities (IFC-06).** `ImportedModel` (groups, entities, location, report)
-   goes in `basil-core`, so `basil-session` can use it without depending on `basil-ifc`. The
-   reader cuts openings, skips products that aren't building parts (openings, grids,
-   annotations), shares repeated shapes, and reports the rest. Test: a new sample with a turned
+4. **Turn products into entities (IFC-06).** Done, except the location, which comes with step 7.
+   `ImportedModel` (groups, entities, location, report) goes in `basil-core`, so `basil-session`
+   can use it without depending on `basil-ifc`. The reader cuts openings, skips products that
+   aren't building parts (openings, grids, annotations), shares repeated shapes, and reports the
+   rest, including parts that lost a piece or an opening. Test: a new sample with a turned
    wall, a door and a window; the two-storey bounds; every product reconciled; the fuzz tests.
 5. **Save shapes once (SAVE-03).** `project.rs` version 2, and an ADR. Test: the second
    invariant, and a committed version 1 file.

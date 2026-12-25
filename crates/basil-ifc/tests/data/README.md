@@ -24,6 +24,27 @@ The Lobby wall has `Pset_WallCommon.FireRating` equal to `REI60`.
 | Lobby | (2000, 100, 0) | 4000 × 200 × 2800 | (0, 0, 0) | (4, 0.2, 2.8) |
 | Gallery | (2000, 1100, 0) | 3000 × 200 × 2600 | (0.5, 1, 3) | (3.5, 1.2, 5.6) |
 
+## Turned studio
+
+[`TurnedStudio.ifc`](TurnedStudio.ifc) is an original synthetic IFC4 model under the repository
+license, for what the other files lack: openings, a turned wall, colors and parts that can't be
+read. Everything is on one storey, Ground. Lengths are millimetres. GlobalIds start with
+`0Turned0000000000000`; the table gives the last two characters.
+
+| Product | GlobalId | What it is |
+|---|---|---|
+| Turned wall | `10` | 5000 × 200 × 3000 mm, centred on (10, 5) m and turned 30°. Its color is (0.9, 0.85, 0.8) |
+| Doorway, Window opening | `11`, `13` | Openings in that wall: 900 × 2100 mm, 1.2 m left of its middle, and 1200 × 1000 mm, 1 m right of it with the sill at 900 mm |
+| Front door | `15` | Fills the doorway |
+| North window | `17` | A wooden sill (0.8, 0.6, 0.4) under a larger pane (0.5, 0.7, 0.8), 75 % transparent |
+| Broken beam | `27` | Its shape refers to a record that isn't there |
+| Column 1, Column 2 | `20`, `21` | The same 300 × 400 × 3000 mm shape, written twice, the second turned 45°. Their color (0.7, 0.7, 0.65) is their material's |
+| Room 1 | `23` | A space |
+| Note | `25` | An annotation, so not a building part |
+| Chair | `26` | Has no shape |
+| Wall with a bad opening | `30` | Its opening's shape can't be read |
+| Shelf 1, Shelf 2 | `33`, `34` | They share a shape with two pieces, one of which can't be read |
+
 ## buildingSMART house
 
 `Building-Architecture-IFC2X3.ifc`, `Building-Architecture-IFC4.ifc` and

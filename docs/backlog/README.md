@@ -182,7 +182,7 @@ sets it to `Done`.
 | [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
 | [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Done (#24) |
-| [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |
+| [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Done (#26) |
 | [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
 | [IFC-08](ifc.md) | Place the model at its georeferenced coordinates | agent-ready | S | IFC-06, SITE-02 | Todo |
 | [IFC-09](ifc.md) | Parse IFC off the main thread | agent-ready | M | IFC-07 | Todo |

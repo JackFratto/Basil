@@ -233,6 +233,8 @@ pub mod props {
     /// [`PropertyValue::Text`]: the element's IFC `GlobalId`, which finds it again in a later
     /// export of the same model.
     pub const GLOBAL_ID: &str = "GlobalId";
+    /// [`PropertyValue::Text`]: the name of the storey the element is on, for a phase plan.
+    pub const STOREY: &str = "storey";
 
     /// Conventional values for [`TYPE`] (matched case-insensitively).
     pub mod types {

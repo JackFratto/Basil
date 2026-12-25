@@ -27,6 +27,7 @@ allow = [
 # test tooling.
 exceptions = [
     { crate = "ifc-lite-core", allow = ["MPL-2.0"] }, # basil-ifc's IFC parser (ADR 0009)
+    { crate = "ifc-lite-geometry", allow = ["MPL-2.0"] }, # its shapes (ADR 0009)
     { crate = "cbindgen", allow = ["MPL-2.0"] },   # gpui's build tool (desktop)
     { crate = "dwrote", allow = ["MPL-2.0"] },     # gpui's font loading (desktop)
     { crate = "option-ext", allow = ["MPL-2.0"] }, # the WebDriver test tooling and xtask

@@ -4,8 +4,11 @@
 //! The parsing is ifc-lite's ([ADR 0009](../../../docs/decisions/0009-read-ifc-with-ifc-lite.md));
 //! every public type here is Basil's own, so an ifc-lite upgrade stays inside this crate.
 
+mod color;
+mod import;
 mod properties;
 
+pub use import::import;
 pub use properties::{ProductProperties, product_properties};
 
 use basil_core::props::types;

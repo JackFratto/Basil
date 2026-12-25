@@ -123,6 +123,6 @@ whoever is changing the viewer.
   element's pose looked up by index.
 - **Open or inside-out meshes.** Picking and drawing treat triangles as two-sided, and an edge
   with one face counts as a boundary.
-- **ifc-lite may return vertices already placed in the world.** IFC-06 has to keep the product's
-  rotation, or dimensions would follow the world's axes instead of the wall's.
+- **ifc-lite returns vertices already placed in the world.** IFC-06 divides out the product's
+  placement, so dimensions follow the wall's axes instead of the world's.
 - **For Nick or Jack:** approve decisions 1 to 6. Decision 1 is the costliest to change later.
