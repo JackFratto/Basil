@@ -3,16 +3,16 @@
 //! is picked, built on and drawn like the rest of the model.
 //!
 //! The surface is the grid's cells, each split into two triangles along its south-west to
-//! north-east diagonal. [`Terrain::height_at`] and [`Terrain::raycast`] describe that surface,
-//! and the renderer draws it as a model of card sheets, one per level.
+//! north-east diagonal. [`Terrain::height_at`] and [`Terrain::raycast`] describe that surface.
 //!
-//! Once it is edited, the ground is [`Voxels`]: the height field voxelized, then reshaped and
-//! painted by the terrain tools. [`Terrain::ground_at`] and [`Terrain::raycast_ground`] answer
-//! for whichever is the ground: the voxels when there are some, else the surface.
+//! Once it is edited, the ground is [`Voxels`]: the height field as columns, to the millimetre,
+//! then reshaped and painted by the terrain tools. [`Terrain::ground_at`] and
+//! [`Terrain::raycast_ground`] answer for whichever is the ground: the columns when there are
+//! some, else the height field.
 
 use crate::coords::Vec3;
 use crate::geom::{Aabb, Ray};
-use crate::voxels::{VoxelHit, Voxels};
+use crate::voxels::Voxels;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -30,7 +30,7 @@ pub struct Terrain {
     /// The height (absolute z, meters) of each node, row by row from the south and west:
     /// `heights[row * columns + column]`.
     pub heights: Vec<f64>,
-    /// The ground as voxels, once it has been edited (see [`Voxels`]).
+    /// The ground as columns, once it has been edited (see [`Voxels`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub voxels: Option<Voxels>,
@@ -123,8 +123,8 @@ impl Terrain {
         }
     }
 
-    /// The ground's height at (`x`, `y`): the top of the voxels there, if the ground is voxels,
-    /// else the surface ([`Terrain::height_at`]).
+    /// The ground's height at (`x`, `y`): the columns' surface ([`Voxels::surface_at`]) once
+    /// it has been edited, else the height field's ([`Terrain::height_at`]).
     pub fn ground_at(&self, x: f64, y: f64) -> Option<f64> {
         match &self.voxels {
             Some(v) => v.surface_at(x, y),
@@ -132,8 +132,27 @@ impl Terrain {
         }
     }
 
-    /// Distance along `ray` to the ground: the first solid voxel's face, if the ground is voxels,
-    /// else the surface ([`Terrain::raycast`]).
+    /// How steep the ground is at (`x`, `y`): its rise over its run up the slope (0.05 is 5 %,
+    /// 1 in 20), across the meter around it, or as much of that as is on the site.
+    pub fn slope_at(&self, x: f64, y: f64) -> Option<f64> {
+        const REACH: f64 = 0.5;
+        let here = self.ground_at(x, y)?;
+        let along = |dx: f64, dy: f64| {
+            let side = |k: f64| {
+                self.ground_at(x + k * dx, y + k * dy)
+                    .map_or((0.0, here), |h| (REACH, h))
+            };
+            let ((back, low), (ahead, high)) = (side(-REACH), side(REACH));
+            if back + ahead > 0.0 {
+                (high - low) / (back + ahead)
+            } else {
+                0.0
+            }
+        };
+        Some(along(1.0, 0.0).hypot(along(0.0, 1.0)))
+    }
+
+    /// Distance along `ray` to the ground, as it is drawn and as [`Terrain::ground_at`] has it.
     pub fn raycast_ground(&self, ray: &Ray) -> Option<f64> {
         match &self.voxels {
             Some(v) => v.raycast(ray).map(|h| h.t),
@@ -141,7 +160,7 @@ impl Terrain {
         }
     }
 
-    /// The height field as voxels: [`VOXEL_SIZE`](crate::voxels::VOXEL_SIZE) cubes of the site's
+    /// The height field as columns [`VOXEL_SIZE`](crate::voxels::VOXEL_SIZE) wide, of the site's
     /// board (the first of the [default materials](crate::voxels::default_materials)). How the
     /// ground is first drawn, and what the terrain tools start from.
     pub fn voxelized(&self) -> Voxels {
@@ -151,11 +170,6 @@ impl Terrain {
             crate::voxels::default_materials(),
             0,
         )
-    }
-
-    /// Where `ray` meets the voxels, if the ground is voxels.
-    pub fn raycast_voxels(&self, ray: &Ray) -> Option<VoxelHit> {
-        self.voxels.as_ref()?.raycast(ray)
     }
 
     /// The cell holding (`x`, `y`) and where in it (0..=1 east and north), or `None` outside
@@ -405,18 +419,29 @@ mod tests {
         let v = Voxels::from_height_field(&t, 0.5, crate::voxels::default_materials(), 0);
         t.voxels = Some(v);
         assert!(t.is_valid());
-        // The voxels' surface: at or under the height field, within one voxel.
+        // The same ground, to the millimetre.
         let (g, h) = (
             t.ground_at(5.25, 5.25).unwrap(),
             t.height_at(5.25, 5.25).unwrap(),
         );
-        assert!(g <= h && h - g < 0.5, "{g} vs {h}");
+        assert!((g - h).abs() <= 0.0005 + 1e-9, "{g} vs {h}");
         let down = Ray::new(Vec3::new(5.25, 5.25, 10.0), -Vec3::Z);
         assert!((t.raycast_ground(&down).unwrap() - (10.0 - g)).abs() < 1e-9);
         let moved = t.translated(Vec3::new(100.0, 0.0, 2.0));
         assert!((moved.ground_at(105.25, 5.25).unwrap() - (g + 2.0)).abs() < 1e-9);
         let json = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Terrain>(&json).unwrap(), t);
+        // 1 in 10, in the middle and at the edges (level the other way), before and after.
+        let plain = Terrain {
+            voxels: None,
+            ..t.clone()
+        };
+        for g in [&t, &plain] {
+            for (x, y) in [(5.25, 5.25), (9.0, 0.0)] {
+                assert!((g.slope_at(x, y).unwrap() - 0.1).abs() < 2e-3, "{x}, {y}");
+            }
+            assert_eq!(g.slope_at(-1.0, 5.0), None);
+        }
         // Without voxels, a terrain serializes as it always did.
         let plain = Terrain::from_fn([0.0, 0.0], 1.0, 2, 2, |_, _| 0.0);
         assert!(!serde_json::to_string(&plain).unwrap().contains("voxels"));

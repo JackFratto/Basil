@@ -16,8 +16,8 @@
 use basil_core::sketch::FlatTri;
 use basil_core::{CameraCommand, Command, Engine, Entity, EntityId, Lifespan, Terrain, Timestamp};
 use basil_render::{
-    AnnotationLine, ColorBy, FrameData, FrameOptions, OverlayBox, Palette, PixelLayout, Renderer,
-    TerrainMesh, Theme, ViewMode, WgpuRenderer, hull_outline,
+    AnnotationLine, ColorBy, FrameData, FrameOptions, GroundStyle, OverlayBox, Palette,
+    PixelLayout, Renderer, TerrainMesh, Theme, ViewMode, WgpuRenderer, hull_outline,
 };
 use glam::DVec3;
 use std::cell::Cell;
@@ -1029,63 +1029,108 @@ fn ren_018_colorings_apply_in_every_mode() {
     }
 }
 
+/// `e`'s terrain, drawn on paper in `style`.
+fn draw_ground(r: &mut WgpuRenderer, e: &Engine, style: GroundStyle) -> Vec<u8> {
+    let opts = FrameOptions {
+        palette: PAPER,
+        terrain: e
+            .scene()
+            .terrain()
+            .map(|t| std::sync::Arc::new(TerrainMesh::build(t, style))),
+        ..FrameOptions::default()
+    };
+    draw_with(r, e, &opts)
+}
+
+/// `height` (over a plan point from the middle) as a site 60 m square at `at`, seen from
+/// `eye` from there.
+fn site(at: DVec3, eye: DVec3, height: impl Fn(f64, f64) -> f64) -> Engine {
+    let terrain = Terrain::from_fn([at.x - 30.0, at.y - 30.0], 0.5, 121, 121, |x, y| {
+        at.z + height(x - at.x, y - at.y)
+    });
+    let mut e = new_engine();
+    for c in [
+        Command::SetViewport {
+            width: W as f64,
+            height: H as f64,
+        },
+        Command::SetTerrain {
+            terrain: Some(terrain),
+        },
+        Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: at + eye,
+                target: at,
+            },
+        },
+    ] {
+        e.dispatch(&c).unwrap();
+    }
+    e
+}
+
 #[test]
-fn ren_019_terrain_is_a_card_model_of_its_levels() {
+fn ren_019_terrain_is_drawn_smooth_or_as_card() {
     let Some(mut r) = renderer(W, H) else { return };
-    // A plane rising 1 m in 10 to the east, seen from (almost) straight above: a sheet for
-    // every 0.5 m, so a step every 5 m along x, each one where the ground reaches the next level.
-    let site = |at: DVec3| -> Engine {
-        let terrain = Terrain::from_fn([at.x - 30.0, at.y - 30.0], 2.0, 31, 31, |x, _| {
-            at.z + 0.1 * (x - at.x)
-        });
-        let mut e = new_engine();
-        for c in [
-            Command::SetViewport {
-                width: W as f64,
-                height: H as f64,
-            },
-            Command::SetTerrain {
-                terrain: Some(terrain),
-            },
-            Command::Camera {
-                command: CameraCommand::LookAt {
-                    eye: at + DVec3::new(0.0, -1.0, 40.0),
-                    target: at,
-                },
-            },
-        ] {
-            e.dispatch(&c).unwrap();
-        }
-        e
-    };
-    let drawn = |r: &mut WgpuRenderer, e: &Engine| {
-        let opts = FrameOptions {
-            palette: PAPER,
-            terrain: e
-                .scene()
-                .terrain()
-                .map(|t| std::sync::Arc::new(TerrainMesh::build(t))),
-            ..FrameOptions::default()
-        };
-        draw_with(r, e, &opts)
-    };
-    let e = site(DVec3::ZERO);
-    let img = drawn(&mut r, &e);
-    save("ren_019_card_model", &img, W, H);
+    let above = DVec3::new(0.0, -1.0, 40.0);
+    let far = DVec3::new(5.0e6, -5.0e6, 1000.0);
+
+    // Smooth, the default: a round hill in shaded relief. Along a line over it the shade changes
+    // gently, with no line or step anywhere, and its sides toward and away from the light differ.
+    let hill = |x: f64, y: f64| 3.0 * (-(x * x + y * y) / 120.0).exp();
+    let e = site(DVec3::ZERO, above, hill);
+    let img = draw_ground(&mut r, &e, GroundStyle::default());
+    save("ren_019_smooth", &img, W, H);
     let (o, vp) = (e.observe(), e.viewport());
+    let shade = |img: &[u8], x: f64, y: f64| {
+        let (sx, sy) = o
+            .project_to_screen(DVec3::new(x, y, hill(x, y)), &vp)
+            .unwrap();
+        luminance(pixel(img, W, sx.round() as u32, sy.round() as u32))
+    };
+    let along: Vec<f32> = (0..160)
+        .map(|k| shade(&img, -20.0 + 0.25 * f64::from(k), 0.0))
+        .collect();
+    let steepest = along
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        steepest <= 8.0,
+        "a line or a step across smooth ground: {steepest}"
+    );
+    let (toward, away) = (shade(&img, -6.0, 6.0), shade(&img, 6.0, -6.0));
+    assert!(
+        toward > away + 20.0,
+        "the relief reads: {toward} toward the light, {away} away"
+    );
+    let smooth_far = draw_ground(&mut r, &site(far, above, hill), GroundStyle::default());
+    assert_images_match(&img, &smooth_far, "smooth ground at a 5e6 m offset");
+
+    // Card: a plane rising 1 m in 10 to the east, seen from (almost) straight above: a sheet
+    // for every 0.5 m, so a step every 5 m along x, each where the ground reaches the next level.
+    let ramp = |x: f64, _: f64| 0.1 * x;
+    let card = GroundStyle::Card { step: 500 };
+    let e = site(DVec3::ZERO, above, ramp);
+    let img = draw_ground(&mut r, &e, card);
+    save("ren_019_card_model", &img, W, H);
     // Brightness at a world point on a sheet (the darkest pixel within one of it).
-    let at = |x: f64, z: f64| {
+    let at = |img: &[u8], x: f64, z: f64| {
         let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
         let (sx, sy) = (sx.round() as i64, sy.round() as i64);
         (-1..=1)
             .flat_map(|dx| (-1..=1).map(move |dy| (sx + dx, sy + dy)))
-            .map(|(x, y)| luminance(pixel(&img, W, x as u32, y as u32)))
+            .map(|(x, y)| luminance(pixel(img, W, x as u32, y as u32)))
             .fold(f32::MAX, f32::min)
     };
     for k in -3..=2 {
         // The sheet at level 0.5 k runs from x = 5 k to the step up at 5 (k + 1).
         let (x0, z) = (5.0 * f64::from(k), 0.5 * f64::from(k));
-        let (open, near, foot) = (at(x0 + 1.5, z), at(x0 + 3.0, z), at(x0 + 4.85, z));
+        let (open, near, foot) = (
+            at(&img, x0 + 1.5, z),
+            at(&img, x0 + 3.0, z),
+            at(&img, x0 + 4.85, z),
+        );
         assert!(
             (open - near).abs() <= 2.0,
             "sheet at {z} m is flat: {open} vs {near} (no lines across it)"
@@ -1095,16 +1140,26 @@ fn ren_019_terrain_is_a_card_model_of_its_levels() {
             "the step up from {z} m shades the sheet below: {foot} vs {open}"
         );
     }
+    // Sheets of another thickness: a step every 1 m of height is one every 10 m.
+    let thick = draw_ground(&mut r, &e, GroundStyle::Card { step: 1000 });
+    assert!(
+        at(&thick, 4.85, 0.0) + 8.0 > at(&thick, 1.5, 0.0),
+        "no step at 0.5 m"
+    );
+    assert!(
+        at(&thick, 9.85, 0.0) + 8.0 < at(&thick, 1.5, 0.0),
+        "one at 1 m"
+    );
     // At survey coordinates, the same drawing: the steps stay on their elevations.
-    let far = drawn(&mut r, &site(DVec3::new(5.0e6, -5.0e6, 1000.0)));
-    save("ren_019_card_model_far", &far, W, H);
-    assert_images_match(&img, &far, "terrain at a 5e6 m offset");
+    let card_far = draw_ground(&mut r, &site(far, above, ramp), card);
+    save("ren_019_card_model_far", &card_far, W, H);
+    assert_images_match(&img, &card_far, "terrain at a 5e6 m offset");
 }
 
-/// Voxels raised and painted stand on the site as a stack of card in their material, the edge
-/// shaded.
+/// Ground raised and painted stands on the site in its material, its side in shade, in either
+/// style.
 #[test]
-fn raised_voxels_stand_on_the_site_in_their_material() {
+fn raised_ground_stands_on_the_site_in_its_material() {
     let Some(mut r) = renderer(W, H) else { return };
     let mut terrain = Terrain::from_fn([-30.0, -30.0], 2.0, 31, 31, |_, _| 0.0);
     let mut v = terrain.voxelized();
@@ -1117,7 +1172,7 @@ fn raised_voxels_stand_on_the_site_in_their_material() {
         })
         .map(|(i, j)| basil_core::ColumnEdit {
             index: v.index(i, j) as u32,
-            runs: basil_core::voxels::with_top(v.column(i, j), v.top(i, j).unwrap() + 4, grass),
+            runs: basil_core::voxels::with_top(v.column(i, j), v.top(i, j).unwrap() + 2000, grass),
         })
         .collect();
     assert!(v.edit(&edits));
@@ -1140,40 +1195,37 @@ fn raised_voxels_stand_on_the_site_in_their_material() {
     ] {
         e.dispatch(&c).unwrap();
     }
-    let opts = FrameOptions {
-        palette: PAPER,
-        terrain: e
-            .scene()
-            .terrain()
-            .map(|t| std::sync::Arc::new(TerrainMesh::build(t))),
-        ..FrameOptions::default()
-    };
-    let img = draw_with(&mut r, &e, &opts);
-    save("voxels_raised", &img, W, H);
     let (o, vp) = (e.observe(), e.viewport());
-    let px = |p: DVec3| {
-        let (x, y) = o.project_to_screen(p, &vp).unwrap();
-        pixel(&img, W, x.round() as u32, y.round() as u32)
-    };
-    let top = px(DVec3::new(0.0, 0.0, 2.0));
-    assert!(
-        top[1] > top[0] + 30 && top[1] > top[2] + 30,
-        "the top is green: {top:?}"
-    );
-    // Its south side, facing the camera, halfway up: the same green, in shade.
-    let side = px(DVec3::new(0.0, -6.05, 1.0));
-    assert!(
-        side[1] > side[0] && side[1] > side[2],
-        "the side is green: {side:?}"
-    );
-    assert!(
-        luminance(side) + 15.0 < luminance(top),
-        "{side:?} vs {top:?}"
-    );
-    // The site around it is the board.
-    let board = px(DVec3::new(-20.0, -20.0, 0.0));
-    let site = rgb8(basil_render::SITE_COLOR);
-    assert!(diff(board, site) <= 6, "{board:?} vs {site:?}");
+    for (name, style) in [
+        ("ground_raised_smooth", GroundStyle::Smooth),
+        ("ground_raised_card", GroundStyle::Card { step: 500 }),
+    ] {
+        let img = draw_ground(&mut r, &e, style);
+        save(name, &img, W, H);
+        let px = |p: DVec3| {
+            let (x, y) = o.project_to_screen(p, &vp).unwrap();
+            pixel(&img, W, x.round() as u32, y.round() as u32)
+        };
+        let top = px(DVec3::new(0.0, 0.0, 2.0));
+        assert!(
+            top[1] > top[0] + 30 && top[1] > top[2] + 30,
+            "{name}: the top is green: {top:?}"
+        );
+        // Its south side, facing the camera, just under the top: the same green, in shade.
+        let side = px(DVec3::new(0.0, -5.87, 1.45));
+        assert!(
+            side[1] > side[0] && side[1] > side[2],
+            "{name}: the side is green: {side:?}"
+        );
+        assert!(
+            luminance(side) + 15.0 < luminance(top),
+            "{name}: {side:?} vs {top:?}"
+        );
+        // The site around it is the board.
+        let board = px(DVec3::new(-20.0, -20.0, 0.0));
+        let site = rgb8(basil_render::SITE_COLOR);
+        assert!(diff(board, site) <= 6, "{name}: {board:?} vs {site:?}");
+    }
 }
 
 /// The render invariants again, in a parallel (axonometric) view. REN-003 checks its own
@@ -1200,7 +1252,7 @@ fn render_invariants_hold_in_a_parallel_view() {
         ("REN-016", ren_016_hidden_entities_leave_no_trace),
         ("REN-017", ren_017_glass_hides_nothing_behind_it),
         ("REN-018", ren_018_colorings_apply_in_every_mode),
-        ("REN-019", ren_019_terrain_is_a_card_model_of_its_levels),
+        ("REN-019", ren_019_terrain_is_drawn_smooth_or_as_card),
     ];
     let failed: Vec<&str> = invariants
         .into_iter()

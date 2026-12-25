@@ -394,16 +394,16 @@ fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
 
 // ------------------------------------------------------------------ terrain
 
-// The site's ground as an architect's site model: a sheet of card for every level, each cut
-// where the ground drops below it, stacked on a board. Tops are flat; each step shows its cut
-// edge in shade with a crease where every sheet meets the next, and casts a soft shadow on the
-// sheet below it, so level changes read from any angle (straight down too). Drawn ground is the
-// same, in its own color. No contour lines: the steps are the levels.
+// The site's ground, in one of two styles. Smooth: its surface in shaded relief, lit from the
+// north-west as maps are, with no lines on it. Card: an architect's site model, a sheet of card
+// for every level, each cut where the ground drops below it. Tops are flat; each step shows its
+// cut edge in shade with a crease where every sheet meets the next, and casts a soft shadow on
+// the sheet below it, so level changes read from any angle (straight down too).
 struct TerrainOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    // Height above a multiple of the level interval (meters).
+    // Card: height above a multiple of the level interval (meters).
     @location(2) height: f32,
     @location(3) color: vec3<f32>,
     // Height of the vertex (`pos.z`) and of the surface under it, relative to the mesh origin.
@@ -441,22 +441,41 @@ fn lines_every(height: f32, interval: f32, width: f32) -> f32 {
     return line * crowd;
 }
 
+/// Smooth ground: shaded relief. Slopes are drawn steeper than they are, so a gentle site still
+/// shows its shape; level ground keeps the material's own color.
+fn smooth_ground(n: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
+    let light = normalize(vec3(-0.5, 0.5, 0.75));
+    let relief = normalize(vec3(n.xy * 2.5, max(n.z, 1e-3)));
+    let lit = dot(relief, light) / light.z;
+    // Toward the light a little brighter, away from it darker, easing off as it gets steep.
+    let shade = select(1.0 - 0.52 * (1.0 - exp(-1.5 * (1.0 - lit))), 1.0 + 0.16 * (lit - 1.0), lit > 1.0);
+    return color * shade;
+}
+
 /// The model's card: lit tops, shaded cut edges with a crease at every sheet, and the shadow
-/// each step casts on the sheet below it.
+/// each step casts on the sheet below it. Or smooth ground, whose cut edge at the border is
+/// shaded the same way.
 fn terrain_drawing(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
     let card = srgb_to_linear(in.color);
-    let side = 1.0 - smoothstep(0.3, 0.7, abs(n.z));
+    let interval = g.terrain_b.x;
+    let smooth_style = interval <= 0.0;
     // Lit from the north-west, as maps are: edges facing away from it darker.
     let light = normalize(vec3(-0.5, 0.5, 0.75));
     let lit = clamp(dot(n, light), 0.0, 1.0);
-    var c = card * mix(1.0, mix(0.6, 0.86, lit), side);
+    let edge = card * mix(0.6, 0.86, lit);
+    if (smooth_style) {
+        // Cut edges (and an overhang's underside) don't face up at all; the surface always does.
+        return select(smooth_ground(n, card), edge, n.z < 1e-4);
+    }
+    let side = 1.0 - smoothstep(0.3, 0.7, abs(n.z));
+    var c = mix(card, edge, side);
     // Creases where the sheets of an edge meet.
-    let crease = lines_every(in.height, g.terrain_b.x, 1.5) * side;
+    let crease = lines_every(in.height, interval, 1.5) * side;
     c = c * (1.0 - 0.45 * crease);
     // On a top: how far (logical px) to the foot of the next step up, where the surface reaches
     // the next level. The sheet darkens toward it, like card in the shadow of the one above.
-    let rise = max(in.z + g.terrain_b.x - in.ground, 0.0);
+    let rise = max(in.z + interval - in.ground, 0.0);
     let per_px = max(fwidth(in.ground), 1e-7) / g.target_info.w;
     let shadow = (1.0 - smoothstep(0.0, 7.0, rise / per_px)) * (1.0 - side);
     c = c * (1.0 - 0.28 * shadow);

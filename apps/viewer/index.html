@@ -135,8 +135,8 @@
           <h3>New from sample</h3>
           <button type="button" class="asset" role="menuitem" data-sample="reference">Three-storey building</button>
           <button type="button" class="asset" role="menuitem" data-sample="cafe">Café</button>
-          <h3>Settings</h3>
-          <button type="button" class="asset" role="menuitem" id="settings" aria-haspopup="dialog" aria-expanded="false">Theme…</button>
+          <hr>
+          <button type="button" class="asset" role="menuitem" id="settings" aria-haspopup="dialog" aria-expanded="false">Settings…</button>
         </div>
         <input type="file" id="file-input" accept=".json,application/json" aria-label="Project file" hidden>
         <dialog id="file-dialog" class="file-dialog" aria-labelledby="file-dialog-title" aria-describedby="file-dialog-text">
@@ -150,9 +150,10 @@
         </dialog>
         <div id="catalog" class="panel catalog" role="menu" aria-label="Insert an element" hidden></div>
         <div id="draw-menu" class="panel catalog draw-menu" role="menu" aria-label="Draw an element" hidden></div>
-        <!-- While drawing: which of the three clicks is next. -->
+        <!-- While drawing: which click is next, or the brush. -->
         <div id="draw-hint" class="panel draw-hint" hidden aria-live="polite"></div>
-        <!-- Settings: the theme for the drawing and the panels (remembered in this browser). -->
+        <!-- Settings: the theme for the drawing and the panels, and how the ground is drawn (remembered
+             in this browser). -->
         <div id="settings-menu" class="panel settings-menu" role="dialog" aria-label="Settings" hidden>
           <h3>Theme</h3>
           <div class="theme-choice" role="radiogroup" aria-label="Theme">
@@ -162,6 +163,18 @@
             <button type="button" role="radio" aria-checked="false" data-theme-choice="paper"><i class="swatch paper" aria-hidden="true"></i>Paper</button>
           </div>
           <p class="muted">Light is pure white; Paper is natural drawing paper. System follows your computer's light or dark setting.</p>
+          <h3>Ground</h3>
+          <div class="ground-choice" role="radiogroup" aria-label="Ground">
+            <button type="button" role="radio" aria-checked="false" data-ground="smooth">Smooth</button>
+            <button type="button" role="radio" aria-checked="false" data-ground="card">Card model</button>
+          </div>
+          <div id="ground-steps" class="ground-choice steps" role="radiogroup" aria-label="Height of a sheet of card" hidden>
+            <button type="button" role="radio" aria-checked="false" data-ground-step="250">0.25 m</button>
+            <button type="button" role="radio" aria-checked="false" data-ground-step="500">0.5 m</button>
+            <button type="button" role="radio" aria-checked="false" data-ground-step="1000">1 m</button>
+            <button type="button" role="radio" aria-checked="false" data-ground-step="2000">2 m</button>
+          </div>
+          <p class="muted">Card model draws the same ground as stacked sheets, each edge a contour line.</p>
         </div>
         <div id="dimensions" class="dimensions" aria-hidden="true"></div>
         <div id="snap-label" class="snap-label" hidden aria-hidden="true"></div>

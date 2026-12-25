@@ -1,8 +1,8 @@
-//! The Draw button, its menu (floor, roof, wall, column, beam, mass; and for the voxel terrain a
-//! color and a tool: the lasso, or the Paint, Raise, Lower and Smooth brushes) and the bar shown
-//! while drawing: ① Corner ② Size ③ Height, or ① Outline ② Level for the lasso, the current one
-//! lit, or the brush and its size. The session does the work; B draws another of the last one
-//! chosen.
+//! The Draw button, its menu (floor, roof, wall, column, beam, mass; and for the terrain a color
+//! and a tool: a pad, or the Paint, Raise, Lower, Smooth and Flatten brushes) and the bar shown
+//! while drawing: ① Corner ② Size ③ Height, or ① Outline ② Level and the slope of its sides for
+//! a pad, the current step lit; or the brush, its size and strength, the slope under it and the
+//! ground it moved. The session does the work; B draws another of the last one chosen.
 
 use crate::ui::{
     append, create, el, hex, html, on_click, report, set_pressed, target_closest, window, with,
@@ -10,26 +10,32 @@ use crate::ui::{
 use basil_web::session::catalog;
 use basil_web::session::draw::DRAWABLE;
 use basil_web::session::draw::terrain::TERRAIN_COLORS;
-use basil_web::session::{BrushKind, DrawKind, DrawStep, Session};
+use basil_web::session::ground::format_slope;
+use basil_web::session::{BrushKind, DrawKind, DrawStep, PadSides, Session};
 use basil_web::{Action, Listener, WebViewer};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, HtmlInputElement};
 
 /// The terrain tools: `(id, label, title)`.
-const TERRAIN_TOOLS: [(&str, &str, &str); 5] = [
+const TERRAIN_TOOLS: [(&str, &str, &str); 6] = [
     (
-        "lasso",
-        "Lasso",
-        "Outline ground with a curve, then fill or cut it to a level",
+        "pad",
+        "Pad",
+        "Outline level ground, set its height, and its sides are graded to meet the site",
     ),
     (
         "paint",
         "Paint",
         "Drag to paint the ground in the color chosen",
     ),
-    ("raise", "Raise", "Drag to raise the ground a layer"),
-    ("lower", "Lower", "Drag to lower the ground a layer"),
-    ("smooth", "Smooth", "Drag to even out steps and sharp edges"),
+    ("raise", "Raise", "Drag to build the ground up softly"),
+    ("lower", "Lower", "Drag to dig the ground down softly"),
+    ("smooth", "Smooth", "Drag to even out bumps and sharp edges"),
+    (
+        "flatten",
+        "Flatten",
+        "Drag to bring the ground to the level where you start",
+    ),
 ];
 
 fn brush_of(id: &str) -> Option<BrushKind> {
@@ -76,7 +82,7 @@ fn build(root: &Element) {
         "Click a corner, the opposite corner, then the height. A line or a point is as narrow \
          as the element goes; no height takes its standard height.",
     ));
-    // Terrain: a color (for the lasso and Paint), then a tool.
+    // Terrain: a color (for pads and Paint), then a tool.
     let _ = root.append_child(&create("h3", "", "Terrain"));
     let colors = create("div", "terrain-colors", "");
     for (id, name, rgb) in TERRAIN_COLORS {
@@ -122,8 +128,9 @@ fn build(root: &Element) {
     let _ = root.append_child(&create(
         "p",
         "muted",
-        "The ground is voxels: the lasso fills or cuts what it outlines to a level, and the \
-         brushes work whatever is under them as you drag. [ and ] size the brush.",
+        "A pad is level ground inside a curve, with sides sloped to meet the site. The brushes \
+         work the ground under them as you drag: [ and ] change their size, with Shift their \
+         strength.",
     ));
 }
 
@@ -154,6 +161,7 @@ pub fn sync(session: &Session) {
     sync_terrain(session);
     if let Some(b) = session.brush_state() {
         sync_brush(&b);
+        sync_live(session);
         return;
     }
     let state = session.draw_state();
@@ -164,7 +172,7 @@ pub fn sync(session: &Session) {
             .iter()
             .find(|(id, _)| *id == a.id)
             .map_or(a.name, |(_, label)| *label),
-        DrawKind::Terrain { .. } => "Terrain",
+        DrawKind::Terrain { .. } => "Pad",
     });
     if let Ok(Some(span)) = button.query_selector("span") {
         span.set_text_content(Some(label));
@@ -174,6 +182,8 @@ pub fn sync(session: &Session) {
         bar.set_hidden(true);
         return;
     };
+    // (Rebuilding the bar takes the focus from a side chosen with the keyboard.)
+    let focused = bar.contains(crate::ui::document().active_element().as_deref());
     bar.set_inner_html("");
     let steps = create("ol", "", "");
     for step in state.kind.steps().iter().copied() {
@@ -211,9 +221,71 @@ pub fn sync(session: &Session) {
         let _ = swatch.style().set_property("background", &hex(color));
         let _ = title.prepend_with_node_1(&swatch);
     }
-    append(&bar, &[&title, &steps, &create("span", "keys", keys)]);
+    append(&bar, &[&title, &steps]);
+    if let DrawKind::Terrain { .. } = state.kind {
+        let sides = sides_choice(session.pad_sides());
+        let _ = bar.append_child(&sides);
+        if focused
+            && let Ok(Some(b)) = sides.query_selector("[aria-checked=true]")
+            && let Ok(b) = b.dyn_into::<HtmlElement>()
+        {
+            let _ = b.focus();
+        }
+        // What the last pad moved, while the next one is outlined.
+        let moved = session.earthwork().map(|e| e.label()).unwrap_or_default();
+        let _ = bar.append_child(&create("span", "earthwork", &moved));
+    }
+    let _ = bar.append_child(&create("span", "keys", keys));
     let _ = bar.set_attribute("data-step", &state.step.number().to_string());
     bar.set_hidden(false);
+}
+
+/// The slopes a pad's sides can have, `chosen` the one they do.
+fn sides_choice(chosen: PadSides) -> Element {
+    let group = with(
+        create("div", "sides", ""),
+        &[("role", "radiogroup"), ("aria-label", "Sides")],
+    );
+    let _ = group.append_child(&create("span", "", "Sides"));
+    for s in PadSides::ALL {
+        let title = match s {
+            PadSides::Vertical => "Straight up and down".to_string(),
+            _ => format!("One up for every {} across", s.run()),
+        };
+        let b = with(
+            create("button", "", s.label()),
+            &[
+                ("type", "button"),
+                ("role", "radio"),
+                ("data-pad-sides", s.id()),
+                ("aria-checked", &(s == chosen).to_string()),
+                ("title", &title),
+            ],
+        );
+        let _ = group.append_child(&b);
+    }
+    group
+}
+
+/// What changes in the brush's bar as it moves: the slope under it, and the ground moved by the
+/// stroke under way (or the last one). Every frame.
+pub fn sync_live(session: &Session) {
+    let Some(b) = session.brush_state() else {
+        return;
+    };
+    let slope = b
+        .slope
+        .map(|s| format!("Slope {}", format_slope(s)))
+        .unwrap_or_default();
+    let moved = session.earthwork().map(|e| e.label()).unwrap_or_default();
+    let bar: Element = el("draw-hint");
+    for (class, text) in [("slope", slope), ("earthwork", moved)] {
+        if let Ok(Some(span)) = bar.query_selector(&format!(".{class}"))
+            && span.text_content().as_deref() != Some(text.as_str())
+        {
+            span.set_text_content(Some(&text));
+        }
+    }
 }
 
 /// The terrain color and tool shown as chosen in the menu.
@@ -221,7 +293,7 @@ fn sync_terrain(session: &Session) {
     let color = hex(session.terrain_color());
     let tool = match (session.brush_state(), session.draw_state()) {
         (Some(b), _) => Some(b.kind.id()),
-        (None, Some(d)) if matches!(d.kind, DrawKind::Terrain { .. }) => Some("lasso"),
+        (None, Some(d)) if matches!(d.kind, DrawKind::Terrain { .. }) => Some("pad"),
         _ => None,
     };
     let root: HtmlElement = el("draw-menu");
@@ -266,18 +338,26 @@ fn sync_brush(b: &basil_web::session::BrushState) {
         "size",
         &basil_web::session::annotate::format_length(b.radius),
     );
-    append(
-        &bar,
-        &[
-            &title,
-            &size,
-            &create(
-                "span",
-                "keys",
-                "Drag over the ground · [ ] size · Esc stops",
-            ),
-        ],
-    );
+    append(&bar, &[&title, &size]);
+    let keys = if let Some(strength) = b.strength_label() {
+        let title = match b.kind {
+            BrushKind::Raise | BrushKind::Lower => "Strength: how far each dab moves the ground",
+            _ => "Strength: how much of the way each dab goes",
+        };
+        let strength = with(create("span", "strength", &strength), &[("title", title)]);
+        append(
+            &bar,
+            &[
+                &strength,
+                &create("span", "slope", ""),
+                &create("span", "earthwork", ""),
+            ],
+        );
+        "[ ] size · Shift+[ ] strength · Esc stops"
+    } else {
+        "Drag over the ground · [ ] size · Esc stops"
+    };
+    let _ = bar.append_child(&create("span", "keys", keys));
     let _ = bar.set_attribute("data-step", "brush");
     bar.set_hidden(false);
 }
@@ -308,7 +388,7 @@ pub fn install(viewer: &WebViewer) -> Vec<Listener> {
                 set_open(false);
                 report(v.perform(&Action::DrawAsset { asset }));
             } else if let Some(item) = target_closest(&e, "[data-terrain-color]") {
-                // A color: chosen for the lasso and Paint (the menu stays open for a tool).
+                // A color: chosen for pads and Paint (the menu stays open for a tool).
                 let color = item.get_attribute("data-terrain-color").unwrap_or_default();
                 report(v.perform(&Action::TerrainColor { color }));
                 sync_terrain(&v.session());
@@ -320,6 +400,21 @@ pub fn install(viewer: &WebViewer) -> Vec<Listener> {
                     None => Action::DrawTerrain { color: None },
                 };
                 report(v.perform(&action));
+            }
+        }));
+    }
+    {
+        // The slope of a pad's sides, in the bar.
+        let v = viewer.clone();
+        let bar: HtmlElement = el("draw-hint");
+        out.push(Listener::new(bar.as_ref(), "click", None, move |e| {
+            let id = target_closest(&e, "[data-pad-sides]")
+                .and_then(|b| b.get_attribute("data-pad-sides"));
+            if let Some(sides) = PadSides::ALL
+                .into_iter()
+                .find(|s| Some(s.id()) == id.as_deref())
+            {
+                report(v.perform(&Action::PadSides { sides }));
             }
         }));
     }

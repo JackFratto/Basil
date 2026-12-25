@@ -10,16 +10,16 @@
 //! - the **Insert** tool: a ready-made element from the [`catalog`] (doorway, column, strut,
 //!   duct, ...) follows the pointer over surfaces, snapping, until a click places it,
 //! - the **Draw** tool ([`draw`]): shape a floor, roof, wall, column or mass in three clicks
-//!   (a corner, the opposite corner, the height) on a snapping grid, or terrain (a curved
-//!   outline, then its level),
-//! - **terrain brushes** ([`brush`]): paint, raise, lower and smooth the voxel ground by
-//!   dragging over it,
+//!   (a corner, the opposite corner, the height) on a snapping grid, or a pad on the terrain (a
+//!   curved outline, then its level, with sides graded to meet the ground),
+//! - **terrain brushes** ([`brush`]): paint, raise, lower, smooth and flatten the ground by
+//!   dragging over it, and the cut and fill of every change to it ([`ground`]),
 //! - **building systems**: adding and recoloring them, and coloring the model by them,
 //! - **editing** with **undo/redo**: gizmo drags (one whole drag per step), details, groups and
 //!   install logic, each recorded as the commands that revert and re-apply it,
 //! - **4D playback** of the schedule,
-//! - **view state**: mode, system colors, grid, the [`Theme`] (light, dark or paper), hover
-//!   highlighting,
+//! - **view state**: mode, system colors, grid, the [`Theme`] (light, dark or paper), the ground
+//!   smooth or as a card model ([`GroundStyle`]), hover highlighting,
 //! - **dimensions** of the hovered entity (and of the selection while dragging the gizmo),
 //! - **app actions** as data, and the [`Keymap`] that binds keys to them.
 //!
@@ -37,6 +37,7 @@ pub mod catalog;
 pub mod describe;
 pub mod design;
 pub mod draw;
+pub mod ground;
 pub mod kind;
 pub mod project;
 pub mod routes;
@@ -49,7 +50,9 @@ pub use action::{
 pub use annotate::{Dimension, DimensionLabel};
 pub use basil_core::snap::SnapKind;
 pub use brush::{BrushKind, BrushState};
+pub use draw::terrain::PadSides;
 pub use draw::{DrawKind, DrawState, DrawStep};
+pub use ground::Earthwork;
 pub use kind::Kind;
 pub use select::{Marquee, SelectMode};
 
@@ -62,7 +65,7 @@ use basil_core::{
     Event, Group, GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, PropertyValue,
     Scene, System, Timestamp, Tool, props,
 };
-use basil_render::{ColorBy, FrameData, FrameOptions, Theme, ViewMode};
+use basil_render::{ColorBy, FrameData, FrameOptions, GroundStyle, Theme, ViewMode};
 use catalog::Asset;
 
 /// Pointer travel (CSS px) under which a press and release counts as a click, not a drag.
@@ -396,6 +399,13 @@ pub struct Session {
     brush: Option<brush::Brush>,
     /// Its radius (meters), kept between uses.
     brush_radius: f64,
+    /// Its strength, in [`brush::BRUSH_STRENGTHS`], kept between uses.
+    brush_strength: usize,
+    /// How the sides of the next pad meet the ground.
+    pad_sides: PadSides,
+    ground_style: GroundStyle,
+    /// The ground moved by the last change to it.
+    earthwork: Option<Earthwork>,
 }
 
 impl Default for Session {
@@ -451,6 +461,10 @@ impl Session {
             terrain_color: draw::terrain::TERRAIN_COLORS[0].2,
             brush: None,
             brush_radius: brush::DEFAULT_BRUSH_RADIUS,
+            brush_strength: brush::DEFAULT_BRUSH_STRENGTH,
+            pad_sides: PadSides::default(),
+            ground_style: GroundStyle::default(),
+            earthwork: None,
         }
     }
 
@@ -500,13 +514,22 @@ impl Session {
             .iter()
             .any(|e| matches!(e, Event::TerrainChanged { .. }))
         {
-            self.view.terrain = self
-                .engine
-                .scene()
-                .terrain()
-                .map(|t| std::sync::Arc::new(basil_render::TerrainMesh::build(t)));
+            self.build_ground();
         }
-        // An edit to the voxels rebuilds only the chunks of the mesh it reached.
+        // Whatever the last change to the ground moved, this one is another (whoever makes it
+        // says what it moved once it is done).
+        if self.earthwork.is_some()
+            && events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::TerrainChanged { .. } | Event::VoxelsChanged { .. }
+                )
+            })
+        {
+            self.earthwork = None;
+            self.outbox.changes.tool = true;
+        }
+        // An edit to its columns rebuilds only the chunks of the mesh it reached.
         for e in events {
             if let Event::VoxelsChanged { region } = e
                 && let (Some(mesh), Some(v)) = (
@@ -1807,6 +1830,7 @@ impl Session {
             Action::SetColoring { coloring } => self.set_coloring(*coloring),
             Action::ToggleGrid => self.set_show_grid(!self.view.show_grid),
             Action::SetTheme { theme } => self.set_theme(*theme),
+            Action::SetGroundStyle { style } => self.set_ground_style(*style)?,
             Action::NextTool => {
                 // Rotating and scaling are for one element at a time.
                 if self.selection().is_some() {
@@ -1903,6 +1927,8 @@ impl Session {
                 let k = if *larger { 1.25 } else { 0.8 };
                 self.set_brush_radius(self.brush_radius * k);
             }
+            Action::BrushStrength { stronger } => self.step_brush_strength(*stronger),
+            Action::PadSides { sides } => self.set_pad_sides(*sides),
             Action::TerrainColor { color } => {
                 let rgb =
                     draw::terrain::parse_color(color).ok_or_else(|| EngineError::InvalidEdit {

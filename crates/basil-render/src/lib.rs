@@ -18,7 +18,7 @@ pub use frame::{
     GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkerParams, OverlayBox, SUN_DIRECTION,
     ShadowParams, SketchVertex, TerrainDraw, ViewMode, hull_outline,
 };
-pub use terrain::{CHUNK, LEVEL_INTERVAL, SITE_COLOR, TerrainChunk, TerrainMesh, TerrainVertex};
+pub use terrain::{CHUNK, GroundStyle, SITE_COLOR, TerrainChunk, TerrainMesh, TerrainVertex};
 pub use theme::{Palette, Theme};
 pub use wgpu_backend::{PixelLayout, RenderError, WgpuRenderer};
 

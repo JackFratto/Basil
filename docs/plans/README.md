@@ -43,7 +43,11 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   the site drawn as stacked sheets of card instead of contours, narrow lines in the Draw tool
   (draft; implemented, changes REN-019)
 - [Voxel terrain](active/voxel-terrain.md): the ground as 0.5 m voxels, drawn as card, shaped
-  with the lasso and the Paint, Raise, Lower and Smooth brushes (approved; implemented)
+  with the lasso and the Paint, Raise, Lower and Smooth brushes (approved; implemented, superseded
+  in part by smooth terrain)
+- [Smooth terrain and site design tools](active/smooth-terrain.md): the ground smooth by default
+  with the card model as a style, soft brushes, Flatten, grading pads, slope and cut/fill, each
+  gain measured (approved; implemented, awaiting review)
 
 ## Done
 

@@ -1,10 +1,17 @@
-//! Voxel terrain: the site's ground as a 3D grid of cubes, each solid or empty and of one
-//! material. Every terrain tool edits it, and the renderer draws it as a model in card.
+//! The site's ground as columns of solid material: a grid of 0.5 m squares in plan, each with its
+//! solid runs from the bottom up, measured to the millimetre. Every terrain tool edits it, and
+//! the renderer draws it smooth or as a model in card.
 //!
-//! Stored as columns: for each cell of the plan, its solid runs from the bottom up (a layer and
-//! a height in voxels, and a material). Plain ground is one run per column; overhangs and
-//! caves are more than one. Positions are world meters, Z-up (ADR 0004): voxel `(i, j, k)`
-//! spans `origin + [i, j, k] × size` to `origin + [i + 1, j + 1, k + 1] × size`.
+//! Plain ground is one run per column; overhangs and caves are more than one. Positions are world
+//! meters, Z-up (ADR 0004): column `(i, j)` covers `origin + [i, j] × size` to
+//! `origin + [i + 1, j + 1] × size`, and a run's heights are millimetres above `origin`'s.
+//!
+//! **The surface.** Heights are exact at the middle of every column (a *node*). Each square of
+//! four nodes is two triangles, split along the diagonal whose ends are closer in height, and
+//! outside the outermost nodes the ground runs level to the grid's border. Drawing, picking
+//! and [`Voxels::surface_at`] all use these triangles, so what is seen is what is picked.
+//! They join each column's lowest solid span; a span hanging over it (an overhang) is a block of
+//! its own, flat on top and as wide as its column.
 
 use crate::coords::Vec3;
 use crate::geom::Ray;
@@ -12,14 +19,18 @@ use crate::terrain::Terrain;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The edge of a voxel (meters), unless a grid says otherwise.
+/// The edge of a column in plan (meters), unless a grid says otherwise.
 pub const VOXEL_SIZE: f64 = 0.5;
-/// How deep a voxelized site goes below its lowest ground (meters): room to dig a basement or
-/// a pond, and the thickness of the model's base at its edges.
+/// How deep a site goes below its lowest ground at first (meters): the thickness of the model's
+/// base at its edges.
 pub const BASE_DEPTH: f64 = 4.0;
+/// How deep a surface's material goes when it is painted or cut (mm).
+pub const SKIN: i32 = 200;
+/// The least ground left under a surface dug below its column's base (mm).
+const LEAST: i32 = 1000;
 
-/// Solid voxels stacked in one column, all of one material: layers `bottom` to
-/// `bottom + height - 1`. Serialized as `[bottom, height, material]`.
+/// Solid ground in one column, all of one material: from `bottom` up by `height`, in
+/// millimetres above the grid's origin. Serialized as `[bottom, height, material]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(try_from = "[i64; 3]", into = "[i64; 3]")]
 #[ts(type = "[number, number, number]")]
@@ -30,10 +41,10 @@ pub struct Run {
 }
 
 impl Run {
-    /// The layer just above it.
+    /// Where it ends (mm).
     #[inline]
     pub fn top(&self) -> i32 {
-        self.bottom + self.height as i32
+        self.bottom.saturating_add_unsigned(self.height)
     }
 }
 
@@ -58,7 +69,7 @@ impl From<Run> for [i64; 3] {
     }
 }
 
-/// What a voxel is made of, as drawn.
+/// What the ground is made of, as drawn.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Material {
@@ -76,8 +87,8 @@ impl Material {
     }
 }
 
-/// The materials a new voxel grid starts with: the site's board first, then the ground a person
-/// draws with.
+/// The materials new ground starts with: the site's board first, then the ground a person draws
+/// with.
 pub fn default_materials() -> Vec<Material> {
     vec![
         Material::new("Card", [0.90, 0.89, 0.86]),
@@ -98,28 +109,27 @@ pub struct ColumnEdit {
     pub runs: Vec<Run>,
 }
 
-/// Where a ray met the voxels.
+/// Where a ray met the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct VoxelHit {
+pub struct GroundHit {
     /// Distance along the ray.
     pub t: f64,
-    /// The voxel hit, `[column, row, layer]`.
-    pub voxel: [i32; 3],
-    /// The outward normal of the face hit (a unit axis).
+    /// The unit normal of the face hit: upward on the surface, outward on a side.
     pub normal: Vec3,
 }
 
-/// A grid of cubic voxels. See the [module docs](self).
+/// The ground as columns. See the [module docs](self).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Voxels {
-    /// The world position of voxel `(0, 0, 0)`'s minimum corner, `[x, y, z]` (meters).
+    /// The world position of column `(0, 0)`'s south-west corner, and the height runs are
+    /// measured from, `[x, y, z]` (meters).
     pub origin: [f64; 3],
-    /// The edge of every voxel (meters).
+    /// The edge of every column in plan (meters).
     pub size: f64,
     pub columns: u32,
     pub rows: u32,
-    /// Each column's runs, bottom up, apart and not touching when they share a material:
+    /// Each column's runs (mm), bottom up, apart and not touching when they share a material:
     /// `runs[row * columns + column]`.
     pub runs: Vec<Vec<Run>>,
     /// Indexed by [`Run::material`].
@@ -162,78 +172,117 @@ pub fn normalize(runs: &[Run]) -> Vec<Run> {
     out
 }
 
-/// A column's layers as a list of `(layer, material)`, bottom up, for edits layer by layer.
-fn expand(runs: &[Run]) -> Vec<(i32, u8)> {
+/// The solid spans of a column, bottom up: touching runs joined, in the top one's material.
+/// The first is the ground; any more hang over it.
+#[inline]
+pub fn spans(runs: &[Run]) -> impl Iterator<Item = Run> + '_ {
+    let mut rest = runs.iter().copied().peekable();
+    std::iter::from_fn(move || {
+        let mut span = rest.next()?;
+        while let Some(r) = rest.next_if(|r| r.bottom == span.top()) {
+            span.height += r.height;
+            span.material = r.material;
+        }
+        Some(span)
+    })
+}
+
+/// How much of a column is solid (mm).
+pub fn solid(runs: &[Run]) -> i64 {
+    runs.iter().map(|r| i64::from(r.height)).sum()
+}
+
+/// `runs` below `z` (mm).
+fn below(runs: &[Run], z: i32) -> Vec<Run> {
     runs.iter()
-        .flat_map(|r| (r.bottom..r.top()).map(move |k| (k, r.material)))
+        .filter(|r| r.bottom < z)
+        .map(|r| Run {
+            height: r.height.min((z - r.bottom) as u32),
+            ..*r
+        })
         .collect()
 }
 
-fn collapse(layers: &[(i32, u8)]) -> Vec<Run> {
-    normalize(
-        &layers
-            .iter()
-            .map(|&(k, m)| Run {
-                bottom: k,
-                height: 1,
-                material: m,
-            })
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// The column with its ground at `top` (the layer above the new surface): everything at `top`
-/// and above is cut away, and if the ground was lower, it is filled up to `top` with
-/// `material`. The new surface layer takes `material` either way (caves below stay).
+/// The column with its surface at `top` (mm): everything above is cut away, and if the ground
+/// was lower, it is filled up to `top` with `material`. The new surface takes `material` either
+/// way, [`SKIN`] deep (caves below stay). Dug below its base, the column goes deeper.
 pub fn with_top(runs: &[Run], top: i32, material: u8) -> Vec<Run> {
-    let mut layers: Vec<(i32, u8)> = expand(runs).into_iter().filter(|(k, _)| *k < top).collect();
-    let ground = layers.last().map_or(top - 1, |(k, _)| k + 1);
-    for k in ground..top {
-        layers.push((k, material));
+    let mut out = below(runs, top);
+    let ground = out.last().map_or(top.saturating_sub(LEAST), Run::top);
+    if ground < top {
+        out.push(Run {
+            bottom: ground,
+            height: (top - ground) as u32,
+            material,
+        });
     }
-    if let Some(last) = layers.last_mut() {
-        last.1 = material;
-    }
-    collapse(&layers)
+    painted(&normalize(&out), material)
 }
 
-/// The column with its surface layer in `material`.
+/// The column with its surface in `material`, [`SKIN`] deep.
 pub fn painted(runs: &[Run], material: u8) -> Vec<Run> {
-    let mut layers = expand(runs);
-    if let Some(last) = layers.last_mut() {
-        last.1 = material;
-    }
-    collapse(&layers)
-}
-
-/// The column one layer higher (in its surface's material), or one lower (keeping at least
-/// one layer).
-pub fn stepped(runs: &[Run], up: bool) -> Vec<Run> {
-    let mut layers = expand(runs);
-    match (up, layers.last().copied()) {
-        (true, Some((k, m))) => layers.push((k + 1, m)),
-        (false, Some(_)) if layers.len() > 1 => {
-            layers.pop();
-        }
-        _ => {}
-    }
-    collapse(&layers)
-}
-
-/// The column's surface moved to `top`, keeping its surface material.
-pub fn moved_to(runs: &[Run], top: i32) -> Vec<Run> {
-    let material = runs.last().map_or(0, |r| r.material);
-    with_top(
-        runs,
-        top.max(runs.first().map_or(top, |r| r.bottom + 1)),
+    let Some(span) = spans(runs).last() else {
+        return Vec::new();
+    };
+    let from = span.bottom.max(span.top() - SKIN);
+    let mut out = below(runs, from);
+    out.push(Run {
+        bottom: from,
+        height: (span.top() - from) as u32,
         material,
-    )
+    });
+    normalize(&out)
+}
+
+/// The column's surface moved to `top` (mm), keeping its surface material.
+pub fn moved_to(runs: &[Run], top: i32) -> Vec<Run> {
+    with_top(runs, top, runs.last().map_or(0, |r| r.material))
+}
+
+/// Four nodes and the surface between them.
+#[derive(Clone, Copy, Debug)]
+struct Cell {
+    /// Heights (meters above the origin): south-west, south-east, north-east, north-west.
+    z: [f64; 4],
+    /// Split from the south-west to the north-east node (else from the south-east to the
+    /// north-west one).
+    rising: bool,
+}
+
+impl Cell {
+    /// The height `u` of the way east and `v` north (0..=1): exact at the nodes, and on level
+    /// ground everywhere.
+    fn at(&self, u: f64, v: f64) -> f64 {
+        let [sw, _, ne, _] = self.z;
+        let (east, north) = self.gradient(u, v);
+        if !self.rising && u + v > 1.0 {
+            ne - (1.0 - u) * east - (1.0 - v) * north
+        } else {
+            sw + u * east + v * north
+        }
+    }
+
+    /// How fast the height changes east and north at (`u`, `v`), per cell.
+    fn gradient(&self, u: f64, v: f64) -> (f64, f64) {
+        let [sw, se, ne, nw] = self.z;
+        match (self.rising, u >= v, u + v <= 1.0) {
+            (true, true, _) => (se - sw, ne - se),
+            (true, false, _) => (ne - nw, nw - sw),
+            (false, _, true) => (se - sw, nw - sw),
+            (false, _, false) => (ne - nw, ne - se),
+        }
+    }
+
+    /// Something that is zero on the diagonal and linear across the cell.
+    fn split(&self, u: f64, v: f64) -> f64 {
+        if self.rising { u - v } else { u + v - 1.0 }
+    }
 }
 
 impl Voxels {
-    /// The height field `t` as voxels `size` meters on an edge, all of `material`: each column
-    /// solid from [`BASE_DEPTH`] below the lowest ground (to a whole voxel) up to its surface,
-    /// the surface at the level its middle reaches, rounded down to a whole voxel.
+    /// The height field `t` as columns `size` meters wide, all of `material`: each one solid from
+    /// [`BASE_DEPTH`] below the lowest ground up to the height at its middle, to the nearest
+    /// millimetre.
     pub fn from_height_field(
         t: &Terrain,
         size: f64,
@@ -251,10 +300,9 @@ impl Voxels {
                 let x = (x0 + (f64::from(i) + 0.5) * size).min(x1);
                 let y = (y0 + (f64::from(j) + 0.5) * size).min(y1);
                 let h = t.height_at(x, y).unwrap_or(lowest);
-                let top = ((h - oz) / size + 1e-9).floor().max(1.0) as u32;
                 vec![Run {
                     bottom: 0,
-                    height: top,
+                    height: ((h - oz) * 1000.0).round().max(1.0) as u32,
                     material,
                 }]
             })
@@ -269,8 +317,8 @@ impl Voxels {
         }
     }
 
-    /// A finite origin, a positive size, at least one column, a column of runs for each cell,
-    /// every column normalized and every material known and in range.
+    /// A finite origin, a positive size, at least one column, runs for each column, every column
+    /// normalized and every material known and in range.
     pub fn is_valid(&self) -> bool {
         self.origin.iter().all(|v| v.is_finite())
             && self.size.is_finite()
@@ -290,12 +338,7 @@ impl Voxels {
     /// Runs in order, apart (or touching only when their materials differ), with known
     /// materials.
     pub fn column_is_valid(&self, runs: &[Run]) -> bool {
-        runs.iter()
-            .all(|r| r.height > 0 && usize::from(r.material) < self.materials.len())
-            && runs.windows(2).all(|w| {
-                w[0].top() < w[1].bottom
-                    || (w[0].top() == w[1].bottom && w[0].material != w[1].material)
-            })
+        column_ok(runs, self.materials.len())
     }
 
     #[inline]
@@ -312,20 +355,31 @@ impl Voxels {
     /// `[west, south, east, north]` (meters).
     pub fn extent(&self) -> [f64; 4] {
         let [x, y, _] = self.origin;
+        let [w, d] = self.span();
+        [x, y, x + w, y + d]
+    }
+
+    /// Meters across, east and north.
+    #[inline]
+    fn span(&self) -> [f64; 2] {
         [
-            x,
-            y,
-            x + f64::from(self.columns) * self.size,
-            y + f64::from(self.rows) * self.size,
+            f64::from(self.columns) * self.size,
+            f64::from(self.rows) * self.size,
         ]
     }
 
-    /// The column holding (`x`, `y`).
+    /// The column holding (`x`, `y`); on the east and north borders, the last one.
     pub fn cell_at(&self, x: f64, y: f64) -> Option<(u32, u32)> {
-        let i = ((x - self.origin[0]) / self.size).floor();
-        let j = ((y - self.origin[1]) / self.size).floor();
-        let inside = |v: f64, n: u32| v >= 0.0 && v < f64::from(n);
-        (inside(i, self.columns) && inside(j, self.rows)).then_some((i as u32, j as u32))
+        let on = |p: f64, o: f64, n: u32| {
+            let f = (p - o) / self.size;
+            (0.0..=f64::from(n))
+                .contains(&f)
+                .then(|| (f.floor() as u32).min(n - 1))
+        };
+        Some((
+            on(x, self.origin[0], self.columns)?,
+            on(y, self.origin[1], self.rows)?,
+        ))
     }
 
     /// The middle of column (`column`, `row`) in plan.
@@ -336,34 +390,96 @@ impl Voxels {
         ]
     }
 
-    /// The height of the bottom of `layer` (meters).
-    pub fn layer_z(&self, layer: i32) -> f64 {
-        self.origin[2] + f64::from(layer) * self.size
+    /// The world height of `mm`.
+    pub fn height(&self, mm: i32) -> f64 {
+        self.origin[2] + f64::from(mm) / 1000.0
     }
 
-    /// The layer holding height `z`.
-    pub fn layer_at(&self, z: f64) -> i32 {
-        ((z - self.origin[2]) / self.size + 1e-9).floor() as i32
+    /// World height `z` in millimetres above the origin, to the nearest one.
+    pub fn mm(&self, z: f64) -> i32 {
+        ((z - self.origin[2]) * 1000.0).round() as i32
     }
 
-    /// The material of voxel (`column`, `row`, `layer`), if it is solid.
-    pub fn material(&self, column: u32, row: u32, layer: i32) -> Option<u8> {
-        self.column(column, row)
-            .iter()
-            .find(|r| r.bottom <= layer && layer < r.top())
-            .map(|r| r.material)
-    }
-
-    /// The layer above column (`column`, `row`)'s highest solid voxel.
+    /// Where column (`column`, `row`)'s highest run ends (mm).
     pub fn top(&self, column: u32, row: u32) -> Option<i32> {
         self.column(column, row).last().map(Run::top)
     }
 
-    /// The height of the ground's surface at (`x`, `y`): the top of its column's highest voxel.
+    // ------------------------------------------------------------------ the surface
+
+    /// The column of node (`i`, `j`): one ring of nodes lies beyond the outermost columns, on the
+    /// grid's border, and takes its ground from them.
+    #[inline]
+    pub fn node_column(&self, i: i64, j: i64) -> (u32, u32) {
+        (
+            i.clamp(0, i64::from(self.columns) - 1) as u32,
+            j.clamp(0, i64::from(self.rows) - 1) as u32,
+        )
+    }
+
+    /// The height of the ground at node (`i`, `j`) (mm): the top of its column's lowest span (an
+    /// empty column has none: its base).
+    #[inline]
+    pub fn ground(&self, i: i64, j: i64) -> i32 {
+        let (i, j) = self.node_column(i, j);
+        match self.column(i, j) {
+            [] => 0,
+            [only] => only.top(),
+            runs => spans(runs).next().map_or(0, |s| s.top()),
+        }
+    }
+
+    /// Node (`i`, `j`) in meters from the origin (so it is exact at any coordinates).
+    #[inline]
+    pub fn node(&self, i: i64, j: i64) -> Vec3 {
+        let [w, d] = self.span();
+        Vec3::new(
+            ((i as f64 + 0.5) * self.size).clamp(0.0, w),
+            ((j as f64 + 0.5) * self.size).clamp(0.0, d),
+            f64::from(self.ground(i, j)) / 1000.0,
+        )
+    }
+
+    /// The nodes of the two triangles of the square north-east of node (`i`, `j`),
+    /// counter-clockwise seen from above.
+    #[inline]
+    pub fn triangles(&self, i: i64, j: i64) -> [[(i64, i64); 3]; 2] {
+        let (sw, se, ne, nw) = ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1));
+        if self.cell(i, j).rising {
+            [[sw, se, ne], [sw, ne, nw]]
+        } else {
+            [[sw, se, nw], [se, ne, nw]]
+        }
+    }
+
+    #[inline]
+    fn cell(&self, i: i64, j: i64) -> Cell {
+        let mm = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| self.ground(a, b));
+        let [sw, se, ne, nw] = mm.map(i64::from);
+        Cell {
+            z: mm.map(|h| f64::from(h) / 1000.0),
+            rising: (sw - ne).abs() <= (se - nw).abs(),
+        }
+    }
+
+    /// The ground's surface at (`x`, `y`): the highest there is (an overhang's top, over one).
     pub fn surface_at(&self, x: f64, y: f64) -> Option<f64> {
         let (i, j) = self.cell_at(x, y)?;
-        Some(self.layer_z(self.top(i, j)?))
+        let runs = self.column(i, j);
+        if runs.len() > 1
+            && let Some(over) = spans(runs).skip(1).last()
+        {
+            return Some(self.height(over.top()));
+        }
+        let along = |p: f64, o: f64| {
+            let f = (p - o) / self.size - 0.5;
+            (f.floor() as i64, f - f.floor())
+        };
+        let ((a, u), (b, v)) = (along(x, self.origin[0]), along(y, self.origin[1]));
+        Some(self.origin[2] + self.cell(a, b).at(u, v))
     }
+
+    // ------------------------------------------------------------------ edits
 
     /// Replace the runs of each column `edits` names (normalized). False, changing nothing, if
     /// an index is out of range or a column isn't valid.
@@ -380,17 +496,9 @@ impl Voxels {
             .iter()
             .map(|e| (e.index as usize, normalize(&e.runs)))
             .collect();
-        let column_ok = |runs: &[Run]| {
-            runs.iter()
-                .all(|r| r.height > 0 && usize::from(r.material) < count)
-                && runs.windows(2).all(|w| {
-                    w[0].top() < w[1].bottom
-                        || (w[0].top() == w[1].bottom && w[0].material != w[1].material)
-                })
-        };
         if fixed
             .iter()
-            .any(|(i, runs)| *i >= self.runs.len() || !column_ok(runs))
+            .any(|(i, runs)| *i >= self.runs.len() || !column_ok(runs, count))
         {
             return false;
         }
@@ -439,108 +547,187 @@ impl Voxels {
         }
     }
 
-    /// Where `ray` first meets a solid voxel: walks the columns under its path in order, and in
-    /// each finds where it enters a run (through a side, the top or the bottom).
-    pub fn raycast(&self, ray: &Ray) -> Option<VoxelHit> {
+    // ------------------------------------------------------------------ picking
+
+    /// Where `ray` first meets the ground: its surface, an overhang, or the side of the model at
+    /// the grid's border. Walks the squares between nodes under its path in order; within each,
+    /// the surface is linear on either side of the diagonal, so where the ray crosses it is
+    /// exact, and a crossing right on an edge can't slip through.
+    pub fn raycast(&self, ray: &Ray) -> Option<GroundHit> {
+        /// Farther than any site reaches (meters), so the walk ends for a vertical ray too.
+        const FAR: f64 = 1.0e7;
         let s = self.size;
-        let [ox, oy, _] = self.origin;
-        let [x0, y0, x1, y1] = self.extent();
-        let (o, d) = (ray.origin, ray.dir);
+        let (o, d) = (ray.origin - Vec3::from(self.origin), ray.dir);
+        let at = |t: f64| o + d * t;
         // Where the ray is over the grid (in plan), and the side it came in by.
         let (mut lo, mut hi) = (0.0f64, f64::INFINITY);
         let mut side = Vec3::ZERO;
-        for (axis, a, b) in [(0, x0, x1), (1, y0, y1)] {
-            let (oa, da) = (o[axis], d[axis]);
-            if da.abs() < 1e-15 {
-                if oa < a || oa > b {
+        for (axis, width) in self.span().into_iter().enumerate() {
+            if d[axis].abs() < 1e-15 {
+                if o[axis] < 0.0 || o[axis] > width {
                     return None;
                 }
                 continue;
             }
-            let (ta, tb) = ((a - oa) / da, (b - oa) / da);
-            let enter = ta.min(tb);
-            if enter > lo {
-                lo = enter;
+            let (a, b) = (-o[axis] / d[axis], (width - o[axis]) / d[axis]);
+            if a.min(b) > lo {
+                lo = a.min(b);
                 side = Vec3::ZERO;
-                side[axis] = -da.signum();
+                side[axis] = -d[axis].signum();
             }
-            hi = hi.min(ta.max(tb));
+            hi = hi.min(a.max(b));
         }
         if lo > hi {
             return None;
         }
-        let p = ray.at(lo + 1e-9);
-        let clamp = |v: f64, n: u32| (v.floor() as i64).clamp(0, i64::from(n) - 1);
-        let mut i = clamp((p.x - ox) / s, self.columns);
-        let mut j = clamp((p.y - oy) / s, self.rows);
+        hi = hi.min(lo + FAR);
+
+        // Squares between nodes: the one north-east of node `i` covers `i + 0.5` to `i + 1.5`
+        // columns.
+        let start = at(lo);
+        let square = |p: f64, n: u32| ((p / s - 0.5).floor() as i64).clamp(-1, i64::from(n) - 1);
+        let (mut i, mut j) = (square(start.x, self.columns), square(start.y, self.rows));
         let step = |v: f64| if v > 0.0 { 1i64 } else { -1 };
         let (sx, sy) = (step(d.x), step(d.y));
-        let edge = |c: i64, st: i64, origin: f64| origin + (c + i64::from(st > 0)) as f64 * s;
-        let span = |e: f64, from: f64, dv: f64| {
+        let edge = |c: i64, st: i64| (c as f64 + 0.5 + f64::from(u8::from(st > 0))) * s;
+        let reach = |to: f64, from: f64, dv: f64| {
             if dv.abs() < 1e-15 {
                 f64::INFINITY
             } else {
-                (e - from) / dv
+                (to - from) / dv
             }
         };
-        let mut t_x = span(edge(i, sx, ox), o.x, d.x);
-        let mut t_y = span(edge(j, sy, oy), o.y, d.y);
-        let (dt_x, dt_y) = (span(s, 0.0, d.x.abs()), span(s, 0.0, d.y.abs()));
-        let mut t_enter = lo;
-        let steps = self.columns as usize + self.rows as usize + 2;
-        for _ in 0..steps {
-            let t_exit = t_x.min(t_y).min(hi);
-            let z_in = o.z + d.z * t_enter;
-            let mut best: Option<(f64, i32, Vec3)> = None;
-            for r in self.column(i as u32, j as u32) {
-                let (zb, zt) = (self.layer_z(r.bottom), self.layer_z(r.top()));
-                let hit = if (zb..=zt).contains(&z_in) {
-                    // In through the side (or starting inside it).
-                    let k = self.layer_at(z_in).clamp(r.bottom, r.top() - 1);
-                    Some((t_enter, k, side))
-                } else if d.z < 0.0 && z_in > zt {
-                    let t = (zt - o.z) / d.z;
-                    (t <= t_exit).then_some((t, r.top() - 1, Vec3::Z))
-                } else if d.z > 0.0 && z_in < zb {
-                    let t = (zb - o.z) / d.z;
-                    (t <= t_exit).then_some((t, r.bottom, -Vec3::Z))
-                } else {
-                    None
-                };
-                if let Some(h) = hit
-                    && best.is_none_or(|b| h.0 < b.0)
+
+        // The ray's height over the surface at `t`, in square `c` at (`i`, `j`).
+        let over = |c: &Cell, i: i64, j: i64, t: f64| {
+            let p = at(t);
+            let u = (p.x / s - 0.5 - i as f64).clamp(0.0, 1.0);
+            let v = (p.y / s - 0.5 - j as f64).clamp(0.0, 1.0);
+            (p.z - c.at(u, v), c.split(u, v), u, v)
+        };
+        let mut cell = self.cell(i, j);
+        let (mut t0, (mut f0, ..)) = (lo, over(&cell, i, j, lo));
+        // Into the side of the model.
+        if lo > 0.0 && f0 < 0.0 && start.z >= 0.0 {
+            return Some(GroundHit {
+                t: lo,
+                normal: side,
+            });
+        }
+        let above = f0 >= 0.0;
+        for _ in 0..self.columns as usize + self.rows as usize + 4 {
+            let t_x = reach(edge(i, sx), o.x, d.x);
+            let t_y = reach(edge(j, sy), o.y, d.y);
+            let t_out = t_x.min(t_y).min(hi).max(t0);
+            // The surface: linear up to the diagonal, and past it.
+            let (_, s0, ..) = over(&cell, i, j, t0);
+            let (_, s1, ..) = over(&cell, i, j, t_out);
+            let diagonal = (s0 * s1 < 0.0).then(|| t0 + (t_out - t0) * s0 / (s0 - s1));
+            let mut hit: Option<GroundHit> = None;
+            for t1 in diagonal.into_iter().chain([t_out]) {
+                let (f1, ..) = over(&cell, i, j, t1);
+                if hit.is_none() && (if above { f1 <= 0.0 } else { f1 >= 0.0 }) {
+                    let k = if f0 == f1 { 0.0 } else { f0 / (f0 - f1) };
+                    let t = t0 + (t1 - t0) * k.clamp(0.0, 1.0);
+                    let (_, _, u, v) = over(&cell, i, j, (t0 + t1) * 0.5);
+                    let (gx, gy) = cell.gradient(u, v);
+                    hit = Some(GroundHit {
+                        t,
+                        normal: Vec3::new(-gx, -gy, s).normalize(),
+                    });
+                }
+                (t0, f0) = (t1, f1);
+            }
+            // Overhangs over the columns it is within.
+            let nearest = hit.map_or(t_out, |h| h.t);
+            let hanging = self.overhang(i, j, o, d, lo);
+            if let Some(h) = hanging.filter(|h| h.t <= nearest + 1e-9) {
+                hit = Some(h);
+            }
+            if hit.is_some() || t_out >= hi {
+                return hit;
+            }
+            if t_x < t_y {
+                i += sx;
+            } else {
+                j += sy;
+            }
+            if !(-1..i64::from(self.columns)).contains(&i)
+                || !(-1..i64::from(self.rows)).contains(&j)
+            {
+                return None;
+            }
+            cell = self.cell(i, j);
+        }
+        None
+    }
+
+    /// Where the ray from `o` along `d` (from the grid's origin) first enters an overhang over
+    /// one of the four columns around the square at (`i`, `j`), after `lo`.
+    fn overhang(&self, i: i64, j: i64, o: Vec3, d: Vec3, lo: f64) -> Option<GroundHit> {
+        let mut best: Option<GroundHit> = None;
+        for (a, b) in [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)] {
+            let (Ok(a), Ok(b)) = (u32::try_from(a), u32::try_from(b)) else {
+                continue;
+            };
+            if a >= self.columns || b >= self.rows || self.column(a, b).len() < 2 {
+                continue;
+            }
+            for span in spans(self.column(a, b)).skip(1) {
+                let min = Vec3::new(
+                    f64::from(a) * self.size,
+                    f64::from(b) * self.size,
+                    f64::from(span.bottom) / 1000.0,
+                );
+                let max = Vec3::new(
+                    min.x + self.size,
+                    min.y + self.size,
+                    f64::from(span.top()) / 1000.0,
+                );
+                if let Some(h) = enter_box(o, d, min, max)
+                    && h.t >= lo
+                    && best.is_none_or(|b| h.t < b.t)
                 {
                     best = Some(h);
                 }
             }
-            if let Some((t, k, normal)) = best {
-                return Some(VoxelHit {
-                    t,
-                    voxel: [i as i32, j as i32, k],
-                    normal,
-                });
-            }
-            if t_exit >= hi {
-                return None;
-            }
-            if t_x < t_y {
-                i += sx;
-                t_enter = t_x;
-                t_x += dt_x;
-                side = Vec3::new(-sx as f64, 0.0, 0.0);
-            } else {
-                j += sy;
-                t_enter = t_y;
-                t_y += dt_y;
-                side = Vec3::new(0.0, -sy as f64, 0.0);
-            }
-            if !(0..i64::from(self.columns)).contains(&i) || !(0..i64::from(self.rows)).contains(&j)
-            {
-                return None;
-            }
         }
-        None
+        best
     }
+}
+
+/// Runs in order, apart (or touching only when their materials differ), of the first `count`
+/// materials, and within range.
+fn column_ok(runs: &[Run], count: usize) -> bool {
+    runs.iter().all(|r| {
+        r.height > 0
+            && usize::from(r.material) < count
+            && r.bottom.checked_add_unsigned(r.height).is_some()
+    }) && runs.windows(2).all(|w| {
+        w[0].top() < w[1].bottom || (w[0].top() == w[1].bottom && w[0].material != w[1].material)
+    })
+}
+
+/// Where the ray from `o` along `d` enters the box from `min` to `max`, from outside it.
+fn enter_box(o: Vec3, d: Vec3, min: Vec3, max: Vec3) -> Option<GroundHit> {
+    let (mut lo, mut hi) = (0.0f64, f64::INFINITY);
+    let mut normal = Vec3::ZERO;
+    for k in 0..3 {
+        if d[k].abs() < 1e-15 {
+            if o[k] < min[k] || o[k] > max[k] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((min[k] - o[k]) / d[k], (max[k] - o[k]) / d[k]);
+        if a.min(b) > lo {
+            lo = a.min(b);
+            normal = Vec3::ZERO;
+            normal[k] = -d[k].signum();
+        }
+        hi = hi.min(a.max(b));
+    }
+    (lo <= hi && normal != Vec3::ZERO).then_some(GroundHit { t: lo, normal })
 }
 
 #[cfg(test)]
@@ -555,8 +742,24 @@ mod tests {
         Voxels::from_height_field(&slope(), VOXEL_SIZE, default_materials(), 0)
     }
 
+    /// Uneven ground, some of it steep.
+    fn hills() -> Voxels {
+        let t = Terrain::from_fn([-20.0, -10.0], 2.0, 21, 16, |x, y| {
+            0.2 * x + (x * 0.4).sin() * (y * 0.5).cos() * 2.0
+        });
+        Voxels::from_height_field(&t, VOXEL_SIZE, default_materials(), 0)
+    }
+
+    fn run(bottom: i32, height: u32, material: u8) -> Run {
+        Run {
+            bottom,
+            height,
+            material,
+        }
+    }
+
     #[test]
-    fn a_height_field_becomes_columns_at_its_levels() {
+    fn a_height_field_becomes_columns_at_its_heights() {
         let t = slope();
         let v = grid();
         assert!(v.is_valid());
@@ -564,12 +767,8 @@ mod tests {
         for j in 0..v.rows {
             for i in 0..v.columns {
                 let [x, y] = v.center(i, j);
-                let h = t.height_at(x, y).unwrap();
-                let top = v.surface_at(x, y).unwrap();
-                assert!(
-                    top <= h + 1e-9 && h - top < VOXEL_SIZE,
-                    "{i},{j}: {top} for {h}"
-                );
+                let (h, top) = (t.height_at(x, y).unwrap(), v.surface_at(x, y).unwrap());
+                assert!((top - h).abs() <= 0.0005 + 1e-9, "{i},{j}: {top} for {h}");
                 assert_eq!(v.column(i, j).len(), 1, "one run");
             }
         }
@@ -579,125 +778,247 @@ mod tests {
     }
 
     #[test]
-    fn rays_meet_the_first_solid_face() {
-        let v = grid();
-        // Straight down onto a column's top.
-        let [x, y] = v.center(10, 12);
-        let top = v.surface_at(x, y).unwrap();
-        let down = Ray::new(Vec3::new(x, y, 50.0), -Vec3::Z);
-        let hit = v.raycast(&down).unwrap();
-        assert!((hit.t - (50.0 - top)).abs() < 1e-9);
-        assert_eq!(hit.normal, Vec3::Z);
-        assert_eq!(&hit.voxel[..2], &[10, 12]);
-        // Along the ground from the low side: into the side of the first column tall enough.
-        let level = top - 0.1;
-        let east = Ray::new(Vec3::new(-5.0, y, level), Vec3::X);
-        let hit = v.raycast(&east).unwrap();
-        let p = east.at(hit.t);
-        assert!(v.surface_at(p.x + 0.01, p.y).unwrap() > level);
-        assert!(hit.normal == -Vec3::X || hit.normal == Vec3::Z, "{hit:?}");
-        // Missing it entirely.
+    fn the_surface_is_continuous_and_runs_level_to_the_border() {
+        let v = hills();
+        let [x0, y0, x1, y1] = v.extent();
+        // Either side of every kind of edge (between squares, across diagonals), it agrees.
+        let mut y = y0 + 0.01;
+        while y < y1 {
+            let mut x = x0 + 0.01;
+            while x < x1 - 0.02 {
+                let (a, b) = (
+                    v.surface_at(x, y).unwrap(),
+                    v.surface_at(x + 1e-7, y).unwrap(),
+                );
+                assert!((a - b).abs() < 1e-6, "at {x}, {y}: {a} and {b}");
+                x += 0.12;
+            }
+            y += 0.37;
+        }
+        // Outside the outermost nodes, the height of the nearest one, up to the border and on it.
+        let [x, y] = v.center(0, 7);
+        for x in [x, x0 + 0.1, x0] {
+            let h = v.surface_at(x, y).unwrap();
+            assert!((h - v.height(v.ground(0, 7))).abs() < 1e-12, "{h}");
+        }
+        let [_, y] = v.center(0, 7);
         assert!(
-            v.raycast(&Ray::new(Vec3::new(-5.0, -5.0, 50.0), Vec3::Z))
-                .is_none()
+            v.surface_at(x1, y).is_some(),
+            "the far border is ground too"
         );
-        // At survey coordinates, the same hit.
-        let far = v.translated(Vec3::new(5.0e6, -5.0e6, 1000.0));
-        let down_far = Ray::new(Vec3::new(x + 5.0e6, y - 5.0e6, 1050.0), -Vec3::Z);
-        assert!((far.raycast(&down_far).unwrap().t - hit_t(&v, &down)).abs() < 1e-6);
-    }
-
-    fn hit_t(v: &Voxels, r: &Ray) -> f64 {
-        v.raycast(r).unwrap().t
+        assert_eq!(v.surface_at(x1 + 0.01, y), None);
+        assert_eq!(v.surface_at(x0, y1 + 0.01), None);
     }
 
     #[test]
-    fn overhangs_are_columns_of_several_runs() {
+    fn rays_land_on_the_surface_where_they_first_cross_it() {
+        let near = hills();
+        let offset = Vec3::new(5.0e6, -5.0e6, 1000.0);
+        for (v, o, eps) in [
+            (near.clone(), Vec3::ZERO, 1e-9),
+            (near.translated(offset), offset, 1e-6),
+        ] {
+            let mut hits = 0;
+            for k in 0..600 {
+                // From around and above, at points across the site, some rays nearly level.
+                let a = f64::from(k) * 0.7;
+                let aim = Vec3::new(
+                    -20.0 + f64::from(k % 25) * 1.6,
+                    -10.0 + f64::from(k % 19) * 1.5,
+                    0.0,
+                );
+                let from = Vec3::new(30.0 * a.cos(), 25.0 * a.sin(), 3.0 + f64::from(k % 7) * 4.0);
+                let ray = Ray::new(o + from, aim - from);
+                let over = |t: f64| {
+                    let p = ray.at(t);
+                    v.surface_at(p.x, p.y).map(|s| p.z - s)
+                };
+                // The first place it goes under, stepping along it.
+                let step = 0.01;
+                let first = (0..12_000)
+                    .map(|n| f64::from(n) * step)
+                    .find(|t| over(*t).is_some_and(|h| h < 0.0));
+                match (v.raycast(&ray), first) {
+                    (Some(h), Some(t)) => {
+                        assert!(
+                            h.t <= t + 1e-9 && h.t > t - step - 1e-6,
+                            "{k}: {} vs {t}",
+                            h.t
+                        );
+                        if h.normal.z > 0.0 {
+                            assert!(over(h.t).unwrap().abs() < eps, "{k}: on the surface");
+                            hits += 1;
+                        } else {
+                            // In through the side of the model.
+                            assert!(over(h.t + 1e-6).unwrap() < 0.0, "{k}");
+                        }
+                    }
+                    (hit, None) => {
+                        // (Stepping can pass over a crest it only just clips.)
+                        assert!(
+                            hit.is_none_or(|h| over(h.t + step).is_none_or(|d| d < 0.02)),
+                            "{k}"
+                        );
+                    }
+                    (None, t) => panic!("{k}: missed the ground at {t:?}"),
+                }
+            }
+            assert!(hits > 300, "{hits} on the surface");
+        }
+    }
+
+    #[test]
+    fn rays_meet_nodes_edges_sides_and_nothing_else() {
+        let v = grid();
+        // Straight down onto a node, and onto the border.
+        let [x, y] = v.center(10, 12);
+        for (x, y) in [(x, y), (0.0, y), (20.0, 20.0)] {
+            let top = v.surface_at(x, y).unwrap();
+            let hit = v
+                .raycast(&Ray::new(Vec3::new(x, y, 50.0), -Vec3::Z))
+                .unwrap();
+            assert!((hit.t - (50.0 - top)).abs() < 1e-9, "{x}, {y}: {hit:?}");
+            assert!(hit.normal.z > 0.9);
+        }
+        // Along the ground from the low side: into the edge of the model.
+        let level = v.surface_at(0.0, y).unwrap() - 0.1;
+        let hit = v
+            .raycast(&Ray::new(Vec3::new(-5.0, y, level), Vec3::X))
+            .unwrap();
+        assert!(
+            (hit.t - 5.0).abs() < 1e-9 && hit.normal == -Vec3::X,
+            "{hit:?}"
+        );
+        // A little higher it clears the edge and meets the slope.
+        let hit = v
+            .raycast(&Ray::new(Vec3::new(-5.0, y, level + 0.4), Vec3::X))
+            .unwrap();
+        let p = Vec3::new(-5.0 + hit.t, y, level + 0.4);
+        assert!(
+            (v.surface_at(p.x, p.y).unwrap() - p.z).abs() < 1e-9 && p.x > 1.0,
+            "{p:?}"
+        );
+        // The slope rises 1 in 10 east and 1 in 20 north.
+        assert!((hit.normal.x / hit.normal.z + 0.1).abs() < 0.01, "{hit:?}");
+        // Up, past and over it: nothing.
+        for (from, dir) in [
+            (Vec3::new(-5.0, -5.0, 50.0), Vec3::Z),
+            (Vec3::new(5.0, 5.0, 50.0), Vec3::Z),
+            (Vec3::new(-5.0, y, 40.0), Vec3::X),
+            (Vec3::new(-5.0, -1.0, 0.0), Vec3::X),
+        ] {
+            assert_eq!(v.raycast(&Ray::new(from, dir)), None, "{from:?} {dir:?}");
+        }
+    }
+
+    #[test]
+    fn overhangs_are_columns_of_several_spans() {
         let mut v = grid();
-        let i = v.index(5, 5) as u32;
+        let index = v.index(5, 5) as u32;
         let base = v.column(5, 5)[0];
-        // A slab hanging two voxels above the ground.
-        let runs = vec![
-            base,
-            Run {
-                bottom: base.top() + 2,
-                height: 1,
-                material: 5,
-            },
-        ];
-        assert!(v.edit(&[ColumnEdit { index: i, runs }]));
-        assert_eq!(v.column(5, 5).len(), 2);
+        // A slab 0.5 m thick, a meter above the ground.
+        let runs = vec![base, run(base.top() + 1000, 500, 5)];
+        assert!(v.edit(&[ColumnEdit { index, runs }]));
+        assert_eq!(spans(v.column(5, 5)).count(), 2);
         let [x, y] = v.center(5, 5);
-        // From below the slab (inside the gap), looking up: its underside.
-        let gap = v.layer_z(base.top()) + 0.25;
-        let hit = v.raycast(&Ray::new(Vec3::new(x, y, gap), Vec3::Z)).unwrap();
-        assert_eq!(hit.normal, -Vec3::Z);
-        assert!((hit.t - 0.75).abs() < 1e-9);
+        let ground = v.height(base.top());
+        assert_eq!(
+            v.surface_at(x, y),
+            Some(v.height(base.top() + 1500)),
+            "its top"
+        );
+        assert_eq!(v.ground(5, 5), base.top(), "over the ground");
+        // From below it, looking up: its underside. From above: its top. From beside it: its
+        // side; under it, a ray goes through.
+        let up = v
+            .raycast(&Ray::new(Vec3::new(x, y, ground + 0.25), Vec3::Z))
+            .unwrap();
+        assert!(
+            up.normal == -Vec3::Z && (up.t - 0.75).abs() < 1e-9,
+            "{up:?}"
+        );
+        let down = v
+            .raycast(&Ray::new(Vec3::new(x, y, ground + 10.0), -Vec3::Z))
+            .unwrap();
+        assert!(
+            down.normal == Vec3::Z && (down.t - 8.5).abs() < 1e-9,
+            "{down:?}"
+        );
+        let across = |z: f64| v.raycast(&Ray::new(Vec3::new(x - 2.0, y, ground + z), Vec3::X));
+        let side = across(1.25).unwrap();
+        assert!(
+            side.normal == -Vec3::X && (side.t - 1.75).abs() < 1e-9,
+            "{side:?}"
+        );
+        assert!(
+            across(0.6).unwrap().t > 3.0,
+            "under it, to the slope beyond"
+        );
         // An invalid edit changes nothing.
         let before = v.clone();
-        let bad = vec![Run {
-            bottom: 0,
-            height: 1,
-            material: 99,
-        }];
-        assert!(!v.edit(&[ColumnEdit {
-            index: i,
-            runs: bad
-        }]));
+        for bad in [vec![run(0, 1, 99)], vec![run(i32::MAX, 5, 0)]] {
+            assert!(!v.edit(&[ColumnEdit { index, runs: bad }]));
+        }
         assert_eq!(v, before);
     }
 
     #[test]
+    fn a_hole_goes_down_to_the_base() {
+        let mut v = grid();
+        let index = v.index(8, 8) as u32;
+        assert!(v.edit(&[ColumnEdit {
+            index,
+            runs: Vec::new()
+        }]));
+        assert!(v.is_valid());
+        let [x, y] = v.center(8, 8);
+        assert_eq!(v.surface_at(x, y), Some(v.height(0)));
+        let hit = v
+            .raycast(&Ray::new(Vec3::new(x, y, 50.0), -Vec3::Z))
+            .unwrap();
+        assert!((50.0 - hit.t - v.height(0)).abs() < 1e-9);
+    }
+
+    #[test]
     fn column_operations() {
-        let col = vec![Run {
-            bottom: 0,
-            height: 4,
-            material: 0,
-        }];
-        // Fill up to 6 in grass, cut down to 2 in water.
-        let filled = with_top(&col, 6, 1);
-        assert_eq!(filled.last().unwrap().top(), 6);
-        assert_eq!(filled.last().unwrap().material, 1);
-        let cut = with_top(&col, 2, 4);
-        assert_eq!(cut.last().unwrap().top(), 2);
-        assert_eq!(cut.last().unwrap().material, 4, "the new surface");
-        assert_eq!(painted(&col, 3).last().unwrap().material, 3);
-        assert_eq!(painted(&col, 3)[0].height, 3, "only the top layer");
-        assert_eq!(stepped(&col, true).last().unwrap().top(), 5);
-        assert_eq!(stepped(&col, false).last().unwrap().top(), 3);
-        let one = vec![Run {
-            bottom: 0,
-            height: 1,
-            material: 0,
-        }];
-        assert_eq!(stepped(&one, false), one, "never down to nothing");
-        assert_eq!(moved_to(&col, 7).last().unwrap().top(), 7);
-        // Normalizing merges touching runs of one material and drops empty ones.
-        let messy = [
-            Run {
-                bottom: 2,
-                height: 2,
-                material: 1,
-            },
-            Run {
-                bottom: 0,
-                height: 2,
-                material: 1,
-            },
-            Run {
-                bottom: 9,
-                height: 0,
-                material: 1,
-            },
-        ];
+        let col = vec![run(0, 4000, 0)];
+        // Fill up to 4.123 m in grass, cut down to 1.5 m in water: that surface, 200 mm deep.
         assert_eq!(
-            normalize(&messy),
-            vec![Run {
-                bottom: 0,
-                height: 4,
-                material: 1
-            }]
+            with_top(&col, 4123, 1),
+            vec![run(0, 3923, 0), run(3923, 200, 1)]
         );
+        assert_eq!(
+            with_top(&col, 5000, 1),
+            vec![run(0, 4000, 0), run(4000, 1000, 1)]
+        );
+        assert_eq!(
+            with_top(&col, 1500, 4),
+            vec![run(0, 1300, 0), run(1300, 200, 4)]
+        );
+        let lawn = painted(&col, 1);
+        assert_eq!(lawn, vec![run(0, 3800, 0), run(3800, 200, 1)]);
+        assert_eq!(painted(&lawn, 0), col, "painted back");
+        // Moved by a millimetre or by meters, a lawn stays a lawn.
+        for top in [4001, 6000, 3999, 2500] {
+            let moved = moved_to(&lawn, top);
+            let last = moved.last().unwrap();
+            assert_eq!((last.top(), last.material), (top, 1));
+            assert_eq!(moved[0].material, 0, "on the same board");
+        }
+        // Below its base, the column goes deeper rather than away.
+        let deep = moved_to(&col, -2500);
+        assert_eq!(deep, vec![run(-3500, 1000, 0)]);
+        assert_eq!(solid(&with_top(&col, 4123, 1)), 4123);
+        // Under an overhang, the ground stays as it was.
+        let cave = vec![run(0, 1000, 0), run(3000, 500, 2)];
+        assert_eq!(
+            moved_to(&cave, 3600),
+            vec![run(0, 1000, 0), run(3000, 600, 2)]
+        );
+        assert_eq!(painted(&cave, 1)[0], run(0, 1000, 0));
+        // Normalizing merges touching runs of one material and drops empty ones.
+        let messy = [run(200, 200, 1), run(0, 200, 1), run(900, 0, 1)];
+        assert_eq!(normalize(&messy), vec![run(0, 400, 1)]);
     }
 
     #[test]
@@ -717,7 +1038,7 @@ mod tests {
         .unwrap();
         let raise = |v: &Voxels, i: u32, j: u32| ColumnEdit {
             index: v.index(i, j) as u32,
-            runs: stepped(v.column(i, j), true),
+            runs: moved_to(v.column(i, j), v.top(i, j).unwrap() + 37),
         };
         // No voxels yet: refused.
         let v = grid();
@@ -745,7 +1066,7 @@ mod tests {
             }]
         );
         let now = e.scene().terrain().unwrap().voxels.clone().unwrap();
-        assert_eq!(now.top(3, 4), v.top(3, 4).map(|k| k + 1));
+        assert_eq!(now.top(3, 4), v.top(3, 4).map(|k| k + 37), "by 37 mm");
         // Invalid: nothing changes.
         let bad = ColumnEdit {
             index: 10_000,
@@ -773,7 +1094,7 @@ mod tests {
         .unwrap();
         let v = e.scene().terrain().unwrap().voxels.clone().unwrap();
         assert_eq!(v.column(5, 5).last().unwrap().material, clay);
-        // Picking lands on the voxels' surface.
+        // Picking lands on the surface.
         let [x, y] = v.center(3, 4);
         let top = v.surface_at(x, y).unwrap();
         e.dispatch(&Command::Camera {
@@ -784,10 +1105,10 @@ mod tests {
         })
         .unwrap();
         let p = e.pick(200.0, 150.0).expect("a pick");
-        let ray = e.observe().screen_ray(200.0, 150.0, &e.viewport());
-        let hit = v.raycast(&ray).expect("over the voxels");
-        assert!((p - ray.at(hit.t)).length() < 1e-6, "{p:?} vs {hit:?}");
-        // On a voxel's top or side, not the plane under it.
-        assert!(p.z >= v.layer_z(0) && (p.z - top).abs() < 1.0, "{p:?}");
+        assert!((p - Vec3::new(x, y, top)).length() < 0.5, "{p:?}");
+        assert!(
+            (v.surface_at(p.x, p.y).unwrap() - p.z).abs() < 1e-9,
+            "{p:?}"
+        );
     }
 }

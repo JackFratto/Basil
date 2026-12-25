@@ -13,8 +13,8 @@
 //! width both ways (a 400 × 400 column); and a height left at zero takes its standard height (a
 //! slab's thickness). The outline always shows what a click would make.
 //!
-//! Terrain ([`DrawKind::Terrain`], see [`terrain`]) is drawn the same way in two steps: an
-//! outline of as many points as it takes, a smooth curve through them, then its level.
+//! A pad on the terrain ([`DrawKind::Terrain`], see [`terrain`]) is drawn the same way in two
+//! steps: an outline of as many points as it takes, a smooth curve through them, then its level.
 
 pub mod terrain;
 
@@ -128,7 +128,7 @@ pub struct DrawState {
     /// The click it is waiting for.
     pub step: DrawStep,
     /// The grid cell it snaps to now (meters): across the footprint or outline, then up the
-    /// height (terrain levels step by [`LEVEL_INTERVAL`](basil_render::LEVEL_INTERVAL)).
+    /// height (a pad's level steps by [`PAD_STEP`](terrain::PAD_STEP), or a sheet of card).
     pub grid: f64,
     /// The snapped point under the pointer: where the next click goes.
     pub point: Option<Vec3>,
@@ -363,7 +363,7 @@ impl Session {
         };
         let asset = match d.kind {
             DrawKind::Element(a) => a,
-            DrawKind::Terrain { .. } => return terrain::state(d.kind, &d.stage),
+            DrawKind::Terrain { .. } => return terrain::state(d.kind, &d.stage, self.ground_style),
         };
         Some(match d.stage {
             Stage::Corner { at } => state(
@@ -637,7 +637,7 @@ impl Session {
         let asset = match d.kind {
             DrawKind::Element(a) => a,
             DrawKind::Terrain { .. } => {
-                let (text, axis) = terrain::readout(&d.stage, &state)?;
+                let (text, axis) = terrain::readout(&d.stage, &state, self.ground_style)?;
                 return Some(GizmoReadout { text, axis, x, y });
             }
         };
@@ -668,7 +668,12 @@ impl Session {
         match d.stage.clone() {
             stage @ (Stage::Outline { .. } | Stage::Level { .. }) => {
                 if let DrawKind::Terrain { color } = d.kind {
-                    terrain::sketch(&stage, color, &mut grid, &mut fill, &mut pen);
+                    let on = terrain::Ground {
+                        terrain: self.engine.scene().terrain(),
+                        style: self.ground_style,
+                        sides: self.pad_sides,
+                    };
+                    terrain::sketch(&stage, color, &on, &mut grid, &mut fill, &mut pen);
                 }
             }
             Stage::Corner { at } => {

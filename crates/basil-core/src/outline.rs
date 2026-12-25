@@ -92,6 +92,24 @@ pub fn contains(polygon: &[Point], p: Point) -> bool {
     inside
 }
 
+/// How far `p` is from the nearest point on `polygon`'s outline (meters), inside it or out.
+pub fn distance(polygon: &[Point], p: Point) -> f64 {
+    let n = polygon.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (polygon[i], polygon[(i + 1) % n]);
+            let (d, e) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let len2 = d[0] * d[0] + d[1] * d[1];
+            let t = if len2 > 0.0 {
+                ((d[0] * e[0] + d[1] * e[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (e[0] - t * d[0]).hypot(e[1] - t * d[1])
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
 /// Triangles covering a simple polygon, as indices into it, each counter-clockwise (ear
 /// clipping). A polygon that crosses itself gets as many triangles as can be found.
 pub fn triangulate(polygon: &[Point]) -> Vec<[usize; 3]> {
@@ -163,6 +181,20 @@ mod tests {
     use super::*;
 
     const SQUARE: [Point; 4] = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+
+    #[test]
+    fn distance_is_to_the_nearest_edge_or_corner() {
+        let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        for (p, d) in [
+            ([2.0, 1.0], 1.0),
+            ([2.0, -3.0], 3.0),
+            ([7.0, 8.0], 5.0),
+            ([4.0, 2.0], 0.0),
+        ] {
+            assert!((distance(&square, p) - d).abs() < 1e-12, "{p:?}");
+        }
+        assert_eq!(distance(&[[1.0, 1.0]], [1.0, 3.0]), 2.0, "a point");
+    }
 
     #[test]
     fn corners_make_straight_spans_and_smooth_points_curve_through() {

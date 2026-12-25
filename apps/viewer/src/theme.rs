@@ -1,5 +1,4 @@
-//! The theme setting (Settings, the gear at the end of the display bar): System, Light, Dark or
-//! Paper, remembered in the browser. System follows the computer's light or dark setting, also
+//! The Settings dialog (File → Settings) and its theme: System, Light, Dark or Paper, remembered in the browser. System follows the computer's light or dark setting, also
 //! when it changes. The session draws the chosen [`Theme`]; the page restyles from `data-theme`
 //! on `<html>` (style.css), so the panels match the drawing.
 
@@ -85,11 +84,11 @@ pub fn is_open() -> bool {
     !el::<HtmlElement>("settings-menu").hidden()
 }
 
-/// Apply the saved theme, and wire File → Settings → Theme, its dialog and the system setting.
+/// Apply the saved theme, and wire File → Settings, its dialog and the system setting.
 pub fn install(viewer: &WebViewer) -> Vec<Listener> {
     apply(viewer, preference());
     let mut out = Vec::new();
-    // File → Settings → Theme: the File menu gives way to the theme dialog in its place.
+    // File → Settings: the File menu gives way to the dialog in its place.
     out.push(crate::ui::on_click("settings", || {
         crate::file::set_open(false);
         set_open(!is_open());

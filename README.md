@@ -231,7 +231,7 @@ one-metre move, repair the waste connection alone, then restore both runs.
 | Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
-| [ / ] | With options from your agent: show the previous / next one. With a terrain brush on: make it smaller / larger |
+| [ / ] | With options from your agent: show the previous / next one. With a terrain brush on: make it smaller / larger (with Shift: gentler / stronger) |
 | K | Keep the option shown |
 | Esc | Close the menu of panels, else cancel Insert, Draw or a terrain brush, else discard your agent's options, else clear the selection |
 | L | Collapse / open the slot showing the Sequence |
@@ -248,7 +248,7 @@ lives in object space, so nothing shimmers as the camera moves.
 
 **Themes.** The sheet, the ink and the panels follow one theme: **Light**, pure white (the
 default); **Dark**, light ink on a dark sheet with colors laid on a light base so they still
-read; or **Paper**, natural drawing paper with its tooth and tone. **File → Settings → Theme…**
+read; or **Paper**, natural drawing paper with its tooth and tone. **File → Settings…**
 picks one, or **System** to follow the computer's light or dark setting as it changes, and the
 choice is remembered in the browser. A theme is a `basil_render::Theme`,
 whose `Palette` (paper, grain, ink, wireframe, selection and annotation colors) is the only
@@ -258,19 +258,22 @@ sets it as `data-theme` on the page, and `style.css` takes every color from that
 variables.
 
 **The site comes first** (contextualism, [vision](docs/vision.md)). The project stands on its
-terrain, and the ground is **voxels**: a 3D grid of 0.5 m cubes, each solid or empty and of one
-material (`basil_core::Voxels`, stored as runs per column, so overhangs and caves are possible).
-The survey's height field (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003) is
-voxelized with a 4 m base under it, and every terrain tool edits the voxels from then on
-(`Command::EditVoxels`, one undo step per edit). They are drawn as an architect's site model in
-card (REN-019): a flat sheet for every layer, cut along a smooth outline through the voxels, so
-the blocks read as terraces, not staircases. Each level change is a step, its cut edge in shade
-with a crease at every sheet, casting a soft shadow on the sheet below, so levels read from any
-angle; overhangs show their undersides, and nothing is ever drawn twice in one place. An edit
-rebuilds only the chunks of the mesh it reaches. Clicking, zooming, orbiting and inserting land on
-the voxels, and in Render mode the buildings' shadows fall on them as hatching. The sample site is
-neutral on purpose: a gentle rise to the north-east, a soft swale to the south and a level pad
-under the building. **Local/UTM** moves it with the project.
+terrain, which is drawn **smooth**, in shaded relief lit from the north-west as maps are, or as
+an architect's **card model** (REN-019): **File → Settings… → Ground**, with a sheet every 0.25,
+0.5, 1 or 2 m, remembered in the browser (`Session::set_ground_style`, or
+`{ type: "setGroundStyle", style: { type: "card", step: 500 } }`). Both are cut from one surface,
+so every edge of a sheet is a contour line of the ground. Each step up is in shade and casts a
+soft shadow on the sheet below, so levels read from any angle.
+
+The survey's height field (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003) becomes
+columns 0.5 m square at the first edit, their heights kept to the millimetre
+(`basil_core::Voxels`: runs of solid ground per column, each in one material, so overhangs are
+possible), with a 4 m base under them to dig into. Every terrain tool edits those columns
+(`Command::EditVoxels`, one undo step per edit), and an edit rebuilds only the chunks of the mesh
+it reaches. Clicking, zooming, orbiting and inserting land on the surface as drawn, and in Render
+mode the buildings' shadows fall on it as hatching. The sample site is neutral on purpose: a
+gentle rise to the north-east, a soft swale to the south and a level pad under the building.
+**Local/UTM** moves it with the project.
 
 **Axonometric views** draw the building in its context the way architects present it: a
 parallel projection, with no vanishing points, so parallel lines stay parallel and lengths along
@@ -444,17 +447,22 @@ next. **Esc** cancels at any step; Alt draws freely (`basil_session::draw`, or
 **Terrain tools** are in the same menu: pick a color (grass, earth, sand, water, paving, card, or
 any), then a tool.
 
-- **Lasso:** click points for an outline, a smooth curve through them (Shift+click for a sharp
-  corner, Backspace to take a point back), then click the first point again or press **Enter**
-  to close it. Its level starts flush with the ground where you began; move up to fill or down
-  to cut, a voxel layer at a time, and click. The voxels inside are filled or cut to that level,
-  their surface in the color (`{ type: "drawTerrain" }`; with no site yet it makes one).
-- **Brushes:** drag over the ground. **Paint** recolors the surface, **Raise** and **Lower** add
-  or take away a layer (once per stroke, so stroke again for more), and **Smooth** hammers out
-  steps and sharp edges toward the ground around them. `[` and `]` size the brush; a ring shows
-  it on the ground (`{ type: "brush", brush: "smooth" }`).
+- **Pad:** level ground, its sides graded to meet the site. Click points for an outline, a smooth
+  curve through them (Shift+click for a sharp corner, Backspace to take a point back), then click
+  the first point again or press **Enter** to close it. Its level starts flush with the ground
+  where you began; move up to fill or down to cut, in steps of 0.1 m (whole sheets on a card
+  model; Alt: freely), and click. The bar sets the slope of its **sides**, from 1:1 to 1:4 or
+  vertical, and a line on the ground shows where they will end (`{ type: "drawTerrain" }`,
+  `{ type: "padSides", sides: "oneToThree" }`; with no site yet it makes one).
+- **Brushes:** drag over the ground; their effect fades to nothing at the ring. **Raise** and
+  **Lower** build it up or dig it down, 50 mm a dab at first. **Smooth** evens out bumps and sharp
+  edges, **Flatten** brings the ground to the level where the stroke started, and **Paint**
+  recolors it. `[` and `]` change a brush's size, and with Shift its strength
+  (`{ type: "brush", brush: "flatten" }`).
 
-Each lasso or stroke is one undo step, and whatever one tool makes the others can rework.
+The bar says how steep the ground is under the brush, and what the last edit moved: its **cut**
+and **fill** in cubic meters (`Session::earthwork`). Each pad or stroke is one undo step, and
+whatever one tool makes the others can rework.
 
 **Scaling stretches one face** (SCL-001): the Scale tool has a grip on each of the six faces,
 along the element's own axes. Dragging one moves that face only; the opposite face stays exactly

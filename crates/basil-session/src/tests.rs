@@ -1,6 +1,5 @@
 use super::*;
 use basil_core::manipulator::Axis;
-use basil_core::voxels::Voxels;
 use basil_core::{EntityPatch, Lifespan, PointerButton};
 use glam::DVec3;
 
@@ -872,17 +871,29 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
     assert_eq!(d.step, DrawStep::Level);
     assert!(d.point.unwrap().z.abs() < 1e-9, "{:?}", d.point);
     assert_eq!(s.gizmo_readout().unwrap().text, "H +0 mm");
-    // Up the screen: whole sheets of 0.5 m.
+    // Up the screen: steps of 0.1 m. On card, whole sheets.
     let up_at = |k: f64| pts[0] + DVec3::Z * k;
-    mv_at(&mut s, up_at(1.6), none());
+    let card = basil_render::GroundStyle::Card { step: 500 };
+    s.perform(&Action::SetGroundStyle { style: card }).unwrap();
+    mv_at(&mut s, up_at(1.63), none());
+    let top = s.draw_state().unwrap().point.unwrap().z;
+    assert!((top - 1.5).abs() < 1e-9, "{top}");
+    let smooth = basil_render::GroundStyle::Smooth;
+    s.perform(&Action::SetGroundStyle { style: smooth })
+        .unwrap();
+    mv_at(&mut s, up_at(1.52), none());
     let top = s.draw_state().unwrap().point.unwrap().z;
     assert!((top - 1.5).abs() < 1e-9, "{top}");
     assert_eq!(s.gizmo_readout().unwrap().text, "H +1.50 m");
-    click_at(&mut s, up_at(1.6));
-    // A site appears (there was none), its voxels filled to the level inside the outline in
-    // the color chosen, as one undo step.
+    s.perform(&Action::PadSides {
+        sides: PadSides::OneToOne,
+    })
+    .unwrap();
+    click_at(&mut s, up_at(1.52));
+    // A site appears (there was none), level at the pad's height inside the outline and in the
+    // color chosen, as one undo step.
     let t = s.engine().scene().terrain().expect("a site").clone();
-    let v = t.voxels.as_ref().expect("the ground is voxels");
+    let v = t.voxels.as_ref().expect("the ground is columns");
     let middle = (pts[0] + pts[2]) * 0.5;
     assert_eq!(t.ground_at(middle.x, middle.y), Some(1.5));
     let (i, j) = v.cell_at(middle.x, middle.y).unwrap();
@@ -891,11 +902,11 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
         v.materials[usize::from(top.material)].color,
         draw::terrain::parse_color("water").unwrap()
     );
-    let outside = start - DVec3::new(3.0, 3.0, 0.0) * g;
+    let outside = start - DVec3::new(4.0, 4.0, 0.0);
     assert_eq!(
         t.ground_at(outside.x, outside.y),
         Some(0.0),
-        "level ground outside it"
+        "level ground beyond its sides"
     );
     assert_eq!(s.undo_label(), Some("Draw terrain"));
     assert_eq!(
@@ -931,65 +942,68 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
     );
 }
 
-#[test]
-fn brushes_paint_raise_lower_and_smooth_the_ground_a_stroke_at_a_time() {
+/// A session over `height` as a site 40 m square around the origin, looking down at `at`.
+fn on_site(at: DVec3, height: impl Fn(f64, f64) -> f64) -> Session {
     let mut s = session();
-    let site = basil_core::Terrain::from_fn([-20.0, -20.0], 2.0, 21, 21, |_, _| 0.0);
-    s.dispatch(&Command::SetTerrain {
-        terrain: Some(site.clone()),
-    })
-    .unwrap();
-    s.dispatch(&Command::Camera {
-        command: CameraCommand::LookAt {
-            eye: DVec3::new(-6.0, -16.0, 12.0),
-            target: DVec3::new(-6.0, -6.0, 0.0),
+    for c in [
+        Command::SetTerrain {
+            terrain: Some(basil_core::Terrain::from_fn(
+                [-20.0, -20.0],
+                0.5,
+                81,
+                81,
+                height,
+            )),
         },
-    })
-    .unwrap();
-    let c = DVec3::new(-6.1, -6.1, 0.0);
-    let voxels = |s: &Session| {
-        s.engine()
-            .scene()
-            .terrain()
-            .unwrap()
-            .voxels
-            .clone()
-            .unwrap()
-    };
-    let top_at = |s: &Session, p: DVec3| {
-        s.engine()
-            .scene()
-            .terrain()
-            .unwrap()
-            .ground_at(p.x, p.y)
-            .unwrap()
-    };
-    let stroke = |s: &mut Session, path: &[DVec3]| {
-        let at = screen(s, path[0]);
+        Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: at + DVec3::new(0.0, -10.0, 12.0),
+                target: at,
+            },
+        },
+    ] {
+        s.dispatch(&c).unwrap();
+    }
+    s
+}
+
+fn ground(s: &Session, p: DVec3) -> f64 {
+    let t = s.engine().scene().terrain().unwrap();
+    t.ground_at(p.x, p.y).unwrap()
+}
+
+/// Press on the ground at `path[0]`, drag over the rest and let go.
+fn stroke(s: &mut Session, path: &[DVec3]) {
+    for (k, p) in path.iter().enumerate() {
+        let at = screen(s, DVec3::new(p.x, p.y, ground(s, *p)));
         mv(s, at, none());
-        down(s, at, none());
-        for p in &path[1..] {
-            let at = screen(s, *p);
-            mv(s, at, none());
+        if k == 0 {
+            down(s, at, none());
         }
-        up(s);
-    };
-    // Paint in sand, a stroke across.
+    }
+    up(s);
+}
+
+fn brush(s: &mut Session, brush: BrushKind) {
+    s.perform(&Action::Brush { brush }).unwrap();
+    assert_eq!(s.brush_state().map(|b| b.kind), Some(brush));
+}
+
+#[test]
+fn paint_recolors_the_ground_under_a_stroke_and_leaves_its_shape() {
+    let c = DVec3::new(-6.1, -6.1, 0.0);
+    let mut s = on_site(c, |_, _| 0.0);
+    let site = s.engine().scene().terrain().cloned();
     s.perform(&Action::TerrainColor {
         color: "sand".into(),
     })
     .unwrap();
-    s.perform(&Action::Brush {
-        brush: BrushKind::Paint,
-    })
-    .unwrap();
+    brush(&mut s, BrushKind::Paint);
     assert_eq!(s.cursor(), Cursor::Place);
     mv_at(&mut s, c, none());
     let b = s.brush_state().unwrap();
-    assert_eq!(
-        (b.kind, b.radius),
-        (BrushKind::Paint, brush::DEFAULT_BRUSH_RADIUS)
-    );
+    assert_eq!(b.radius, brush::DEFAULT_BRUSH_RADIUS);
+    assert_eq!(b.strength_label(), None, "paint is paint");
     assert!(
         b.at.is_some_and(|p| (p - c).truncate().length() < 0.05),
         "{b:?}"
@@ -997,76 +1011,326 @@ fn brushes_paint_raise_lower_and_smooth_the_ground_a_stroke_at_a_time() {
     assert!(!s.frame().sketch.is_empty(), "its ring is drawn");
     assert_eq!(s.gizmo_readout().unwrap().text, "Paint 2.00 m");
     stroke(&mut s, &[c, c + DVec3::X * 3.0]);
-    let v = voxels(&s);
+    let v = s.engine().scene().terrain().unwrap().voxels.clone();
+    let v = v.unwrap();
     let sand = draw::terrain::parse_color("sand").unwrap();
-    let material = |v: &Voxels, p: DVec3| {
+    let material = |p: DVec3| {
         let (i, j) = v.cell_at(p.x, p.y).unwrap();
         v.materials[usize::from(v.column(i, j).last().unwrap().material)].color
     };
-    assert_eq!(material(&v, c), sand);
-    assert_eq!(material(&v, c + DVec3::X * 3.0), sand, "along the stroke");
-    assert_ne!(material(&v, c + DVec3::Y * 6.0), sand, "not beyond it");
-    assert_eq!(top_at(&s, c), 0.0, "painting keeps the heights");
+    assert_eq!(material(c), sand);
+    assert_eq!(material(c + DVec3::X * 3.0), sand, "along the stroke");
+    assert_ne!(material(c + DVec3::Y * 6.0), sand, "not beyond it");
+    assert_eq!(ground(&s, c), 0.0, "painting keeps the heights");
+    assert_eq!(s.earthwork(), None, "and moves no ground");
     assert_eq!(s.undo_label(), Some("Paint terrain"));
-    // Raise: one layer per stroke, even dragged back and forth.
-    s.perform(&Action::Brush {
-        brush: BrushKind::Raise,
-    })
-    .unwrap();
-    stroke(&mut s, &[c, c + DVec3::X, c, c + DVec3::X]);
-    assert!((top_at(&s, c) - 0.5).abs() < 1e-9, "{}", top_at(&s, c));
+    s.undo().unwrap();
+    assert_eq!(s.engine().scene().terrain().cloned(), site);
+    // Esc stops the brush.
+    s.perform(&Action::ClearSelection).unwrap();
+    assert!(s.brush_state().is_none());
+}
+
+#[test]
+fn raise_and_lower_sculpt_softly_and_say_what_they_moved() {
+    // On a node (the middle of a column), so its height is the dab's.
+    let c = DVec3::new(-6.25, -6.25, 0.0);
+    let mut s = on_site(c, |_, _| 0.0);
+    let site = s.engine().scene().terrain().cloned();
+    brush(&mut s, BrushKind::Raise);
+    assert_eq!(s.brush_state().unwrap().strength_label().unwrap(), "50 mm");
+    // A click: 50 mm at its middle, half that halfway out, nothing at its ring.
     stroke(&mut s, &[c]);
-    assert!((top_at(&s, c) - 1.0).abs() < 1e-9);
-    // Lower takes them back off, a layer a stroke.
-    s.perform(&Action::Brush {
-        brush: BrushKind::Lower,
-    })
-    .unwrap();
-    stroke(&mut s, &[c]);
-    stroke(&mut s, &[c]);
-    stroke(&mut s, &[c]);
-    assert!((top_at(&s, c) + 0.5).abs() < 1e-9, "{}", top_at(&s, c));
-    // Smooth: a narrow spike hammers down toward the ground around it.
-    s.perform(&Action::Brush {
-        brush: BrushKind::Raise,
-    })
-    .unwrap();
-    for _ in 0..8 {
-        s.perform(&s.key_action("BracketLeft", none(), false).unwrap())
-            .unwrap();
+    for (out, h) in [(0.0, 0.05), (1.0, 0.025), (2.0, 0.0), (4.0, 0.0)] {
+        let z = ground(&s, c + DVec3::X * out);
+        assert!((z - h).abs() < 0.002, "{z} m, {out} m out");
     }
-    assert_eq!(s.brush_state().unwrap().radius, brush::BRUSH_RADIUS.0);
-    let spike = c + DVec3::new(4.0, 4.0, 0.0);
-    for _ in 0..6 {
-        // At its top as it grows (lower down, the pointer meets its side first).
-        let top = DVec3::new(spike.x, spike.y, top_at(&s, spike));
-        stroke(&mut s, &[top]);
+    // The volume under the bell it leaves: strength × radius² × (π/2 − 2/π).
+    let bell = 0.05 * 4.0 * (std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_2_PI);
+    let e = s.earthwork().unwrap();
+    assert_eq!(e.cut, 0.0);
+    assert!((e.fill / bell - 1.0).abs() < 0.03, "{} for {bell}", e.fill);
+    // Lower takes it off again, to the millimetre.
+    brush(&mut s, BrushKind::Lower);
+    stroke(&mut s, &[c]);
+    assert!(ground(&s, c).abs() < 1e-9, "{}", ground(&s, c));
+    assert!(s.earthwork().unwrap().label().starts_with("cut 0.2 m"));
+    // A drag leaves an even ridge, whatever the pace of the moves that made it.
+    brush(&mut s, BrushKind::Raise);
+    let path = [0.0, 0.3, 0.5, 3.1, 3.2, 7.9, 8.0].map(|x| c + DVec3::X * (x - 4.0));
+    stroke(&mut s, &path);
+    let along: Vec<f64> = (0..=16)
+        .map(|k| ground(&s, c + DVec3::X * (f64::from(k) * 0.25 - 2.0)))
+        .collect();
+    let (lo, hi) = along
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
+    assert!(lo > 0.14 && hi - lo < 0.012, "a ridge from {lo} to {hi}");
+    // Stronger and gentler, on Shift with the size keys, as far as they go.
+    for (key, label) in [("BracketRight", "500 mm"), ("BracketLeft", "5 mm")] {
+        for _ in 0..8 {
+            let radius = s.brush_state().unwrap().radius;
+            s.perform(&s.key_action(key, shift(), false).unwrap())
+                .unwrap();
+            assert_eq!(s.brush_state().unwrap().radius, radius, "not its size");
+        }
+        assert_eq!(s.brush_state().unwrap().strength_label().unwrap(), label);
     }
-    assert!(
-        (top_at(&s, spike) - 3.0).abs() < 1e-9,
-        "{}",
-        top_at(&s, spike)
-    );
-    s.perform(&Action::Brush {
-        brush: BrushKind::Smooth,
+    // At 5 mm, forty dabs still add up exactly.
+    let there = DVec3::new(6.25, 6.25, 0.0);
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: there + DVec3::new(0.0, -10.0, 12.0),
+            target: there,
+        },
     })
     .unwrap();
-    s.set_brush_radius(2.0);
-    let top = DVec3::new(spike.x, spike.y, top_at(&s, spike));
-    stroke(&mut s, &[top, top + DVec3::X * 0.5, top]);
-    let after = top_at(&s, spike);
-    assert!(after < 1.0, "the spike is hammered down: {after}");
-    assert_eq!(s.undo_label(), Some("Smooth terrain"));
-    // Every stroke one step; undoing them all puts the site back as it was (no voxels).
+    for _ in 0..40 {
+        stroke(&mut s, &[there]);
+    }
+    assert!((ground(&s, there) - 0.2).abs() < 1e-3);
+    // Every stroke is one step (edits made by commands clear the ones before); undoing them all
+    // puts the ground back.
     let mut steps = 0;
     while s.undo().unwrap() {
         steps += 1;
     }
-    assert_eq!(steps, 13, "paint, 2 raises, 3 lowers, 6 raises, smooth");
-    assert_eq!(s.engine().scene().terrain(), Some(&site));
-    // Esc stops the brush.
+    assert_eq!(steps, 43);
+    assert_eq!(s.engine().scene().terrain().cloned(), site);
+    assert_eq!(s.earthwork(), None, "nothing moved any more");
+    while s.redo().unwrap() {}
+    assert!((ground(&s, there) - 0.2).abs() < 1e-3);
+}
+
+#[test]
+fn smooth_relaxes_bumps_and_flatten_reaches_its_level() {
+    let c = DVec3::new(0.0, 0.0, 0.0);
+    // A bump 1.2 m high and about 1 m across, on a slope of 1 in 10.
+    let bump = |x: f64, y: f64| 0.1 * x + 1.2 * (-(x * x + y * y) / 0.6).exp();
+    let mut s = on_site(c, bump);
+    let rough = |s: &Session| {
+        // The most the ground turns between neighboring half meters, around the bump.
+        let at = |k: i32| ground(s, c + DVec3::X * (f64::from(k) * 0.5));
+        (-4..=4)
+            .map(|k| (at(k - 1) - 2.0 * at(k) + at(k + 1)).abs())
+            .fold(0.0, f64::max)
+    };
+    let before = rough(&s);
+    brush(&mut s, BrushKind::Smooth);
+    assert_eq!(s.brush_state().unwrap().strength_label().unwrap(), "50%");
+    let over = [c, c + DVec3::X, c - DVec3::X, c + DVec3::Y, c - DVec3::Y, c];
+    stroke(&mut s, &over);
+    let after = rough(&s);
+    assert!(after < before / 4.0, "{before} -> {after}");
+    assert_eq!(s.undo_label(), Some("Smooth terrain"));
+    s.undo().unwrap();
+
+    // The slope reads out under the pointer, as rise over run.
+    brush(&mut s, BrushKind::Flatten);
+    let start = DVec3::new(5.0, 0.0, 0.5);
+    mv_at(&mut s, start, none());
+    assert_eq!(
+        s.gizmo_readout().unwrap().text,
+        "Flatten 2.00 m \u{b7} slope 10%"
+    );
+    // Flatten: back and forth from a place at 0.5 m, the ground around it comes to that level.
+    let path: Vec<DVec3> = (0..8)
+        .flat_map(|_| [start, start + DVec3::X * 3.0, start - DVec3::X])
+        .collect();
+    stroke(&mut s, &path);
+    for x in [4.5, 5.0, 6.0, 7.0] {
+        let h = ground(&s, DVec3::new(x, 0.0, 0.0));
+        assert!((h - 0.5).abs() < 0.005, "{h} m at {x}");
+    }
+    assert!((ground(&s, DVec3::new(12.0, 0.0, 0.0)) - 1.2).abs() < 1e-3);
+    let e = s.earthwork().unwrap();
+    assert!(e.cut > 0.5 && e.fill > 0.0, "{e:?}");
+    assert_eq!(s.undo_label(), Some("Flatten terrain"));
+}
+
+/// Draw a square pad `half` meters each way around `c`, `up` from the ground at its first corner.
+fn draw_pad(s: &mut Session, c: DVec3, half: f64, up_by: f64, sides: PadSides) -> f64 {
+    s.perform(&Action::PadSides { sides }).unwrap();
+    s.perform(&Action::DrawTerrain {
+        color: Some("paving".into()),
+    })
+    .unwrap();
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let first = c + DVec3::new(-half, -half, 0.0);
+    let z = ground(s, first);
+    for (x, y) in corners {
+        // (On the first one's level, as the outline is; Shift: sharp corners. Alt: no snapping.)
+        let p = screen(s, DVec3::new(c.x + x * half, c.y + y * half, z));
+        let held = Modifiers {
+            shift: true,
+            alt: true,
+            ..Modifiers::default()
+        };
+        mv(s, p, held);
+        down(s, p, held);
+        up(s);
+    }
+    s.perform(&Action::CloseOutline).unwrap();
+    let top = screen(s, DVec3::new(first.x, first.y, z + up_by));
+    mv(s, top, none());
+    assert!(
+        !s.frame().sketch.is_empty(),
+        "the pad and its sides are drawn"
+    );
+    let level = s.draw_state().unwrap().point.unwrap().z;
+    down(s, top, none());
+    up(s);
     s.perform(&Action::ClearSelection).unwrap();
-    assert!(s.brush_state().is_none());
+    level
+}
+
+#[test]
+fn a_pad_is_level_and_its_sides_meet_the_ground_at_the_slope_chosen() {
+    use std::f64::consts::PI;
+    let c = DVec3::ZERO;
+    let half = 4.0;
+    for (sides, up_by) in [
+        (PadSides::OneToOne, 1.5),
+        (PadSides::OneToTwo, 1.5),
+        (PadSides::OneToFour, -1.0),
+        (PadSides::Vertical, 1.5),
+    ] {
+        let mut s = on_site(c, |_, _| 0.0);
+        let site = s.engine().scene().terrain().cloned();
+        s.dispatch(&Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: DVec3::new(0.0, -18.0, 16.0),
+                target: c,
+            },
+        })
+        .unwrap();
+        let level = draw_pad(&mut s, c, half, up_by, sides);
+        assert!((level - up_by).abs() < 1e-9, "{sides:?}: {level}");
+        // Level inside, the ground itself beyond the sides, and halfway between at the outline's
+        // distance the slope gives.
+        for (x, y) in [(0.0, 0.0), (3.4, -3.4), (-3.7, 0.0)] {
+            assert_eq!(
+                ground(&s, DVec3::new(x, y, 0.0)),
+                level,
+                "{sides:?} {x}, {y}"
+            );
+        }
+        let run = sides.run();
+        let reach = up_by.abs() * run;
+        let beyond = DVec3::new(half + reach + 0.75, 0.0, 0.0);
+        assert_eq!(ground(&s, beyond), 0.0, "{sides:?}");
+        let midway = ground(&s, DVec3::new(half + reach * 0.5, 0.0, 0.0));
+        assert!((midway - level * 0.5).abs() < 0.03, "{sides:?}: {midway}");
+        // Nowhere steeper than chosen.
+        let t = s.engine().scene().terrain().unwrap();
+        let v = t.voxels.as_ref().unwrap();
+        let steepest = (0..v.rows)
+            .flat_map(|j| (1..v.columns).map(move |i| (i, j)))
+            .map(|(i, j)| (v.top(i, j).unwrap() - v.top(i - 1, j).unwrap()).abs())
+            .max()
+            .unwrap();
+        let allowed = if run > 0.0 {
+            500.0 / run
+        } else {
+            up_by.abs() * 1000.0
+        };
+        assert!(
+            f64::from(steepest) <= allowed + 1.0,
+            "{sides:?}: {steepest} mm in 500, {allowed} allowed"
+        );
+        // Its volume, against the exact one: the block, a wedge along each side, and a quarter
+        // of a cone at each corner.
+        let h = up_by.abs();
+        let exact = (2.0 * half).powi(2) * h
+            + 8.0 * half * run * h * h / 2.0
+            + PI * (run * h).powi(2) * h / 3.0;
+        let e = s.earthwork().unwrap();
+        let (moved, other) = if up_by > 0.0 {
+            (e.fill, e.cut)
+        } else {
+            (e.cut, e.fill)
+        };
+        assert!(
+            (moved / exact - 1.0).abs() < 0.01,
+            "{sides:?}: {moved} m³, exactly {exact}"
+        );
+        assert_eq!(other, 0.0);
+        assert!((e.net() - moved * up_by.signum()).abs() < 1e-9);
+        // One step back, and forth again.
+        let made = s.engine().scene().terrain().cloned();
+        assert_eq!(s.undo_label(), Some("Draw terrain"));
+        s.undo().unwrap();
+        assert_eq!(s.engine().scene().terrain().cloned(), site);
+        s.redo().unwrap();
+        assert_eq!(s.engine().scene().terrain().cloned(), made);
+    }
+}
+
+#[test]
+fn a_pads_edge_follows_its_outline_not_the_grid() {
+    // A round pad with vertical sides: halfway up them, the ground lies on the circle, to within
+    // a few centimeters all the way round, not on the half-meter columns.
+    let mut s = on_site(DVec3::ZERO, |_, _| 0.0);
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(0.0, -18.0, 16.0),
+            target: DVec3::ZERO,
+        },
+    })
+    .unwrap();
+    s.perform(&Action::PadSides {
+        sides: PadSides::Vertical,
+    })
+    .unwrap();
+    s.perform(&Action::DrawTerrain { color: None }).unwrap();
+    let ring: Vec<DVec3> = (0..12)
+        .map(|k| {
+            let a = f64::from(k) * std::f64::consts::TAU / 12.0;
+            DVec3::new(5.0 * a.cos(), 5.0 * a.sin(), 0.0)
+        })
+        .collect();
+    for p in &ring {
+        let at = screen(&s, *p);
+        mv(&mut s, at, alt());
+        down(&mut s, at, alt());
+        up(&mut s);
+    }
+    s.perform(&Action::CloseOutline).unwrap();
+    let outline = s.draw_state().unwrap().outline;
+    click_at(&mut s, ring[0] + DVec3::Z * 2.0);
+    let mut worst = 0.0f64;
+    for p in outline {
+        // Out from the middle, where the side is halfway up.
+        let away = p.truncate().normalize();
+        let half_up = (0..200)
+            .map(|k| 4.0 + 0.01 * f64::from(k))
+            .find(|r| ground(&s, (away * *r).extend(0.0)) < 1.0)
+            .unwrap();
+        worst = worst.max((half_up - p.truncate().length()).abs());
+    }
+    assert!(worst < 0.09, "the edge strays {worst} m from its outline");
+}
+
+#[test]
+fn the_ground_is_drawn_smooth_or_as_card() {
+    use basil_render::GroundStyle;
+    let mut s = on_site(DVec3::ZERO, |x, _| 0.1 * x);
+    let style = |s: &mut Session| s.frame().terrain.unwrap().mesh.style;
+    assert_eq!(style(&mut s), GroundStyle::Smooth, "at first");
+    let card = GroundStyle::Card { step: 1000 };
+    s.perform(&Action::SetGroundStyle { style: card }).unwrap();
+    assert_eq!((s.ground_style(), style(&mut s)), (card, card));
+    assert!(!s.can_undo(), "how it is drawn is no edit");
+    // An edit is drawn the same way.
+    brush(&mut s, BrushKind::Raise);
+    stroke(&mut s, &[DVec3::ZERO]);
+    assert_eq!(style(&mut s), card);
+    // Sheets thinner than paper or thicker than a house are refused.
+    for step in [0, 49, 20_001] {
+        let style = GroundStyle::Card { step };
+        assert!(s.perform(&Action::SetGroundStyle { style }).is_err());
+    }
+    assert_eq!(s.ground_style(), card);
 }
 
 #[test]

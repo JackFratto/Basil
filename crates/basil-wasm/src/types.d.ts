@@ -14,7 +14,7 @@ export interface ViewerOptions {
 
 export type Aabb = { min: [number, number, number], max: [number, number, number], };
 
-export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "sketchRoute" } | { "type": "pickRouteEnd" } | { "type": "moveRouteBend", index: number, } | { "type": "routeClick", x: number, y: number, } | { "type": "cancelRoute" } | { "type": "previewRouteRepair", run: number, side: "start" | "end", } | { "type": "reconnectRoute" } | { "type": "reviewRepair", ticket: number, } | { "type": "adjustRepair", index: number, } | { "type": "acceptRepair", ticket: number, } | { "type": "declineRepair", ticket: number, } | { "type": "retryRepair", ticket: number, } | { "type": "showOption", index: number | null, } | { "type": "nextOption" } | { "type": "previousOption" } | { "type": "keepOption" } | { "type": "discardOptions" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "brush", brush: BrushKind, } | { "type": "brushSize", larger: boolean, } | { "type": "terrainColor", color: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
+export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "sketchRoute" } | { "type": "pickRouteEnd" } | { "type": "moveRouteBend", index: number, } | { "type": "routeClick", x: number, y: number, } | { "type": "cancelRoute" } | { "type": "previewRouteRepair", run: number, side: "start" | "end", } | { "type": "reconnectRoute" } | { "type": "reviewRepair", ticket: number, } | { "type": "adjustRepair", index: number, } | { "type": "acceptRepair", ticket: number, } | { "type": "declineRepair", ticket: number, } | { "type": "retryRepair", ticket: number, } | { "type": "showOption", index: number | null, } | { "type": "nextOption" } | { "type": "previousOption" } | { "type": "keepOption" } | { "type": "discardOptions" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "brush", brush: BrushKind, } | { "type": "brushSize", larger: boolean, } | { "type": "brushStrength", stronger: boolean, } | { "type": "padSides", sides: PadSides, } | { "type": "setGroundStyle", style: GroundStyle, } | { "type": "terrainColor", color: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
 
 export type Appearance = { 
 /**
@@ -39,7 +39,7 @@ export type Attachment = { entity: EntityId, at: [number, number, number], };
 
 export type AxonometricPreset = "isometric" | "thirtySixty" | "fortyFive";
 
-export type BrushKind = "paint" | "raise" | "lower" | "smooth";
+export type BrushKind = "paint" | "raise" | "lower" | "smooth" | "flatten";
 
 export type CameraCommand = { "type": "orbit", yaw: number, pitch: number, } | { "type": "turn", yaw: number, pitch: number, } | { "type": "pan", dx: number, dy: number, } | { "type": "dolly", factor: number, } | { "type": "translate", delta: [number, number, number], frame: MoveFrame, } | { "type": "setPivot", point: [number, number, number], } | { "type": "frame", bounds: Aabb, } | { "type": "lookAt", eye: [number, number, number], target: [number, number, number], } | { "type": "setFov", fov: number, } | { "type": "setProjection", parallel: boolean, };
 
@@ -178,6 +178,8 @@ export type Event = { "type": "cameraChanged", observation: CameraObservation, }
 
 export type Geometry = { "type": "box", size: [number, number, number], } | { "type": "mesh" } & Mesh;
 
+export type GroundStyle = { "type": "smooth" } | { "type": "card", step: number, };
+
 export type Group = { id: GroupId, name: string, parent?: GroupId, };
 
 export type GroupId = number;
@@ -299,6 +301,8 @@ export type MoveFrame = "world" | "camera" | "horizontal";
 
 export type NudgeDirection = "left" | "right" | "away" | "toward" | "up" | "down";
 
+export type PadSides = "vertical" | "oneToOne" | "oneToTwo" | "oneToThree" | "oneToFour";
+
 export type PointerButton = "primary" | "middle" | "secondary";
 
 export type Predecessor = { id: EntityId, 
@@ -344,7 +348,7 @@ columns: number, rows: number,
  */
 heights: Array<number>, 
 /**
- * The ground as voxels, once it has been edited (see [`Voxels`]).
+ * The ground as columns, once it has been edited (see [`Voxels`]).
  */
 voxels?: Voxels, };
 
@@ -360,15 +364,16 @@ export type Viewport = { width: number, height: number, };
 
 export type Voxels = { 
 /**
- * The world position of voxel `(0, 0, 0)`'s minimum corner, `[x, y, z]` (meters).
+ * The world position of column `(0, 0)`'s south-west corner, and the height runs are
+ * measured from, `[x, y, z]` (meters).
  */
 origin: [number, number, number], 
 /**
- * The edge of every voxel (meters).
+ * The edge of every column in plan (meters).
  */
 size: number, columns: number, rows: number, 
 /**
- * Each column's runs, bottom up, apart and not touching when they share a material:
+ * Each column's runs (mm), bottom up, apart and not touching when they share a material:
  * `runs[row * columns + column]`.
  */
 runs: Array<Array<Run>>, 

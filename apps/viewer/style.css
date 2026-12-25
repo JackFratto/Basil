@@ -270,8 +270,16 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .draw-hint li.now b { background: #ffffff; color: var(--build); border-color: #ffffff; }
 .draw-hint li.done { color: var(--build); }
 .draw-hint li.done b { background: color-mix(in srgb, var(--build) 15%, transparent); }
+.draw-hint .strength, .draw-hint .slope, .draw-hint .earthwork { font: 400 13px/1 var(--measure); white-space: nowrap; }
+.draw-hint .strength { color: var(--build); }
+.draw-hint .slope:empty, .draw-hint .earthwork:empty { display: none; }
+.draw-hint .sides { display: flex; align-items: center; gap: 2px; pointer-events: auto; }
+.draw-hint .sides span { margin-right: 4px; color: var(--muted); }
+.draw-hint .sides button { padding: 2px 7px; font-size: 11.5px; border-radius: 5px; }
+.draw-hint .sides button[aria-checked="true"] { color: #ffffff; background: var(--build); border-color: var(--build); }
 .draw-hint .keys { color: var(--muted); font-size: 11px; }
-/* Settings: the theme. */
+.file-menu hr { margin: 6px 2px; border: 0; border-top: 1px solid var(--border); }
+/* Settings: the theme and the ground. */
 .settings-menu { top: calc(var(--gap) + 46px); left: var(--view-left); z-index: 7; width: 300px; padding: 8px 12px 10px; }
 .settings-menu h3 { margin: 2px 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .settings-menu p { margin: 8px 0 0; font-size: 11px; line-height: 1.4; }
@@ -283,6 +291,12 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .theme-choice .swatch.dark { background: #16181c; }
 .theme-choice .swatch.paper { background: #f7f7f4; }
 .theme-choice .swatch.system { background: linear-gradient(135deg, #ffffff 50%, #16181c 50%); }
+.settings-menu p + h3 { margin-top: 14px; }
+.ground-choice { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
+.ground-choice[hidden] { display: none; }
+.ground-choice.steps { margin-top: 4px; }
+.ground-choice button { padding: 5px 2px; font-size: 11.5px; }
+.ground-choice button[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tooltip { pointer-events: none; z-index: 5; font-size: 12px; max-width: 280px; padding: 7px 10px; line-height: 1.5; background: var(--field); }
 .tooltip strong { display: block; font-size: 13px; }
 .tooltip .muted { font-size: 11px; }

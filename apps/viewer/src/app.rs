@@ -474,6 +474,7 @@ pub async fn run() -> Result<(), String> {
             sync_dimensions(&v);
             sync_snap(&v);
             sync_readout(&v);
+            crate::draw::sync_live(&v.session());
             sync_details(&v);
             crate::wheel::sync_projection(&v);
         });
@@ -631,6 +632,7 @@ pub async fn run() -> Result<(), String> {
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
     listeners.extend(crate::theme::install(&viewer));
+    listeners.extend(crate::ground::install(&viewer));
     listeners.push(crate::routes::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
@@ -1301,6 +1303,9 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 let o = js_sys::Object::new();
                 let _ = js_sys::Reflect::set(&o, &"kind".into(), &b.kind.id().into());
                 let _ = js_sys::Reflect::set(&o, &"radius".into(), &b.radius.into());
+                let _ = js_sys::Reflect::set(&o, &"strength".into(), &b.strength.0.into());
+                let slope = b.slope.map_or(JsValue::NULL, JsValue::from);
+                let _ = js_sys::Reflect::set(&o, &"slope".into(), &slope);
                 let _ = js_sys::Reflect::set(&o, &"stroking".into(), &b.stroking.into());
                 o.into()
             })
@@ -1311,6 +1316,27 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
     set(
         "drawing",
         Closure::<dyn Fn() -> bool>::new(move || v.session().is_drawing()).into_js_value(),
+    );
+    // How the ground is drawn: "smooth", or the height of a sheet of card (mm).
+    let v = viewer.clone();
+    set(
+        "groundStyle",
+        Closure::<dyn Fn() -> JsValue>::new(move || match v.session().ground_style() {
+            basil_web::GroundStyle::Smooth => "smooth".into(),
+            basil_web::GroundStyle::Card { step } => step.into(),
+        })
+        .into_js_value(),
+    );
+    // What the last edit to the ground moved: [cut, fill] in cubic meters, or null.
+    let v = viewer.clone();
+    set(
+        "earthwork",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.session().earthwork().map_or(JsValue::NULL, |e| {
+                js_sys::Array::of2(&e.cut.into(), &e.fill.into()).into()
+            })
+        })
+        .into_js_value(),
     );
     // The Draw tool: { asset, step (1–3), grid, point, min, max } or null.
     let v = viewer.clone();

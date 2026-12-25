@@ -118,7 +118,7 @@ pub enum Action {
     DrawAsset {
         asset: String,
     },
-    /// Start the Draw tool on terrain: a curved outline, then its level. In `color`, one of
+    /// Start the Draw tool on terrain: a pad, from a curved outline, then its level. In `color`, one of
     /// the [terrain colors](crate::draw::terrain::TERRAIN_COLORS) by id (`"grass"`) or any as
     /// `"#rrggbb"`, else the last one chosen; while drawing terrain, change its color.
     DrawTerrain {
@@ -129,13 +129,25 @@ pub enum Action {
     /// Close the terrain outline being drawn (three points or more), on to its level.
     CloseOutline,
     /// Start a terrain brush (or switch to another; the same one again stops it): drag over the
-    /// ground to paint, raise, lower or smooth it.
+    /// ground to paint, raise, lower, smooth or flatten it.
     Brush {
         brush: crate::brush::BrushKind,
     },
     /// Make the terrain brush larger or smaller.
     BrushSize {
         larger: bool,
+    },
+    /// Make the terrain brush a step stronger or gentler.
+    BrushStrength {
+        stronger: bool,
+    },
+    /// How the sides of the next pad meet the ground: at a slope, or straight up and down.
+    PadSides {
+        sides: crate::draw::terrain::PadSides,
+    },
+    /// Draw the ground smooth, or as a card model with a sheet every `step` mm.
+    SetGroundStyle {
+        style: basil_render::GroundStyle,
     },
     /// The color terrain is drawn and painted in: one of the terrain colors by id (`"grass"`)
     /// or any as `"#rrggbb"`.
@@ -338,7 +350,8 @@ impl Default for Keymap {
     /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
     /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
     /// G cycle edit tool · I insert · B draw (Enter closes a terrain outline) · [ ] flip through
-    /// design options (with a brush on, size it) · K keep one · arrows / Page Up / Page Down
+    /// design options (with a brush on, size it; with Shift, its strength) · K keep one · arrows /
+    /// Page Up / Page Down
     /// nudge the selection (Shift: 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it ·
     /// Esc deselect · H hide the selection · Shift+H show all · Ctrl/⌘+Z undo · Ctrl/⌘+Shift+Z or
     /// Ctrl/⌘+Y redo.
@@ -394,8 +407,16 @@ impl Default for Keymap {
                 bind(k("KeyH").shift(false), Action::HideSelection),
                 bind(k("KeyH").shift(true), Action::ShowAll),
                 bind(k("KeyI"), Action::Insert),
-                bind(k("BracketRight"), Action::NextOption),
-                bind(k("BracketLeft"), Action::PreviousOption),
+                bind(k("BracketRight").shift(false), Action::NextOption),
+                bind(k("BracketLeft").shift(false), Action::PreviousOption),
+                bind(
+                    k("BracketRight").shift(true),
+                    Action::BrushStrength { stronger: true },
+                ),
+                bind(
+                    k("BracketLeft").shift(true),
+                    Action::BrushStrength { stronger: false },
+                ),
                 bind(k("KeyK"), Action::KeepOption),
                 bind(k("KeyB"), Action::Draw),
                 bind(k("Enter"), Action::CloseOutline),

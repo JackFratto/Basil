@@ -508,8 +508,8 @@ pub const INVARIANTS: &[Invariant] = &[
     inv!(
         "REN-019",
         Render,
-        "ren_019_terrain_is_a_card_model_of_its_levels",
-        "The terrain is drawn as a model in card: a flat sheet at every multiple of the level interval the ground reaches, and wherever it crosses one a step, whose edge is shaded and whose shadow falls on the sheet below (no lines across the flat tops), at the same elevations at survey-scale coordinates.",
+        "ren_019_terrain_is_drawn_smooth_or_as_card",
+        "The terrain is drawn as its surface, smooth and without creases, or as a card model cut from that surface at a chosen interval: a flat sheet at every multiple of it the ground reaches, and wherever the ground crosses one a step, whose edge is shaded and whose shadow falls on the sheet below. Either way at the same elevations at survey-scale coordinates.",
         "Contextualism: the land is read before the building on it, as a site model reads, and its levels must be the surveyed heights wherever the site is."
     ),
     inv!(

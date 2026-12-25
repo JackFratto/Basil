@@ -1,32 +1,43 @@
-//! Terrain brushes: drag over the ground to work the voxels ([`basil_core::Voxels`]) under a
-//! round brush.
+//! Terrain brushes: drag over the ground to shape it under a round, soft brush, whose effect
+//! fades from its middle to nothing at its ring, so no edge is left behind.
 //!
-//! - **Paint** recolors the top voxel of every column under it.
-//! - **Raise** adds a layer, and **Lower** takes one away, once per column per stroke (so a
-//!   stroke over the same place twice still moves it one layer; stroke again for more).
-//! - **Smooth** ("hammer out") moves each column's surface toward the average of the columns
-//!   around it, every step of the drag, so sharp steps and jagged edges even out.
+//! - **Raise** and **Lower** move the ground by the brush's strength at its middle with every
+//!   dab: a click is one, and a drag leaves them close enough to overlap into an even ridge.
+//! - **Smooth** relaxes the ground toward the average around it.
+//! - **Flatten** pulls it toward the level where the stroke started.
+//! - **Paint** recolors it, up to the ring.
 //!
-//! `[` and `]` change the brush's size. A stroke is one undo step. The ground becomes voxels at
-//! the first edit (the site's height field, voxelized), within that same step.
-//!
-//! The voxel changes every terrain tool makes (the lasso too) go through [`VoxelChange`]: it
-//! remembers each column's runs before its first change, and becomes one undo step that puts
-//! back just those.
+//! `[` and `]` change the brush's size, and with Shift its strength. A stroke is one undo step.
+//! The ground becomes columns at the first edit (the site's height field, to the millimetre),
+//! within that same step.
 
+use crate::ground::{Earthwork, VoxelChange, format_slope};
 use crate::{GizmoReadout, Session};
 use basil_core::input::PointerButton;
 use basil_core::sketch::{FlatTri, Inked, rgba};
-use basil_core::voxels::{self, ColumnEdit, Material, Run, Voxels};
-use basil_core::{CameraObservation, Command, EngineError, InputEvent, Terrain, Vec3, Viewport};
+use basil_core::voxels::{self, ColumnEdit, Voxels};
+use basil_core::{CameraObservation, EngineError, InputEvent, Vec3, Viewport};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashMap;
 use ts_rs::TS;
 
 /// The smallest and largest brush radius (meters).
 pub const BRUSH_RADIUS: (f64, f64) = (0.5, 25.0);
 /// A new brush's radius (meters).
 pub const DEFAULT_BRUSH_RADIUS: f64 = 2.0;
+/// The strengths a brush steps through, from gentle to strong: `(mm Raise and Lower move the
+/// ground by, how much of the way Smooth and Flatten go, in percent)`, each with every dab.
+pub const BRUSH_STRENGTHS: [(u32, u32); 7] = [
+    (5, 10),
+    (10, 20),
+    (20, 35),
+    (50, 50),
+    (100, 70),
+    (200, 85),
+    (500, 100),
+];
+/// A new brush's strength, in [`BRUSH_STRENGTHS`].
+pub const DEFAULT_BRUSH_STRENGTH: usize = 3;
 /// sRGB of the brush's ring.
 const BRUSH_COLOR: [f32; 3] = [0.0, 0.50, 0.80];
 
@@ -38,14 +49,16 @@ pub enum BrushKind {
     Raise,
     Lower,
     Smooth,
+    Flatten,
 }
 
 impl BrushKind {
-    pub const ALL: [BrushKind; 4] = [
+    pub const ALL: [BrushKind; 5] = [
         BrushKind::Paint,
         BrushKind::Raise,
         BrushKind::Lower,
         BrushKind::Smooth,
+        BrushKind::Flatten,
     ];
 
     pub fn label(self) -> &'static str {
@@ -54,6 +67,7 @@ impl BrushKind {
             BrushKind::Raise => "Raise",
             BrushKind::Lower => "Lower",
             BrushKind::Smooth => "Smooth",
+            BrushKind::Flatten => "Flatten",
         }
     }
 
@@ -64,6 +78,7 @@ impl BrushKind {
             BrushKind::Raise => "raise",
             BrushKind::Lower => "lower",
             BrushKind::Smooth => "smooth",
+            BrushKind::Flatten => "flatten",
         }
     }
 }
@@ -74,12 +89,28 @@ pub struct BrushState {
     pub kind: BrushKind,
     /// Meters.
     pub radius: f64,
+    /// `(mm, percent)`: see [`BRUSH_STRENGTHS`].
+    pub strength: (u32, u32),
     /// Where it is on the ground, if over it.
     pub at: Option<Vec3>,
+    /// How steep the ground is there (rise over run).
+    pub slope: Option<f64>,
     /// A stroke is under way.
     pub stroking: bool,
     /// What Paint paints with (sRGB).
     pub color: [f32; 3],
+}
+
+impl BrushState {
+    /// "50 mm" a dab, or "50%" of the way; none for Paint, which has no strength.
+    pub fn strength_label(&self) -> Option<String> {
+        let (mm, percent) = self.strength;
+        match self.kind {
+            BrushKind::Paint => None,
+            BrushKind::Raise | BrushKind::Lower => Some(format!("{mm} mm")),
+            BrushKind::Smooth | BrushKind::Flatten => Some(format!("{percent}%")),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -92,221 +123,100 @@ pub(crate) struct Brush {
 #[derive(Debug)]
 struct Stroke {
     change: VoxelChange,
-    /// Columns raised or lowered already this stroke.
-    touched: HashSet<u32>,
-    /// Where the last step of the drag was applied.
+    /// The height of each column this stroke has moved (mm), finer than the ground keeps it, so
+    /// that many gentle dabs add up exactly.
+    heights: HashMap<u32, f64>,
+    /// The ground's height where it started (mm): what Flatten pulls toward.
+    level: f64,
+    /// Where the last dab was.
     last: Vec3,
 }
 
-/// What the ground was before a [`VoxelChange`] started.
-#[derive(Debug)]
-enum Before {
-    /// Voxels already: the change is the columns it edits.
-    Voxels,
-    /// This terrain, not voxels yet: the change voxelized it.
-    HeightField(Terrain),
-    /// No site: the change made one.
-    NoSite,
+/// How much of the brush's effect there is `distance` from its middle: all of it there, easing
+/// (half a cosine) to none at its ring.
+fn falloff(distance: f64, radius: f64) -> f64 {
+    let t = (distance / radius).clamp(0.0, 1.0);
+    0.5 + 0.5 * (t * std::f64::consts::PI).cos()
 }
 
-/// Voxel edits being gathered into one undo step.
-#[derive(Debug)]
-pub(crate) struct VoxelChange {
-    label: String,
-    terrain_before: Before,
-    /// Each changed column's runs before its first change.
-    before: BTreeMap<u32, Vec<Run>>,
-    /// The materials before this change added one, if it did.
-    materials_before: Option<Vec<Material>>,
+/// A column under the brush, and how much of its effect reaches it.
+#[derive(Clone, Copy)]
+struct Touched {
+    column: u32,
+    row: u32,
+    weight: f64,
+}
+
+/// The columns whose middles are within `radius` of `p` (in plan).
+fn columns_near(v: &Voxels, p: Vec3, radius: f64) -> Vec<Touched> {
+    let s = v.size;
+    let lo = |c: f64, o: f64| ((c - radius - o) / s).floor().max(0.0) as u32;
+    let hi = |c: f64, o: f64, n: u32| (((c + radius - o) / s).floor().max(0.0) as u32).min(n - 1);
+    let (i0, i1) = (lo(p.x, v.origin[0]), hi(p.x, v.origin[0], v.columns));
+    let (j0, j1) = (lo(p.y, v.origin[1]), hi(p.y, v.origin[1], v.rows));
+    let mut out = Vec::new();
+    for row in j0..=j1 {
+        for column in i0..=i1 {
+            let [x, y] = v.center(column, row);
+            let distance = (x - p.x).hypot(y - p.y);
+            if distance <= radius {
+                out.push(Touched {
+                    column,
+                    row,
+                    weight: falloff(distance, radius),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The ground's average height (mm) in the square reaching `reach` columns around each of
+/// `near`, from `height`. Sums are shared (a summed-area table), so a wide brush costs no more a
+/// column than a narrow one.
+fn averages(
+    v: &Voxels,
+    near: &[Touched],
+    reach: u32,
+    height: impl Fn(u32, u32) -> f64,
+) -> Vec<f64> {
+    let span = |f: fn(&Touched) -> u32, n: u32| {
+        let (lo, hi) = near
+            .iter()
+            .map(f)
+            .fold((u32::MAX, 0), |(lo, hi), c| (lo.min(c), hi.max(c)));
+        (lo.saturating_sub(reach), (hi + reach).min(n - 1))
+    };
+    if near.is_empty() {
+        return Vec::new();
+    }
+    let ((i0, i1), (j0, j1)) = (span(|t| t.column, v.columns), span(|t| t.row, v.rows));
+    let wide = (i1 - i0 + 2) as usize;
+    // `sums[a, b]` is the sum of everything south-west of it.
+    let mut sums = vec![0.0; wide * (j1 - j0 + 2) as usize];
+    for j in j0..=j1 {
+        let mut along = 0.0;
+        for i in i0..=i1 {
+            along += height(i, j);
+            let at = (j - j0 + 1) as usize * wide + (i - i0 + 1) as usize;
+            sums[at] = sums[at - wide] + along;
+        }
+    }
+    near.iter()
+        .map(|t| {
+            let (a0, a1) = (
+                t.column.saturating_sub(reach).max(i0),
+                (t.column + reach).min(i1),
+            );
+            let (b0, b1) = (t.row.saturating_sub(reach).max(j0), (t.row + reach).min(j1));
+            let at = |a: u32, b: u32| sums[(b - j0) as usize * wide + (a - i0) as usize];
+            let sum = at(a1 + 1, b1 + 1) - at(a0, b1 + 1) - at(a1 + 1, b0) + at(a0, b0);
+            sum / f64::from((a1 - a0 + 1) * (b1 - b0 + 1))
+        })
+        .collect()
 }
 
 impl Session {
-    // ------------------------------------------------------------------ voxel changes
-
-    /// Start a change to the voxels (one undo step, `label`): make the ground voxels first if it
-    /// isn't yet, or, without a site at all, make `site` the site (voxelized).
-    pub(crate) fn begin_voxel_change(
-        &mut self,
-        label: &str,
-        site: Option<Terrain>,
-    ) -> Result<VoxelChange, EngineError> {
-        let current = self.engine.scene().terrain().cloned();
-        let terrain_before = match (current, site) {
-            (Some(t), _) if t.voxels.is_some() => Before::Voxels,
-            (Some(t), _) => {
-                let mut v = t.clone();
-                v.voxels = Some(t.voxelized());
-                self.apply(&Command::SetTerrain { terrain: Some(v) })?;
-                Before::HeightField(t)
-            }
-            (None, Some(mut site)) => {
-                site.voxels = Some(site.voxelized());
-                self.apply(&Command::SetTerrain {
-                    terrain: Some(site),
-                })?;
-                Before::NoSite
-            }
-            (None, None) => {
-                return Err(EngineError::InvalidEdit {
-                    reason: "there is no ground to edit".into(),
-                });
-            }
-        };
-        Ok(VoxelChange {
-            label: label.into(),
-            terrain_before,
-            before: BTreeMap::new(),
-            materials_before: None,
-        })
-    }
-
-    /// The voxels being changed.
-    pub(crate) fn voxels(&self) -> Option<&Voxels> {
-        self.engine.scene().terrain()?.voxels.as_ref()
-    }
-
-    /// The material for `color`: one already in the palette, or a new one added to it (the
-    /// palette to edit with is returned too).
-    pub(crate) fn material_for(&self, color: [f32; 3]) -> (u8, Option<Vec<Material>>) {
-        let Some(v) = self.voxels() else {
-            return (0, None);
-        };
-        let near = |c: &[f32; 3]| (0..3).all(|i| (c[i] - color[i]).abs() < 2e-3);
-        if let Some(i) = v.materials.iter().position(|m| near(&m.color)) {
-            return (i as u8, None);
-        }
-        if v.materials.len() >= 256 {
-            return (0, None);
-        }
-        let mut palette = v.materials.clone();
-        let hex = |c: f32| format!("{:02x}", (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-        palette.push(Material::new(
-            &format!("#{}{}{}", hex(color[0]), hex(color[1]), hex(color[2])),
-            color,
-        ));
-        ((palette.len() - 1) as u8, Some(palette))
-    }
-
-    /// Apply `edits` (and a new palette) as part of `change`.
-    pub(crate) fn apply_voxels(
-        &mut self,
-        change: &mut VoxelChange,
-        edits: Vec<ColumnEdit>,
-        materials: Option<Vec<Material>>,
-    ) -> Result<(), EngineError> {
-        let Some(v) = self.voxels() else {
-            return Ok(());
-        };
-        let edits: Vec<ColumnEdit> = edits
-            .into_iter()
-            .filter(|e| {
-                v.runs
-                    .get(e.index as usize)
-                    .is_some_and(|r| *r != voxels::normalize(&e.runs))
-            })
-            .collect();
-        if edits.is_empty() && materials.is_none() {
-            return Ok(());
-        }
-        for e in &edits {
-            if let Some(r) = v.runs.get(e.index as usize) {
-                change.before.entry(e.index).or_insert_with(|| r.clone());
-            }
-        }
-        if materials.is_some() && change.materials_before.is_none() {
-            change.materials_before = Some(v.materials.clone());
-        }
-        self.apply(&Command::EditVoxels {
-            columns: edits,
-            materials,
-        })
-        .map(drop)
-    }
-
-    /// Record `change` as one undo step (if it changed anything).
-    pub(crate) fn finish_voxel_change(&mut self, change: VoxelChange) {
-        let Some(terrain) = self.engine.scene().terrain().cloned() else {
-            return;
-        };
-        let (undo, redo) = match change.terrain_before {
-            Before::HeightField(t) => (
-                vec![Command::SetTerrain { terrain: Some(t) }],
-                vec![Command::SetTerrain {
-                    terrain: Some(terrain),
-                }],
-            ),
-            Before::NoSite => (
-                vec![Command::SetTerrain { terrain: None }],
-                vec![Command::SetTerrain {
-                    terrain: Some(terrain),
-                }],
-            ),
-            Before::Voxels => {
-                let Some(v) = terrain.voxels.as_ref() else {
-                    return;
-                };
-                if change.before.is_empty() && change.materials_before.is_none() {
-                    return;
-                }
-                let after = change
-                    .before
-                    .keys()
-                    .map(|&index| ColumnEdit {
-                        index,
-                        runs: v.runs[index as usize].clone(),
-                    })
-                    .collect();
-                let materials_after = change
-                    .materials_before
-                    .as_ref()
-                    .map(|_| v.materials.clone());
-                let before = change
-                    .before
-                    .into_iter()
-                    .map(|(index, runs)| ColumnEdit { index, runs })
-                    .collect();
-                (
-                    vec![Command::EditVoxels {
-                        columns: before,
-                        materials: change.materials_before,
-                    }],
-                    vec![Command::EditVoxels {
-                        columns: after,
-                        materials: materials_after,
-                    }],
-                )
-            }
-        };
-        self.record(crate::Change {
-            label: change.label,
-            undo,
-            redo,
-            design: None,
-        });
-    }
-
-    /// The columns whose middles are within `radius` of `p` (in plan).
-    fn columns_near(v: &Voxels, p: Vec3, radius: f64) -> Vec<(u32, u32)> {
-        let s = v.size;
-        let lo = |c: f64, o: f64| ((c - radius - o) / s).floor().max(0.0) as u32;
-        let hi =
-            |c: f64, o: f64, n: u32| (((c + radius - o) / s).floor().max(0.0) as u32).min(n - 1);
-        let (i0, i1) = (lo(p.x, v.origin[0]), hi(p.x, v.origin[0], v.columns));
-        let (j0, j1) = (lo(p.y, v.origin[1]), hi(p.y, v.origin[1], v.rows));
-        let mut out = Vec::new();
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let [x, y] = v.center(i, j);
-                if (x - p.x).hypot(y - p.y) <= radius {
-                    out.push((i, j));
-                }
-            }
-        }
-        out
-    }
-
-    // ------------------------------------------------------------------ the brush tool
-
     /// Start a brush (or switch to another), or with the same one on, stop it.
     pub fn toggle_brush(&mut self, kind: BrushKind) {
         if self.brush.as_ref().is_some_and(|b| b.kind == kind) {
@@ -346,7 +256,11 @@ impl Session {
         Some(BrushState {
             kind: b.kind,
             radius: self.brush_radius,
+            strength: BRUSH_STRENGTHS[self.brush_strength],
             at: b.at,
+            slope: b
+                .at
+                .and_then(|p| self.engine.scene().terrain()?.slope_at(p.x, p.y)),
             stroking: b.stroke.is_some(),
             color: self.terrain_color,
         })
@@ -357,6 +271,20 @@ impl Session {
         let r = radius.clamp(BRUSH_RADIUS.0, BRUSH_RADIUS.1);
         if (r - self.brush_radius).abs() > 1e-9 {
             self.brush_radius = r;
+            self.outbox.changes.tool = true;
+            self.engine.request_redraw();
+        }
+    }
+
+    /// Make the brush a step stronger or gentler ([`BRUSH_STRENGTHS`]).
+    pub fn step_brush_strength(&mut self, stronger: bool) {
+        let next = if stronger {
+            (self.brush_strength + 1).min(BRUSH_STRENGTHS.len() - 1)
+        } else {
+            self.brush_strength.saturating_sub(1)
+        };
+        if next != self.brush_strength {
+            self.brush_strength = next;
             self.outbox.changes.tool = true;
             self.engine.request_redraw();
         }
@@ -389,15 +317,17 @@ impl Session {
                 modifiers,
             } if !modifiers.alt => {
                 let p = self.ground_point(x, y)?;
-                let label = self.brush.as_ref().map_or("Paint", |b| b.kind.label());
+                let label = self.brush.as_ref()?.kind.label();
                 let change = match self.begin_voxel_change(&format!("{label} terrain"), None) {
                     Ok(c) => c,
                     Err(e) => return Some(Err(e)),
                 };
+                let level = self.voxels().map_or(0.0, |v| (p.z - v.origin[2]) * 1000.0);
                 if let Some(b) = &mut self.brush {
                     b.stroke = Some(Stroke {
                         change,
-                        touched: HashSet::new(),
+                        heights: HashMap::new(),
+                        level,
                         last: p,
                     });
                     b.at = Some(p);
@@ -413,20 +343,20 @@ impl Session {
                 if let Some(b) = &mut self.brush {
                     b.at = Some(p);
                 }
-                // Steps a third of the brush apart along the drag, so a quick stroke leaves no
-                // gaps.
+                // Dabs exactly a third of the brush apart along the drag, however fast it is: at
+                // that spacing their falloffs add up to an even ridge.
                 let step = (self.brush_radius / 3.0).max(0.25);
-                let n = ((p - last).truncate().length() / step).floor() as usize;
-                for k in 1..=n {
-                    let q = last + (p - last) * (k as f64 / n as f64);
-                    if let Err(e) = self.dab(q) {
+                let way = p - last;
+                let length = way.truncate().length();
+                let mut last = last;
+                for _ in 0..(length / step).floor() as usize {
+                    last += way * (step / length);
+                    if let Err(e) = self.dab(last) {
                         return Some(Err(e));
                     }
                 }
-                if n > 0
-                    && let Some(s) = self.brush.as_mut().and_then(|b| b.stroke.as_mut())
-                {
-                    s.last = p;
+                if let Some(s) = self.brush.as_mut().and_then(|b| b.stroke.as_mut()) {
+                    s.last = last;
                 }
                 self.engine.request_redraw();
                 Some(Ok(()))
@@ -475,53 +405,74 @@ impl Session {
         }
     }
 
-    /// One step of the stroke, centered on `p`.
+    /// The change the stroke under way is making.
+    pub(crate) fn stroke_change(&self) -> Option<&VoxelChange> {
+        Some(&self.brush.as_ref()?.stroke.as_ref()?.change)
+    }
+
+    /// One dab of the stroke, centered on `p`.
     fn dab(&mut self, p: Vec3) -> Result<(), EngineError> {
-        let Some(kind) = self.brush.as_ref().map(|b| b.kind) else {
+        let radius = self.brush_radius;
+        let (mm, percent) = BRUSH_STRENGTHS[self.brush_strength];
+        let (step, pull) = (f64::from(mm), f64::from(percent) / 100.0);
+        let paint = self.material_for(self.terrain_color);
+        let Some((kind, mut stroke)) = self
+            .brush
+            .as_mut()
+            .and_then(|b| Some((b.kind, b.stroke.take()?)))
+        else {
             return Ok(());
         };
-        let Some(v) = self.voxels() else {
-            return Ok(());
-        };
-        let near = Self::columns_near(v, p, self.brush_radius);
+        let mut edits = Vec::new();
         let mut materials = None;
-        let edits: Vec<ColumnEdit> = match kind {
-            BrushKind::Paint => {
-                let (m, palette) = self.material_for(self.terrain_color);
+        if let Some(v) = self.voxels() {
+            let near = columns_near(v, p, radius);
+            let index = |i: u32, j: u32| v.index(i, j) as u32;
+            if kind == BrushKind::Paint {
+                let (material, palette) = paint;
                 materials = palette;
-                let Some(v) = self.voxels() else {
-                    return Ok(());
+                edits.extend(near.iter().map(|t| ColumnEdit {
+                    index: index(t.column, t.row),
+                    runs: voxels::painted(v.column(t.column, t.row), material),
+                }));
+            } else {
+                let height = |i: u32, j: u32| {
+                    stroke
+                        .heights
+                        .get(&index(i, j))
+                        .copied()
+                        .unwrap_or_else(|| f64::from(v.top(i, j).unwrap_or(0)))
                 };
-                near.iter()
-                    .map(|&(i, j)| ColumnEdit {
-                        index: v.index(i, j) as u32,
-                        runs: voxels::painted(v.column(i, j), m),
+                // Smooth looks a quarter of the brush around, so a large one irons out large
+                // bumps and a small one leaves them.
+                let around = if kind == BrushKind::Smooth {
+                    let reach = ((radius / 4.0 / v.size).round() as u32).max(1);
+                    averages(v, &near, reach, height)
+                } else {
+                    Vec::new()
+                };
+                let moved: Vec<(u32, f64)> = near
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| {
+                        let h = height(t.column, t.row);
+                        let by = match kind {
+                            BrushKind::Raise => step,
+                            BrushKind::Lower => -step,
+                            BrushKind::Flatten => (stroke.level - h) * pull,
+                            _ => (around[k] - h) * pull,
+                        };
+                        (index(t.column, t.row), h + by * t.weight)
                     })
-                    .collect()
-            }
-            BrushKind::Raise | BrushKind::Lower => {
-                // Once per column per stroke.
-                let touched = self
-                    .brush
-                    .as_ref()
-                    .and_then(|b| b.stroke.as_ref())
-                    .map(|s| &s.touched);
-                near.iter()
-                    .map(|&(i, j)| (i, j, v.index(i, j) as u32))
-                    .filter(|(_, _, index)| touched.is_none_or(|t| !t.contains(index)))
-                    .map(|(i, j, index)| ColumnEdit {
+                    .collect();
+                for (index, h) in moved {
+                    stroke.heights.insert(index, h);
+                    edits.push(ColumnEdit {
                         index,
-                        runs: voxels::stepped(v.column(i, j), kind == BrushKind::Raise),
-                    })
-                    .collect()
+                        runs: voxels::moved_to(&v.runs[index as usize], h.round() as i32),
+                    });
+                }
             }
-            BrushKind::Smooth => smoothed(v, &near),
-        };
-        let Some(mut stroke) = self.brush.as_mut().and_then(|b| b.stroke.take()) else {
-            return Ok(());
-        };
-        if matches!(kind, BrushKind::Raise | BrushKind::Lower) {
-            stroke.touched.extend(edits.iter().map(|e| e.index));
         }
         let result = self.apply_voxels(&mut stroke.change, edits, materials);
         if let Some(b) = &mut self.brush {
@@ -557,48 +508,27 @@ impl Session {
         pen.layers().into_iter().filter(|l| !l.is_empty()).collect()
     }
 
-    /// "Paint 2.00 m" beside the pointer.
+    /// Beside the pointer: the brush and its size, and for one that shapes the ground, how steep it
+    /// is there, or during a stroke the ground moved so far.
     pub(crate) fn brush_readout(&self) -> Option<GizmoReadout> {
-        let b = self.brush.as_ref()?;
+        let b = self.brush_state()?;
         let (x, y) = self.pointer.at?;
+        let size = crate::annotate::format_length(b.radius);
+        let more = match b.kind {
+            BrushKind::Paint => None,
+            _ if b.stroking => self.earthwork().map(|e: Earthwork| e.label()),
+            _ => b.slope.map(|s| format!("slope {}", format_slope(s))),
+        };
+        let mut text = format!("{} {size}", b.kind.label());
+        if let Some(more) = more.filter(|m| !m.is_empty()) {
+            text.push_str(" \u{b7} ");
+            text.push_str(&more);
+        }
         Some(GizmoReadout {
-            text: format!(
-                "{} {}",
-                b.kind.label(),
-                crate::annotate::format_length(self.brush_radius)
-            ),
+            text,
             axis: None,
             x,
             y,
         })
     }
-}
-
-/// The columns `near` with their surfaces moved toward the average of the nine around each
-/// (themselves included), all from the ground as it is now.
-fn smoothed(v: &Voxels, near: &[(u32, u32)]) -> Vec<ColumnEdit> {
-    near.iter()
-        .filter_map(|&(i, j)| {
-            let top = v.top(i, j)?;
-            let mut sum = 0.0;
-            let mut n = 0.0;
-            for dj in -1i64..=1 {
-                for di in -1i64..=1 {
-                    let (a, b) = (i64::from(i) + di, i64::from(j) + dj);
-                    if a < 0 || b < 0 || a >= i64::from(v.columns) || b >= i64::from(v.rows) {
-                        continue;
-                    }
-                    if let Some(t) = v.top(a as u32, b as u32) {
-                        sum += f64::from(t);
-                        n += 1.0;
-                    }
-                }
-            }
-            let target = (sum / n).round() as i32;
-            (target != top).then(|| ColumnEdit {
-                index: v.index(i, j) as u32,
-                runs: voxels::moved_to(v.column(i, j), target),
-            })
-        })
-        .collect()
 }

@@ -9,10 +9,10 @@ use basil_core::input::{DragMode, KeyBindings};
 use basil_core::manipulator::Edit;
 use basil_core::voxels::{ColumnEdit, Material, Run, Voxels};
 use basil_core::*;
-use basil_render::{ColorBy, Theme, ViewMode};
+use basil_render::{ColorBy, GroundStyle, Theme, ViewMode};
 use basil_session::{
     Action, AxonometricPreset, BrushKind, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection,
-    SelectMode,
+    PadSides, SelectMode,
 };
 use ts_rs::{Config, TS};
 
@@ -42,6 +42,7 @@ fn render() -> String {
         EntityPose::decl(&cfg),
         Event::decl(&cfg),
         Geometry::decl(&cfg),
+        GroundStyle::decl(&cfg),
         Group::decl(&cfg),
         GroupId::decl(&cfg),
         InputBindings::decl(&cfg),
@@ -59,6 +60,7 @@ fn render() -> String {
         PropertyValue::decl(&cfg),
         MoveFrame::decl(&cfg),
         NudgeDirection::decl(&cfg),
+        PadSides::decl(&cfg),
         PointerButton::decl(&cfg),
         Predecessor::decl(&cfg),
         Projection::decl(&cfg),

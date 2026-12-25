@@ -265,8 +265,9 @@ pub struct TerrainDraw {
     pub mesh: Arc<TerrainMesh>,
     /// The mesh origin relative to the eye.
     pub offset: [f32; 3],
-    /// `[interval, phase, 0, 0]` (meters): the level interval, and the mesh origin's height
-    /// modulo it, so sheet edges land on absolute elevations.
+    /// `[interval, phase, 0, 0]` (meters): the height of a sheet of card, and the mesh
+    /// origin's height modulo it, so sheet edges land on absolute elevations. All zero for smooth
+    /// ground, which has no levels.
     pub levels: [f32; 4],
     /// The mesh's extent east and north (meters), to fade its edges into the paper.
     pub size: [f32; 2],
@@ -313,7 +314,7 @@ pub struct FrameData {
     /// [`ViewMode::Wireframe`] only: fill faces translucently in the box color.
     pub wire_fill: bool,
     pub grid: Option<GridParams>,
-    /// The site's ground, drawn topographically (see [`TerrainMesh`]).
+    /// The site's ground, smooth or as a card model (see [`TerrainMesh`]).
     pub terrain: Option<TerrainDraw>,
     pub marker: Option<MarkerParams>,
     /// [`ViewMode::Render`] only.
@@ -835,15 +836,13 @@ impl FrameData {
             grid,
             terrain: options.terrain.as_ref().map(|mesh| TerrainDraw {
                 offset: f32x3(mesh.origin - eye),
-                levels: [
-                    mesh.level as f32,
-                    // Sheet edges land on absolute elevations at any coordinates: the mesh's
-                    // heights are relative to its origin, whose own height is reduced modulo
-                    // the interval here, in f64.
-                    mesh.origin.z.rem_euclid(mesh.level) as f32,
-                    0.0,
-                    0.0,
-                ],
+                // Sheet edges land on absolute elevations at any coordinates: the mesh's
+                // heights are relative to its origin, whose own height is reduced modulo the
+                // interval here, in f64.
+                levels: mesh.style.interval().map_or([0.0; 4], |interval| {
+                    let phase = mesh.origin.z.rem_euclid(interval);
+                    [interval as f32, phase as f32, 0.0, 0.0]
+                }),
                 size: mesh.size,
                 mesh: Arc::clone(mesh),
             }),
