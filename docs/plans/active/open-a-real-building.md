@@ -68,10 +68,12 @@ tree already uses, on a Ryzen 7 9700X.
   | Boxes | 18 ms | 0.4 ms | 0.4 ms |
   | Meshes of 5 shapes | 18 ms | 0.4 ms | 0.4 ms |
   | Meshes of 20,000 shapes | 20 ms | 52 ms | 102 ms |
+  | The same, merged into shared buffers | 20 ms | 2.4 ms | 2.5 ms |
+  | Merged, 4,000 shapes, a tenth of them glass | 20 ms | 7.4 ms | 7.4 ms |
 
   Repeats cost nothing extra, but one draw for each different shape misses the 33.34 ms budget by
   itself. So the fallback in step 3 is needed, and it comes before step 2, because outlines will
-  use the same buffers.
+  use the same buffers. Glass is not merged, since it is blended in order of distance.
 - **Nested parts already work.** `spatial_structure` puts a roof's slabs in the same group as the
   roof.
 
@@ -146,12 +148,12 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
 1. **Draw meshes (MESH-04).** Done. `basil-render`: upload each shape once, draw repeats as instances,
    in every mode, with shadows, coloring, ghosts and glass. Test: the first invariant, and REN-016
    and REN-018 with meshes.
-2. **Outline meshes (MESH-05),** after the merging in step 3. The mesh plan's decision 5: edges prepared once and chosen in the
-   vertex shader. Test: a flat wall shows no diagonals, a cylinder shows its silhouette, and
+2. **Outline meshes (MESH-05),** after the merging in step 3. The mesh plan's decision 5: edges
+   prepared once and chosen in the vertex shader. Test: a flat wall shows no diagonals, a cylinder shows its silhouette, and
    nothing shimmers as the camera moves.
 3. **Hold the frame budget (MESH-10).** Merge shapes used once or a few times into large buffers,
    where each vertex names its element and the shader looks up that element's pose and color. Shapes
-   with many repeats stay instanced. Then, once step 2 is in, measure 20,000 mostly different shapes
+   with many repeats stay instanced. Merging is done. Then, once step 2 is in, measure 20,000 mostly different shapes
    as well as repeated ones.
 4. **Turn products into entities (IFC-06).** `ImportedModel` (groups, entities, location, report)
    goes in `basil-core`, so `basil-session` can use it without depending on `basil-ifc`. The

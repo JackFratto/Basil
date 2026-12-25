@@ -217,6 +217,97 @@ fn meshes_cast_and_receive_shadows() {
     );
 }
 
+/// Rows of small doorways, some of them not built yet, with a shape for each from `shape`.
+fn many(count: u32, mut shape: impl FnMut(u32) -> Mesh) -> Vec<Entity> {
+    (0..count)
+        .map(|i| {
+            let (column, row) = (f64::from(i % 20), f64::from(i / 20));
+            let at = DVec3::new(column * 1.5 - 14.0, row * 2.0 - 6.0, 1.0);
+            let mut e = mesh_entity(i + 1, at, &shape(i), WALL);
+            e.rotation = glam::DQuat::from_rotation_z(f64::from(i) * 0.1);
+            if i % 5 == 0 {
+                e.lifespan = Lifespan::between(Timestamp(100), Timestamp(200));
+            }
+            e
+        })
+        .collect()
+}
+
+/// [`portal`] at a sixth of its size, or a little more for a larger `i`.
+fn small_portal(i: u32) -> Mesh {
+    let scale = 1.0 / 6.0 + i as f32 * 1e-4;
+    let full = portal();
+    let positions = full.positions().iter().map(|p| p.map(|c| c * scale));
+    Mesh::new(positions.collect(), full.triangles().to_vec()).unwrap()
+}
+
+#[test]
+fn different_shapes_share_draws() {
+    let Some(mut r) = renderer(W, H) else { return };
+    // A building's parts are mostly different, and thousands of draws are too slow in a browser.
+    let e = engine(DVec3::ZERO, many(300, small_portal));
+    for mode in ViewMode::ALL {
+        draw_with(&mut r, &e, &colored(mode, WALL));
+        let draws = r.draw_calls();
+        assert!(draws < 30, "{mode:?}: {draws} draws for 300 shapes");
+    }
+}
+
+#[test]
+fn a_shared_mesh_draws_like_separate_ones() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let shape = small_portal(0);
+    let shared = engine(DVec3::ZERO, many(300, |_| shape.clone()));
+    let separate = engine(DVec3::ZERO, many(300, |_| small_portal(0)));
+    for mode in ViewMode::ALL {
+        let a = draw_with(&mut r, &shared, &colored(mode, WALL));
+        let b = draw_with(&mut r, &separate, &colored(mode, WALL));
+        save(&format!("mesh_many_{mode:?}"), &a, W, H);
+        assert_images_match(&a, &b, &format!("{mode:?}: one mesh or 300"));
+    }
+}
+
+#[test]
+fn what_was_drawn_before_leaves_no_trace() {
+    // Half the elements share a shape and half have their own. Most are hidden and shown again
+    // as time moves on, and then a smaller scene takes their place.
+    let shape = small_portal(0);
+    let busy = many(300, |i| match i % 2 {
+        0 => shape.clone(),
+        _ => small_portal(i),
+    });
+    let state = |entities: &[Entity], hidden: bool, time: i64| {
+        let mut e = engine(DVec3::ZERO, entities.to_vec());
+        let ids = (20..entities.len() as u32).map(EntityId).collect();
+        e.dispatch(&Command::SetHidden { ids, hidden }).unwrap();
+        let time = Timestamp(time);
+        e.dispatch(&Command::SetTime { time }).unwrap();
+        e
+    };
+    let states = [
+        state(&busy, false, 0),
+        state(&busy, true, 0),
+        state(&busy, true, 150),
+        state(&busy, false, 150),
+        state(&many(7, small_portal), false, 0),
+    ];
+    drop(busy);
+    let frames = || {
+        let modes = |e| ViewMode::ALL.map(|mode| (e, mode));
+        states.iter().flat_map(modes)
+    };
+    let Some(mut r) = renderer(W, H) else { return };
+    let in_a_row: Vec<Vec<u8>> = frames()
+        .map(|(e, mode)| draw_with(&mut r, e, &colored(mode, WALL)))
+        .collect();
+    drop(r);
+    for (n, ((e, mode), img)) in frames().zip(&in_a_row).enumerate() {
+        let mut fresh = renderer(W, H).unwrap();
+        let alone = draw_with(&mut fresh, e, &colored(mode, WALL));
+        assert_images_match(img, &alone, &format!("frame {n}, {mode:?}"));
+    }
+}
+
 #[test]
 fn a_new_mesh_is_never_drawn_as_one_that_is_gone() {
     let Some(mut r) = renderer(W, H) else { return };

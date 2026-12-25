@@ -1,11 +1,12 @@
 //! wgpu backend. In the browser it runs on WebGL2 (`Backends::GL`); natively it uses Metal,
 //! Vulkan, or DX12, which is how the headless render tests run.
 
-use crate::mesh::{SolidVertex, Surface};
-use crate::{FrameData, Renderer, Solids, ViewMode};
-use basil_core::Mesh;
+mod shapes;
+
+use crate::mesh::SolidVertex;
+use crate::{FrameData, Renderer, ViewMode};
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
+use shapes::{MergedVertex, Set, Shapes};
 use wgpu::util::DeviceExt;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -94,32 +95,33 @@ fn unit_cube() -> (Vec<SolidVertex>, Vec<u16>) {
     (vertices, indices)
 }
 
-/// A pipeline for solids that hide what is behind them.
-struct Opaque {
+/// The pipelines that draw one kind of solid.
+struct SolidPipelines {
     boxes: wgpu::RenderPipeline,
-    /// Draws both sides of every triangle: exported meshes are often open, or wound
-    /// inconsistently.
+    /// For meshes with buffers of their own.
     meshes: wgpu::RenderPipeline,
+    /// For meshes in merged buffers. Glass has none: it is drawn in order of distance.
+    merged: Option<wgpu::RenderPipeline>,
 }
 
 struct Pipelines {
     /// Inspect mode: washes of display color.
-    boxes: Opaque,
+    boxes: SolidPipelines,
     /// Inspect mode: faint washes for entities that don't exist at the current time.
-    ghosts: wgpu::RenderPipeline,
+    ghosts: SolidPipelines,
     /// Wireframe mode: translucent component-colored washes on the nearest faces.
-    fill: Opaque,
+    fill: SolidPipelines,
     /// Wireframe mode: depth only, to split visible from hidden lines.
-    depth: Opaque,
+    depth: SolidPipelines,
     /// Render mode: shaded, hatched washes.
-    lit: Opaque,
+    lit: SolidPipelines,
     /// Render mode: depth-only sun pass.
-    shadow: wgpu::RenderPipeline,
+    shadow: SolidPipelines,
     /// Tool handles, always on top.
     overlay: wgpu::RenderPipeline,
     /// See-through entities: far faces, then near faces, blended over everything opaque.
-    glass_back: wgpu::RenderPipeline,
-    glass_front: wgpu::RenderPipeline,
+    glass_back: SolidPipelines,
+    glass_front: SolidPipelines,
     paper: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
     /// The site's ground, drawn topographically (inspect and wireframe modes).
@@ -147,6 +149,8 @@ enum Inputs {
     None,
     /// `SolidVertex`es (the unit cube, or a mesh) + `BoxInstance`s.
     Boxes,
+    /// `MergedVertex`es: many meshes, each vertex naming its element.
+    Merged,
     /// `LineInstance`s (quad corners from the vertex index).
     Lines,
     /// Plain triangle positions (the hull overlay).
@@ -160,14 +164,6 @@ enum Inputs {
 /// The terrain mesh on the GPU, and the mesh it was uploaded from.
 struct TerrainBuffers {
     mesh: std::sync::Arc<crate::TerrainMesh>,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    count: u32,
-}
-
-/// A shape on the GPU, and the mesh it was made from.
-struct ShapeBuffers {
-    mesh: Mesh,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
@@ -214,6 +210,7 @@ pub struct WgpuRenderer {
     height: u32,
     max_dim: u32,
     globals_buf: wgpu::Buffer,
+    bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     shadow_bind_group: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
@@ -230,10 +227,11 @@ pub struct WgpuRenderer {
     sketch_buf: wgpu::Buffer,
     sketch_capacity: usize,
     terrain: Option<TerrainBuffers>,
-    /// The meshes drawn so far, by [`Mesh::data_id`].
-    shapes: HashMap<usize, ShapeBuffers>,
+    shapes: Shapes,
     msaa_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
+    /// See [`WgpuRenderer::draw_calls`].
+    draws: std::cell::Cell<u32>,
     adapter_info: String,
 }
 
@@ -394,25 +392,32 @@ impl WgpuRenderer {
         });
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                // The table of mesh elements.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buf.as_entire_binding(),
-            }],
-        });
+        let shapes = Shapes::new(&device);
+        let bind_group = Self::globals_bind_group(&device, &bgl, &globals_buf, &shapes);
         // Group 1: the sun shadow map, used by render-mode pipelines.
         let shadow_view = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -517,6 +522,12 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &line_attrs,
         })];
+        let merged_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32];
+        let merged_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<MergedVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &merged_attrs,
+        })];
         let box_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SolidVertex>() as u64,
@@ -564,6 +575,7 @@ impl WgpuRenderer {
                     buffers: match p.inputs {
                         Inputs::None => &[],
                         Inputs::Boxes => &box_buffers,
+                        Inputs::Merged => &merged_buffers,
                         Inputs::Lines => &line_buffers,
                         Inputs::Positions => &position_buffers,
                         Inputs::Sketch => &sketch_buffers,
@@ -608,9 +620,30 @@ impl WgpuRenderer {
             })
         };
 
-        let opaque = |spec: PipelineSpec| Opaque {
-            boxes: make(spec),
-            meshes: make(PipelineSpec { cull: None, ..spec }),
+        let merged = |spec: PipelineSpec, vs| {
+            make(PipelineSpec {
+                vs,
+                inputs: Inputs::Merged,
+                ..spec
+            })
+        };
+        // Solids that hide what is behind them. Both sides of a mesh's triangles are drawn:
+        // exported meshes are often open, or wound inconsistently.
+        let opaque = |spec: PipelineSpec| {
+            let both_sides = PipelineSpec { cull: None, ..spec };
+            SolidPipelines {
+                boxes: make(spec),
+                meshes: make(both_sides),
+                merged: Some(merged(both_sides, "vs_merged")),
+            }
+        };
+        let one_sided = |spec: PipelineSpec, vs: Option<&'static str>| {
+            let boxes = make(spec);
+            SolidPipelines {
+                meshes: boxes.clone(),
+                boxes,
+                merged: vs.map(|vs| merged(spec, vs)),
+            }
         };
 
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
@@ -629,12 +662,15 @@ impl WgpuRenderer {
                 cull: back,
                 ..spec("boxes", "vs_box", "fs_box")
             }),
-            ghosts: make(PipelineSpec {
-                inputs: boxes,
-                blend,
-                cull: back,
-                ..spec("ghosts", "vs_box", "fs_ghost")
-            }),
+            ghosts: one_sided(
+                PipelineSpec {
+                    inputs: boxes,
+                    blend,
+                    cull: back,
+                    ..spec("ghosts", "vs_box", "fs_ghost")
+                },
+                Some("vs_merged_ghost"),
+            ),
             fill: opaque(PipelineSpec {
                 inputs: boxes,
                 blend,
@@ -656,32 +692,41 @@ impl WgpuRenderer {
                 lit: true,
                 ..spec("lit boxes", "vs_box", "fs_box_lit")
             }),
-            shadow: make(PipelineSpec {
-                inputs: boxes,
-                fs: None,
-                depth_write: true,
-                ..spec("sun shadow", "vs_shadow", "")
-            }),
+            shadow: one_sided(
+                PipelineSpec {
+                    inputs: boxes,
+                    fs: None,
+                    depth_write: true,
+                    ..spec("sun shadow", "vs_shadow", "")
+                },
+                Some("vs_merged_shadow"),
+            ),
             overlay: make(PipelineSpec {
                 inputs: boxes,
                 cull: back,
                 depth_compare: wgpu::CompareFunction::Always,
                 ..spec("overlay", "vs_box", "fs_overlay")
             }),
-            glass_back: make(PipelineSpec {
-                inputs: boxes,
-                blend,
-                cull: Some(wgpu::Face::Front),
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                ..spec("glass (far faces)", "vs_box", "fs_glass")
-            }),
-            glass_front: make(PipelineSpec {
-                inputs: boxes,
-                blend,
-                cull: back,
-                depth_compare: wgpu::CompareFunction::LessEqual,
-                ..spec("glass (near faces)", "vs_box", "fs_glass")
-            }),
+            glass_back: one_sided(
+                PipelineSpec {
+                    inputs: boxes,
+                    blend,
+                    cull: Some(wgpu::Face::Front),
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    ..spec("glass (far faces)", "vs_box", "fs_glass")
+                },
+                None,
+            ),
+            glass_front: one_sided(
+                PipelineSpec {
+                    inputs: boxes,
+                    blend,
+                    cull: back,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    ..spec("glass (near faces)", "vs_box", "fs_glass")
+                },
+                None,
+            ),
             paper: make(PipelineSpec {
                 depth_compare: wgpu::CompareFunction::Always,
                 ..spec("paper", "vs_paper", "fs_paper")
@@ -765,6 +810,7 @@ impl WgpuRenderer {
             height,
             max_dim,
             globals_buf,
+            bind_group_layout: bgl,
             bind_group,
             shadow_bind_group,
             shadow_view,
@@ -781,11 +827,35 @@ impl WgpuRenderer {
             sketch_buf,
             sketch_capacity,
             terrain: None,
-            shapes: HashMap::new(),
+            shapes,
             msaa_view,
             depth_view,
+            draws: std::cell::Cell::new(0),
             adapter_info: format!("{} ({:?})", info.name, info.backend),
         }
+    }
+
+    /// Group 0: the globals, and the table of mesh elements.
+    fn globals_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        shapes: &Shapes,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("globals"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shapes.table()),
+                },
+            ],
+        })
     }
 
     fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -857,6 +927,12 @@ impl WgpuRenderer {
     /// Adapter name and backend, for diagnostics.
     pub fn adapter_info(&self) -> &str {
         &self.adapter_info
+    }
+
+    /// How many draws the last frame's boxes and meshes took. Each costs the browser a few
+    /// microseconds, however little it draws.
+    pub fn draw_calls(&self) -> u32 {
+        self.draws.get()
     }
 
     pub fn sample_count(&self) -> u32 {
@@ -1028,7 +1104,15 @@ impl WgpuRenderer {
                 .write_buffer(&self.sketch_buf, 0, bytemuck::cast_slice(&frame.sketch));
         }
 
-        self.upload_shapes(frame);
+        self.draws.set(0);
+        if self.shapes.prepare(&self.device, &self.queue, frame) {
+            self.bind_group = Self::globals_bind_group(
+                &self.device,
+                &self.bind_group_layout,
+                &self.globals_buf,
+                &self.shapes,
+            );
+        }
 
         // The terrain mesh, uploaded again only when it changes.
         match &frame.terrain {
@@ -1087,9 +1171,8 @@ impl WgpuRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
-            let shadow = &self.pipelines.shadow;
             pass.set_vertex_buffer(1, self.instance_buf.slice(..instances));
-            self.draw_solids(&mut pass, shadow, shadow, &frame.boxes, 0);
+            self.draw_solids(&mut pass, &self.pipelines.shadow, Set::Opaque, 0);
         }
 
         {
@@ -1123,15 +1206,11 @@ impl WgpuRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             let p = &self.pipelines;
             let solid = |pass: &mut wgpu::RenderPass<'_>,
-                         boxes: &wgpu::RenderPipeline,
-                         meshes: &wgpu::RenderPipeline,
-                         solids: &Solids,
+                         pipelines: &SolidPipelines,
+                         set: Set,
                          first: usize| {
                 pass.set_vertex_buffer(1, self.instance_buf.slice(..instances));
-                self.draw_solids(pass, boxes, meshes, solids, first as u32);
-            };
-            let opaque = |pass: &mut wgpu::RenderPass<'_>, p: &Opaque| {
-                solid(pass, &p.boxes, &p.meshes, &frame.boxes, 0);
+                self.draw_solids(pass, pipelines, set, first);
             };
             let strokes = |pass: &mut wgpu::RenderPass<'_>,
                            pipeline: &wgpu::RenderPipeline,
@@ -1166,9 +1245,9 @@ impl WgpuRenderer {
             match frame.mode {
                 ViewMode::Inspect => {
                     terrain(&mut pass, &p.terrain);
-                    opaque(&mut pass, &p.boxes);
+                    solid(&mut pass, &p.boxes, Set::Opaque, 0);
                     grid(&mut pass);
-                    solid(&mut pass, &p.ghosts, &p.ghosts, &frame.ghosts, n);
+                    solid(&mut pass, &p.ghosts, Set::Ghosts, n);
                     strokes(&mut pass, &p.lines, ghost_edges);
                     strokes(&mut pass, &p.lines, edges);
                 }
@@ -1179,22 +1258,22 @@ impl WgpuRenderer {
                         pass.set_pipeline(&p.ground);
                         pass.draw(0..6, 0..1);
                     }
-                    opaque(&mut pass, &p.lit);
+                    solid(&mut pass, &p.lit, Set::Opaque, 0);
                     strokes(&mut pass, &p.lines, edges);
                 }
                 ViewMode::Wireframe => {
                     // X-ray: the grid shows through everything.
                     terrain(&mut pass, &p.terrain);
                     grid(&mut pass);
-                    opaque(&mut pass, &p.depth);
-                    opaque(&mut pass, &p.fill);
+                    solid(&mut pass, &p.depth, Set::Opaque, 0);
+                    solid(&mut pass, &p.fill, Set::Opaque, 0);
                     strokes(&mut pass, &p.lines_hidden, hidden_edges);
                     strokes(&mut pass, &p.lines, edges);
                 }
             }
             // Glass over everything opaque and every outline (which shows through it, tinted).
             for side in [&p.glass_back, &p.glass_front] {
-                solid(&mut pass, side, side, &frame.glass, n + ghosts + overlay);
+                solid(&mut pass, side, Set::Glass, n + ghosts + overlay);
             }
             if frame.marker.is_some() {
                 pass.set_pipeline(&p.marker);
@@ -1225,77 +1304,35 @@ impl WgpuRenderer {
         self.queue.submit([encoder.finish()]);
     }
 
-    /// Puts the meshes in `frame` on the GPU, each one once.
-    fn upload_shapes(&mut self, frame: &FrameData) {
-        let mut swept = false;
-        let sets = [&frame.boxes, &frame.ghosts, &frame.glass];
-        for mesh in sets
-            .into_iter()
-            .flat_map(|s| &s.runs)
-            .filter_map(|r| r.mesh.as_ref())
-        {
-            if self.shapes.contains_key(&mesh.data_id()) {
-                continue;
-            }
-            // New shapes often replace old ones: let go of those only this cache still holds.
-            if !swept {
-                self.shapes.retain(|_, shape| shape.mesh.copies() > 1);
-                swept = true;
-            }
-            let surface = Surface::build(mesh);
-            let buffer = |label, contents, usage| {
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents,
-                        usage,
-                    })
-            };
-            let shape = ShapeBuffers {
-                mesh: mesh.clone(),
-                vertices: buffer(
-                    "mesh vertices",
-                    bytemuck::cast_slice(&surface.vertices),
-                    wgpu::BufferUsages::VERTEX,
-                ),
-                indices: buffer(
-                    "mesh indices",
-                    bytemuck::cast_slice(&surface.indices),
-                    wgpu::BufferUsages::INDEX,
-                ),
-                count: surface.indices.len() as u32,
-            };
-            self.shapes.insert(mesh.data_id(), shape);
-        }
-    }
-
-    /// Draws `solids`, whose instances start at `first` in the instance buffer, which the caller
-    /// binds.
+    /// Draws a [`Set`] of the frame's solids, whose instances start at `first` in the instance
+    /// buffer. The caller binds that buffer.
     fn draw_solids(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        boxes: &wgpu::RenderPipeline,
-        meshes: &wgpu::RenderPipeline,
-        solids: &Solids,
-        mut first: u32,
+        pipelines: &SolidPipelines,
+        set: Set,
+        first: usize,
     ) {
-        for run in &solids.runs {
-            let instances = first..first + run.count;
-            first = instances.end;
-            if let Some(mesh) = &run.mesh {
-                // A mesh of slivers has nothing to draw.
-                let Some(shape) = self.shapes.get(&mesh.data_id()).filter(|s| s.count > 0) else {
-                    continue;
-                };
-                pass.set_pipeline(meshes);
-                pass.set_vertex_buffer(0, shape.vertices.slice(..));
-                pass.set_index_buffer(shape.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..shape.count, 0, instances);
-            } else {
-                pass.set_pipeline(boxes);
+        let count = || self.draws.set(self.draws.get() + 1);
+        for (shape, instances) in self.shapes.direct(set) {
+            let instances = instances.start + first as u32..instances.end + first as u32;
+            if let Some(own) = shape.and_then(|id| self.shapes.own(id)) {
+                count();
+                pass.set_pipeline(&pipelines.meshes);
+                own.draw(pass, instances);
+            } else if shape.is_none() {
+                count();
+                pass.set_pipeline(&pipelines.boxes);
                 pass.set_vertex_buffer(0, self.cube_vb.slice(..));
                 pass.set_index_buffer(self.cube_ib.slice(..), wgpu::IndexFormat::Uint16);
                 pass.draw_indexed(0..self.cube_index_count, 0, instances);
+            }
+        }
+        if let Some(pipeline) = &pipelines.merged {
+            pass.set_pipeline(pipeline);
+            for chunk in self.shapes.merged(set) {
+                count();
+                chunk.draw(pass, 0..1);
             }
         }
     }

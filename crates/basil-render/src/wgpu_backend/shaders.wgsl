@@ -46,6 +46,8 @@ struct Globals {
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
+// Mesh elements: where each one is and how it looks (`Element` in shapes.rs).
+@group(0) @binding(1) var elements: texture_2d<f32>;
 // Render mode only.
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
@@ -235,6 +237,10 @@ fn facing_normal(in: BoxOut, front: bool) -> vec3<f32> {
 
 @vertex
 fn vs_box(in: BoxIn) -> BoxOut {
+    return place(in);
+}
+
+fn place(in: BoxIn) -> BoxOut {
     var out: BoxOut;
     let own = own_position(in);
     let rel = in.offset + rotate(in.rotation, own);
@@ -249,6 +255,66 @@ fn vs_box(in: BoxIn) -> BoxOut {
     out.surface = in.surface;
     out.extra = in.extra;
     return out;
+}
+
+// Meshes merged into one buffer: each vertex names its element, which the table describes.
+struct MergedIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) element: u32,
+};
+
+const OPAQUE: f32 = 1.0;
+const GHOST: f32 = 2.0;
+
+/// The texel after `skip` others of an element in the table.
+fn element_texel(element: u32, skip: i32) -> vec4<f32> {
+    let row = i32(element / 256u);
+    return textureLoad(elements, vec2(i32(element % 256u) * 5 + skip, row), 0);
+}
+
+/// Whether a vertex's element is drawn in this frame as `kind`.
+fn is_drawn(in: MergedIn, kind: f32) -> bool {
+    return abs(element_texel(in.element, 4).w - kind) < 0.5;
+}
+
+/// The vertex as if its element were an instance.
+fn unmerge(in: MergedIn) -> BoxIn {
+    let a = element_texel(in.element, 0);
+    let b = element_texel(in.element, 1);
+    let c = element_texel(in.element, 2);
+    let d = element_texel(in.element, 3);
+    let e = element_texel(in.element, 4);
+    var out: BoxIn;
+    out.pos = in.pos;
+    out.normal = in.normal;
+    out.offset = a.xyz;
+    out.size = vec3(a.w, b.xy);
+    out.color = vec3(b.zw, c.x);
+    out.surface = c.yz;
+    out.rotation = vec4(c.w, d.xyz);
+    out.extra = vec4(d.w, e.xyz);
+    return out;
+}
+
+fn place_merged(in: MergedIn, kind: f32) -> BoxOut {
+    if !is_drawn(in, kind) {
+        // All of a triangle's corners at one point: nothing is drawn.
+        var none: BoxOut;
+        none.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return none;
+    }
+    return place(unmerge(in));
+}
+
+@vertex
+fn vs_merged(in: MergedIn) -> BoxOut {
+    return place_merged(in, OPAQUE);
+}
+
+@vertex
+fn vs_merged_ghost(in: MergedIn) -> BoxOut {
+    return place_merged(in, GHOST);
 }
 
 // Inspect mode: a wash of each entity's display color, shaded like a marker drawing.
@@ -345,6 +411,18 @@ fn fs_box_lit(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) ve
 // Shadow map pass: depth only, from the sun.
 @vertex
 fn vs_shadow(in: BoxIn) -> @builtin(position) vec4<f32> {
+    return from_sun(in);
+}
+
+@vertex
+fn vs_merged_shadow(in: MergedIn) -> @builtin(position) vec4<f32> {
+    if !is_drawn(in, OPAQUE) {
+        return vec4(0.0, 0.0, -1.0, 1.0);
+    }
+    return from_sun(unmerge(in));
+}
+
+fn from_sun(in: BoxIn) -> vec4<f32> {
     return g.light_view_proj * vec4(in.offset + rotate(in.rotation, own_position(in)), 1.0);
 }
 
