@@ -12,27 +12,50 @@ the same fields. Each epic file opens with its own dependency diagram.
 
 ## The path to 1.0
 
-**Next demonstration — open, sequence, reopen.** Starting with a two-storey IFC4, select
+**Lead demo — [move a café counter](layout.md).** Show the current layout, move the
+counter, sink and outlet one metre, and play the installation twice. Can a plumber
+and electrician see why access matters? Start with visible gaps. Add connection
+warnings and optional agent proposals after the manual workflow works.
+
+| Priority | Work | Evidence |
+|---|---|---|
+| Start now | LAYOUT-01 then LAYOUT-02 in basil-sample | Two gaps open. The counter follows both services when their install links are restored. |
+| Show the change | LAYOUT-03 and LAYOUT-04, then LAYOUT-16 | Repeatable browser walkthrough and observations from trades on a café and house |
+| Define routes in parallel | LAYOUT-05, then LAYOUT-06 to LAYOUT-09 | A person can sketch, move and repair a run with no agent. Only a restored connection clears its warning. |
+| Keep the work | SAVE-01 and SAVE-02, then LAYOUT-10 | Attachments, bends and outstanding breaks survive reopening. |
+| Bring your own agent | LAYOUT-11 to LAYOUT-14 with the [personal adapter](../personal-agent.md) | The connected agent proposes a repair. A person accepts, modifies or declines. |
+| Rehearse the full demo | LAYOUT-15 after SAVE-04 and the above implementation work | Direct and agent edits agree after undo, playback and reopening. |
+
+The [roadmap](../roadmap.md) keeps the seven IFC-based release checks. The café
+exercise tests an additional candidate. Reuse the existing timeline and systems.
+Storey sequencing, automatic clash detection, curated assets and simultaneous
+editing are unnecessary for the first walkthrough.
+
+**Parallel IFC demonstration — open, sequence, reopen.** Starting with a two-storey IFC4, select
 the building, apply a one-day lag, scrub from the lower floor to both floors, undo, redo,
 save and reopen. The same elements, dates and links must be there. [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome)
 checks this in Chrome. [USR-04](users.md#usr-04-observe-first-playback-on-an-architects-own-model)
 checks where architects get stuck on their own exports.
 
-### Pick up next
+### IFC work
+
+Check [PR #10](https://github.com/JackFratto/Basil/pull/10) before taking IFC-15
+or IFC-04. Both were claimed together. The table tracks the IFC path only.
 
 | Work | Start here | What this unlocks |
 |---|---|---|
 | Interviews | [USR-01 and USR-02](users.md) · Ask about the last real project and request two permitted exports of it | Test whether people need phasing and whether revisions keep element IDs |
 | Design review | Draft [MESH-01](mesh.md) alongside [SAVE-01](save.md). Get a person to review mesh storage in both | Geometry that can survive a reload |
-| First coding task | [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model), then [IFC-04](ifc.md#ifc-04-build-groups-from-the-spatial-structure) | Test storey membership and order before mesh work lands |
+| Product metadata | Done in #24 ([plan](../plans/done/ifc-metadata.md)) | Types, properties and materials for IFC-06 to attach |
 | Revision check | [Compare two permitted exports](../../crates/basil-ifc/tests/data/README.md#compare-two-local-ifc-exports) from USR-02 | Measure revision risk before writing a merge algorithm |
 
 Check [open pull requests](https://github.com/JackFratto/Basil/pulls) before claiming work.
-[Jack's viewer overhaul](https://github.com/JackFratto/Basil/pull/4) touches panels, selection,
-rendering and the sample site. Coordinate changes there and check the resulting UI before
-implementing panel tasks. Sample terrain alone cannot verify survey placement.
+[Viewer overhaul](https://github.com/JackFratto/Basil/pull/4) and
+[Draw](https://github.com/JackFratto/Basil/pull/12) landed. Coordinate new viewer
+changes before editing panels, tools or playback. Sample terrain alone cannot
+verify survey placement.
 
-The diagram shows the first demonstration and revision. The index below lists dependencies
+The diagram shows the IFC demonstration and revision. The index below lists dependencies
 for every task. A label describes readiness once those dependencies are met.
 
 ```mermaid
@@ -69,7 +92,7 @@ graph LR
 
 ## Waves
 
-Use the rows to prioritize work. Independent tasks can start when their own dependencies
+These waves cover the IFC path. Independent tasks can start when their own dependencies
 are met. A demonstration needs evidence from the whole workflow.
 
 | Goal | Work to prioritize | Evidence |
@@ -79,7 +102,7 @@ are met. A demonstration needs evidence from the whole workflow.
 | 3. Survive a revision | Use IFC-14 on the USR-02 pair. Follow with IFC-10 to IFC-13 | Compare two exports, review losses, apply, verify surviving dates and links, then undo |
 | 4. Complete the [seven promises](../roadmap.md#what-10-promises) | PHASE-01 and PHASE-02 for alternate groupings, SITE and IFC-08 for placement, AGENT for delegation, SHARE for phone review, USR-03 for the pilot | Show each promise on a real project. Record failures and follow-up tasks |
 
-**Keep the first demonstration small.** Use the file picker, imported storeys, existing
+**Keep the IFC demonstration small.** Use the file picker, imported storeys, existing
 timeline and local files. Defer drag-and-drop, autosave, phase palettes and saved views.
 Use IFC-07's measurements to decide on a worker (IFC-09). Keep [MESH-10](mesh.md#mesh-10-hold-30-fps-on-a-20000-element-mesh-model)
 as a separate performance check. A small test model cannot establish large-model performance.
@@ -106,6 +129,22 @@ sets it to `Done`.
 
 | ID | Task | Labels | Size | Depends on | Status |
 |---|---|---|---|---|---|
+| [LAYOUT-01](layout.md#layout-01-build-a-small-café-sample) | Build a small café sample | agent-ready | S | none | Done (#15) |
+| [LAYOUT-02](layout.md#layout-02-replay-the-counter-move-through-core-commands) | Replay the counter move through core commands | agent-ready | S | LAYOUT-01 | Done (#15) |
+| [LAYOUT-03](layout.md#layout-03-open-the-café-in-the-viewer) | Open the café in the viewer | agent-ready | S | LAYOUT-01 | Done (#16) |
+| [LAYOUT-04](layout.md#layout-04-replay-the-café-installation-decision-in-chrome) | Replay the café installation decision in Chrome | agent-ready | S | LAYOUT-02, LAYOUT-03 | Done (#16) |
+| [LAYOUT-05](layout.md#layout-05-plan-editable-service-connections) | Plan editable service connections | needs-plan | S | none | Done (#17) |
+| [LAYOUT-06](layout.md#layout-06-edit-a-service-path-through-commands) | Edit a service path through commands | agent-ready | M | LAYOUT-05 | Done (#17) |
+| [LAYOUT-07](layout.md#layout-07-report-disconnected-endpoints) | Report disconnected endpoints | agent-ready | S | LAYOUT-06, LAYOUT-02 | Done (#17) |
+| [LAYOUT-08](layout.md#layout-08-sketch-service-routes-in-the-viewer) | Sketch service routes in the viewer | agent-ready | M | LAYOUT-06, LAYOUT-03 | Done (#18) |
+| [LAYOUT-09](layout.md#layout-09-repair-flagged-connections-manually) | Repair flagged connections manually | agent-ready | M | LAYOUT-07, LAYOUT-08 | Done (#18) |
+| [LAYOUT-10](layout.md#layout-10-round-trip-the-café-connections) | Round-trip the café connections | agent-ready | S | LAYOUT-07, SAVE-02 | Done (#19) |
+| [LAYOUT-11](layout.md#layout-11-plan-the-personal-agent-connection) | Plan the personal agent connection | needs-plan | S | none | Done (#19) |
+| [LAYOUT-12](layout.md#layout-12-connect-a-personal-agent-to-the-live-session) | Connect a personal agent to the live session | agent-ready | M | LAYOUT-11, LAYOUT-10 | Done (#19) |
+| [LAYOUT-13](layout.md#layout-13-request-a-repair-when-a-connection-breaks) | Request a repair when a connection breaks | agent-ready | M | LAYOUT-12, LAYOUT-07 | Done (#19) |
+| [LAYOUT-14](layout.md#layout-14-review-a-proposed-repair-in-the-viewer) | Review a proposed repair in the viewer | agent-ready | M | LAYOUT-09, LAYOUT-13 | Done (#19) |
+| [LAYOUT-15](layout.md#layout-15-replay-the-café-with-mixed-editing) | Replay the café with mixed editing | agent-ready | S | LAYOUT-04, LAYOUT-14, LAYOUT-10, SAVE-04 | Done (#22) |
+| [LAYOUT-16](layout.md#layout-16-observe-a-café-review-with-trades) | Observe a café review with trades | person | S | LAYOUT-04 | Todo |
 | [USR-01](users.md) | Interview five architects about their last project | person | M | none | Todo |
 | [USR-02](users.md) | Collect real IFC exports for testing | person | S | none | Todo |
 | [USR-03](users.md) | Pilot Basil with three architects for a week | person | M | PHASE-08, SHARE-03, SHARE-09 | Todo |
@@ -121,28 +160,28 @@ sets it to `Done`.
 | [FAC-09](factory.md) | Replay scene fixtures in the browser | agent-ready | S | FAC-08 | Todo |
 | [FAC-10](factory.md) | Register the edit property tests as invariants | spec-change | S | none | Todo |
 | [FAC-11](factory.md) | Move the backlog to GitHub issues | person | S | FAC-01 | Todo |
-| [MESH-01](mesh.md) | Plan mesh geometry | needs-plan, spec-change | S | none | Todo |
-| [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Todo |
-| [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Todo |
+| [MESH-01](mesh.md) | Plan mesh geometry | needs-plan, spec-change | S | none | Done (#23) |
+| [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Done (#23) |
+| [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Done (#23) |
 | [MESH-04](mesh.md) | Render meshes in every view mode | spec-change | M | MESH-02 | Todo |
 | [MESH-05](mesh.md) | Draw mesh outlines in the paper style | agent-ready | M | MESH-04 | Todo |
-| [MESH-06](mesh.md) | Show dimensions for meshes on hover | agent-ready | S | MESH-02 | Todo |
-| [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Todo |
-| [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Todo |
-| [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-02 | Todo |
+| [MESH-06](mesh.md) | Show mesh dimensions with Alt | agent-ready | S | MESH-02 | Done (#23) |
+| [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Done (#23) |
+| [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Done (#23) |
+| [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-05 | Todo |
 | [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Todo |
-| [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Todo |
-| [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Todo |
+| [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |
+| [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Done (#19) |
 | [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Todo |
-| [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Todo |
+| [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Done (#21) |
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-06](save.md) | Open a file by dropping it on the viewport | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-07](save.md) | Expose save and load in the JavaScript API | agent-ready | S | SAVE-02 | Todo |
 | [IFC-01](ifc.md) | Choose the IFC library | needs-decision | M | FAC-03 | Done (#6) |
 | [IFC-02](ifc.md) | List the products in an IFC file | agent-ready | S | IFC-01, FAC-02 | Done (#7) |
-| [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Todo |
-| [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Todo |
-| [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Todo |
+| [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Done (#24) |
+| [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
+| [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |
 | [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
 | [IFC-08](ifc.md) | Place the model at its georeferenced coordinates | agent-ready | S | IFC-06, SITE-02 | Todo |
@@ -152,7 +191,7 @@ sets it to `Done`.
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |
 | [IFC-13](ifc.md) | Re-import a revised IFC, keeping the sequence | spec-change | M | IFC-11, IFC-12 | Todo |
 | [IFC-14](ifc.md#ifc-14-measure-globalid-overlap-between-exports) | Measure GlobalId overlap between exports | agent-ready | S | IFC-02 | Done (#9) |
-| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Todo |
+| [IFC-15](ifc.md#ifc-15-add-a-two-storey-ifc4-test-model) | Add a two-storey IFC4 test model | agent-ready | S | IFC-02 | Done (#10) |
 | [SITE-01](site.md) | Choose the first terrain input | needs-decision | S | none | Todo |
 | [SITE-02](site.md) | Store the project's location | agent-ready | S | SAVE-02 | Todo |
 | [SITE-03](site.md) | Show survey coordinates on hover | agent-ready | S | SITE-02 | Todo |

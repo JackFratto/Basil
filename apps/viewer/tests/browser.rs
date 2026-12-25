@@ -24,6 +24,11 @@ use thirtyfour::common::command::{Actions, Command};
 use thirtyfour::manager::{BrowserKind, WebDriverManager};
 use thirtyfour::prelude::*;
 
+#[path = "browser/files.rs"]
+mod files;
+#[path = "browser/routes.rs"]
+mod routes;
+
 // ------------------------------------------------------------------ static file server
 
 fn dist() -> PathBuf {
@@ -147,6 +152,10 @@ fn sweep_profiles() {
 }
 
 async fn open() -> Page {
+    open_at("", "1280,720").await
+}
+
+async fn open_at(query: &str, size: &str) -> Page {
     sweep_profiles();
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -176,7 +185,7 @@ async fn open() -> Page {
     let mut caps = DesiredCapabilities::chrome();
     for arg in [
         "--headless=new",
-        "--window-size=1280,720",
+        &format!("--window-size={size}"),
         "--enable-unsafe-swiftshader",
         "--ignore-gpu-blocklist",
         // On macOS, Chrome runs from a temporary "code sign clone" of its app bundle. Launched
@@ -193,6 +202,14 @@ async fn open() -> Page {
     }
     caps.add_arg(&format!("--user-data-dir={}", profile.display()))
         .unwrap();
+    // Chrome's download folder can't have the verbatim prefix canonicalize adds on Windows.
+    let downloads = downloads_in(&profile);
+    std::fs::create_dir_all(&downloads).unwrap();
+    caps.add_experimental_option(
+        "prefs",
+        json!({"download.default_directory": downloads, "download.prompt_for_download": false}),
+    )
+    .unwrap();
     let driver = match manager.launch(caps).await {
         Ok(d) => d,
         Err(e) => {
@@ -206,7 +223,7 @@ async fn open() -> Page {
             );
         }
     };
-    driver.goto(base_url()).await.unwrap();
+    driver.goto(format!("{}{query}", base_url())).await.unwrap();
     let page = Page { driver, profile };
     assert_eq!(
         page.js("return matchMedia('(hover: hover) and (pointer: fine)').matches")
@@ -232,7 +249,20 @@ async fn open() -> Page {
     panic!("viewer never became ready (error panel: {error})");
 }
 
+/// Where this test's Chrome saves downloads, removed with its profile.
+fn downloads_in(profile: &Path) -> PathBuf {
+    let path = profile.join("downloads");
+    path.to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .map(PathBuf::from)
+        .unwrap_or(path)
+}
+
 impl Page {
+    fn downloads(&self) -> PathBuf {
+        downloads_in(&self.profile)
+    }
+
     async fn js(&self, script: &str) -> Value {
         self.driver
             .execute(script, vec![])
@@ -411,6 +441,243 @@ async fn boots_and_renders_a_non_blank_frame() {
         page.driver.screenshot_as_png().await.unwrap(),
     )
     .unwrap();
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn cafe_opens_complete_and_scrubs_back_before_installation() {
+    let page = open_at("?sample=cafe", "1280,720").await;
+    assert_eq!(page.count().await, 9);
+    page.save_screenshot("cafe-open.png").await;
+    page.select_by_click("Sink").await;
+    page.frames(2).await;
+    let tip = page.text("tooltip").await;
+    assert!(
+        tip.contains("Sink") && tip.contains("Sanitary waste"),
+        "{tip}"
+    );
+    page.save_screenshot("cafe-sink.png").await;
+    // Two days before the fixtures, both runs are installed and the counter isn't.
+    let ruler = page.ruler().await;
+    for _ in 0..2 {
+        ruler.send_keys(Key::Left).await.unwrap();
+    }
+    page.frames(2).await;
+    assert_eq!(page.count().await, 6);
+    assert!(page.text("tooltip").await.contains("Not yet installed"));
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn cafe_move_separates_both_services_and_undo_reconnects_them() {
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    page.press("c").await;
+    page.frames(2).await;
+    assert_eq!(page.hook("coloring()").await, json!("systems"));
+
+    // DIM-003: measure only while Alt is held, over the top of the counter.
+    let counter = page.pose("Service counter").await;
+    let top = page
+        .screen_of_point(counter.origin + DVec3::Z * counter.size.z * 0.5)
+        .await;
+    page.hover(top.0, top.1).await;
+    page.frames(2).await;
+    assert_eq!(page.dimension_labels().await, json!([]));
+    page.key(ALT, true).await;
+    page.frames(2).await;
+    assert_eq!(
+        page.dimension_labels().await,
+        json!(["2.80 m", "800 mm", "900 mm"])
+    );
+    page.save_screenshot("cafe-dimensions.png").await;
+    page.key(ALT, false).await;
+    page.frames(2).await;
+    assert_eq!(page.dimension_labels().await, json!([]));
+
+    // Compare WebDriver observations on both sides of the edit. Numbers can
+    // round differently across the JSON boundary than in the native sample.
+    let mut original = Vec::new();
+    for part in basil_sample::cafe_project(DVec3::ZERO).entities {
+        let pose = page.pose(&part.name).await;
+        original.push((part.name, pose));
+    }
+    let check_move = async |metres: f64| {
+        for (name, before) in &original {
+            let after = page.pose(name).await;
+            if matches!(name.as_str(), "Service counter" | "Sink" | "Power outlet") {
+                assert!(
+                    after.origin.distance(before.origin + DVec3::X * metres) < 1e-8,
+                    "{name}"
+                );
+                assert_eq!(after.size, before.size);
+                assert_eq!(after.rotation, before.rotation);
+            } else {
+                assert_eq!(after, *before, "{name}");
+            }
+        }
+        for (fixture, run) in [("Sink", "Waste run"), ("Power outlet", "Cable tray")] {
+            let a = page.pose(fixture).await;
+            let b = page.pose(run).await;
+            let gap = (a.origin + DVec3::Y * a.size.y * 0.5)
+                .distance(b.origin - DVec3::Y * b.size.y * 0.5);
+            assert!((gap - metres).abs() < 1e-8, "{fixture} to {run}: {gap} m");
+        }
+    };
+    check_move(0.0).await;
+    page.save_screenshot("cafe-before.png").await;
+
+    page.move_counter_one_metre().await;
+    check_move(1.0).await;
+    page.chord(&[CONTROL, "z"]).await;
+    check_move(0.0).await;
+    page.chord(&[CONTROL, SHIFT, "z"]).await;
+    check_move(1.0).await;
+    page.press(ESCAPE).await;
+    page.frames(2).await;
+    page.save_screenshot("cafe-after.png").await;
+    page.close().await;
+}
+
+impl Page {
+    /// The day of the project a part is installed on.
+    async fn start_day(&self, name: &str) -> i64 {
+        use basil_sample::{DAY, PROJECT_START};
+        let seconds = self
+            .hook(&format!("startOf('{name}')"))
+            .await
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            (seconds - PROJECT_START) % DAY,
+            0,
+            "{name} starts at midnight"
+        );
+        (seconds - PROJECT_START) / DAY
+    }
+
+    /// The café's mistake: drop the counter's links and drag it ahead of both services. Leaves
+    /// it selected.
+    async fn install_counter_early(&self) {
+        let counter = "Service counter";
+        assert_eq!(self.start_day(counter).await, 8);
+        self.click_row(counter).await;
+        for name in ["Waste run", "Cable tray"] {
+            self.click_css(&format!("button[aria-label='Remove link from {name}']"))
+                .await;
+            self.frames(2).await;
+        }
+        assert_eq!(
+            self.start_day(counter).await,
+            8,
+            "removing constraints keeps the date"
+        );
+        // Drag the node back five day cells, from March 9 to March 4.
+        self.hook("seqFocus('Service counter', 'Service counter')")
+            .await;
+        let at = self.seq_point(counter, "center").await;
+        let day = self
+            .driver
+            .find(By::Css(".seq-ruler .day"))
+            .await
+            .unwrap()
+            .rect()
+            .await
+            .unwrap()
+            .width;
+        self.drag_client(at, (at.0 - day * 5.0, at.1)).await;
+        self.frames(2).await;
+        assert_eq!(self.start_day(counter).await, 3);
+    }
+
+    /// Install the selected part after a fixed service, from its details.
+    async fn install_after(&self, service: &str) {
+        let picker = self
+            .driver
+            .find(By::Css("#entity-detail [data-field=add-pred]"))
+            .await
+            .unwrap();
+        thirtyfour::components::SelectElement::new(&picker)
+            .await
+            .unwrap()
+            .select_by_visible_text(&format!("Fixed services › {service}"))
+            .await
+            .unwrap();
+        self.frames(2).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn cafe_service_links_restore_the_installation_order() {
+    use basil_sample::{DAY, PROJECT_START};
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    let start = async |name: &str| page.start_day(name).await;
+    let counter = "Service counter";
+    let services = ["Waste run", "Cable tray"];
+    page.press("3").await; // Render shows only installed parts.
+    page.install_counter_early().await;
+
+    let scrub = async |day: i64| {
+        let ruler = page.ruler().await;
+        ruler.send_keys(Key::Home).await.unwrap();
+        for _ in 0..day {
+            ruler.send_keys(Key::Right).await.unwrap();
+        }
+        page.frames(2).await;
+        assert_eq!(page.hook("time()").await, json!(PROJECT_START + day * DAY));
+    };
+    scrub(3).await;
+    assert_eq!(
+        page.count().await,
+        5,
+        "counter installed ahead of both runs"
+    );
+    page.save_screenshot("cafe-early.png").await;
+
+    // SCH-001: each new constraint pushes the counter one day past that run.
+    for (name, expected_day) in services.into_iter().zip([6, 8]) {
+        page.install_after(name).await;
+        assert_eq!(start(counter).await, expected_day);
+        assert_eq!(start(name).await + 1, expected_day);
+    }
+    assert_eq!(
+        page.count().await,
+        4,
+        "the counter is no longer present on day 3"
+    );
+    scrub(7).await;
+    assert_eq!(page.count().await, 6, "both runs precede the counter");
+    page.save_screenshot("cafe-services.png").await;
+    page.ruler().await.send_keys(Key::Right).await.unwrap();
+    page.frames(2).await;
+    assert_eq!(page.count().await, 7);
+    page.save_screenshot("cafe-restored.png").await;
+    for expected_day in [6, 3] {
+        page.click_css("#undo").await;
+        assert_eq!(start(counter).await, expected_day);
+        assert_eq!(start("Waste run").await, 5);
+        assert_eq!(start("Cable tray").await, 7);
+    }
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn unknown_sample_keeps_the_default_project_and_camera() {
+    let page = open().await;
+    let camera = page.observe().await;
+    let time = page.hook("time()").await;
+    let groups = page.group_names().await;
+    page.driver
+        .goto(format!("{}?sample=other#sample=cafe", base_url()))
+        .await
+        .unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.observe().await, camera);
+    assert_eq!(page.hook("time()").await, time);
+    assert_eq!(page.group_names().await, groups);
     page.close().await;
 }
 
@@ -1442,8 +1709,15 @@ async fn settings_switch_the_theme_and_remember_it() {
     let white = share(&img, [255, 255, 255]);
     assert!(white > 0.2, "only {white:.2} of the view is pure white");
 
-    // Settings → Dark: the drawing and the panels both.
+    // File → Settings → Theme → Dark: the drawing and the panels both.
+    page.click_css("#file").await;
     page.click_css("#settings").await;
+    assert_eq!(
+        page.js("return document.getElementById('file-menu').hidden")
+            .await,
+        json!(true),
+        "the File menu gives way to the theme"
+    );
     assert_eq!(page.js(menu_hidden).await, json!(false));
     assert_eq!(page.js(&checked("light")).await, json!("true"));
     page.click_css("[data-theme-choice=dark]").await;
@@ -1455,7 +1729,8 @@ async fn settings_switch_the_theme_and_remember_it() {
     page.frames(3).await;
     let (_, _, img) = page.canvas_rgba().await;
     let dark = share(&img, [22, 24, 28]);
-    assert!(dark > 0.2, "only {dark:.2} of the view is the dark sheet");
+    // The sample site fills most of the view; around it is the sheet.
+    assert!(dark > 0.1, "only {dark:.2} of the view is the dark sheet");
     assert!(
         share(&img, [255, 255, 255]) < 0.01,
         "white left on the dark sheet"
@@ -1470,6 +1745,7 @@ async fn settings_switch_the_theme_and_remember_it() {
     assert_eq!(page.js(data_theme).await, json!("dark"));
 
     // Paper is the natural sheet; System follows the computer (light in headless Chrome).
+    page.click_css("#file").await;
     page.click_css("#settings").await;
     page.click_css("[data-theme-choice=paper]").await;
     assert_eq!(page.hook("theme()").await, json!("paper"));
@@ -3285,6 +3561,25 @@ async fn z_opens_the_display_wheel() {
             .await,
         json!(true)
     );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn the_toolbar_fits_a_laptop_and_its_legend_never_covers_it() {
+    let tops = "const [a, b] = ['file', 'display'].map(i => document.getElementById(i).closest('.panel').getBoundingClientRect().top); return a === b";
+    let page = open().await;
+    assert_eq!(page.js(tops).await, json!(true), "one row at 1280 px");
+    page.close().await;
+
+    // Narrower, the switcher wraps under the tools, and the legend goes below it.
+    let page = open_at("", "1000,720").await;
+    assert_eq!(page.js(tops).await, json!(false), "wrapped at 1000 px");
+    for coloring in ["systems", "status", "element"] {
+        page.click_css(&format!("#display [data-coloring={coloring}]"))
+            .await;
+        page.frames(2).await;
+    }
     page.close().await;
 }
 

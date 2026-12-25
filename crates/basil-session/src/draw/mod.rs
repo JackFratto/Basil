@@ -19,7 +19,7 @@
 pub mod terrain;
 
 use crate::catalog::{self, Asset};
-use crate::{GizmoReadout, Session, face_normal, signed_length};
+use crate::{GizmoReadout, Session, signed_length, surface_normal};
 use basil_core::camera::{CameraObservation, Viewport};
 use basil_core::geom::Ray;
 use basil_core::manipulator::MIN_SIZE;
@@ -312,6 +312,7 @@ impl Session {
     }
 
     fn start_drawing(&mut self, kind: DrawKind) {
+        self.cancel_route();
         self.cancel_insert();
         self.cancel_brush();
         self.finish_drag();
@@ -522,7 +523,7 @@ impl Session {
         match (hit, ground) {
             (Some((e, d)), g) if g.is_none_or(|g| d <= g) => {
                 let p = ray.at(d);
-                Some((p, face_normal(&e.pose(), p), Some(e.id)))
+                Some((p, surface_normal(e, &ray, p), Some(e.id)))
             }
             (_, Some(g)) => Some((ray.at(g), Vec3::Z, None)),
             _ => ray

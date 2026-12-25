@@ -2,13 +2,15 @@
 //! in nested [`Group`]s and sequenced by install logic ([`Predecessor`]s).
 //!
 //! Geometry is a *descriptor* ([`Geometry`]); renderers decide how to tessellate it. New
-//! geometry kinds (meshes, IFC solids, point clouds) become new variants.
+//! geometry kinds (IFC solids, point clouds) become new variants.
 
 use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::{Aabb, Ray};
+use crate::mesh::{Mesh, MeshData, MeshHit};
 use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use ts_rs::TS;
 
@@ -228,6 +230,9 @@ pub mod props {
     pub const SYSTEM: &str = "system";
     /// [`PropertyValue::Text`]: what kind of element it is; see [`types`].
     pub const TYPE: &str = "type";
+    /// [`PropertyValue::Text`]: the element's IFC `GlobalId`, which finds it again in a later
+    /// export of the same model.
+    pub const GLOBAL_ID: &str = "GlobalId";
 
     /// Conventional values for [`TYPE`] (matched case-insensitively).
     pub mod types {
@@ -242,6 +247,12 @@ pub mod props {
         pub const WINDOW: &str = "Window";
         pub const PARTITION: &str = "Partition";
         pub const CLADDING: &str = "Cladding";
+        pub const CURTAIN_WALL: &str = "Curtain wall";
+        pub const ROOF: &str = "Roof";
+        pub const RAILING: &str = "Railing";
+        pub const COVERING: &str = "Covering";
+        pub const FURNITURE: &str = "Furniture";
+        pub const SPACE: &str = "Space";
         pub const DUCT: &str = "Duct";
         pub const PIPE: &str = "Pipe";
         pub const CABLE_TRAY: &str = "Cable tray";
@@ -267,7 +278,7 @@ pub mod props {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Geometry {
     /// Axis-aligned box centered on the entity origin.
@@ -275,20 +286,122 @@ pub enum Geometry {
         #[ts(type = "[number, number, number]")]
         size: Vec3,
     },
+    /// Triangles around the entity origin. It moves and turns, but doesn't resize.
+    Mesh(#[ts(as = "MeshData")] Mesh),
+}
+
+/// Reads what the derived `Serialize` writes. A derived `Deserialize` would copy every vertex into
+/// a buffer while it looks for the `type`, which makes a large model slow to open.
+impl<'de> Deserialize<'de> for Geometry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Kind {
+            Box,
+            Mesh,
+        }
+        #[derive(Deserialize)]
+        struct Fields {
+            r#type: Kind,
+            size: Option<Vec3>,
+            positions: Option<Vec<[f32; 3]>>,
+            triangles: Option<Vec<[u32; 3]>>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        match fields.r#type {
+            Kind::Box => Ok(Geometry::Box {
+                size: fields.size.ok_or_else(|| D::Error::missing_field("size"))?,
+            }),
+            Kind::Mesh => Mesh::new(
+                fields
+                    .positions
+                    .ok_or_else(|| D::Error::missing_field("positions"))?,
+                fields
+                    .triangles
+                    .ok_or_else(|| D::Error::missing_field("triangles"))?,
+            )
+            .map(Geometry::Mesh)
+            .map_err(D::Error::custom),
+        }
+    }
 }
 
 impl Geometry {
-    /// Bounds relative to the entity origin.
-    pub fn local_bounds(&self) -> Aabb {
-        match *self {
-            Geometry::Box { size } => Aabb::from_center_size(Vec3::ZERO, size),
+    /// Dimensions of the bounds, which are centered on the entity origin.
+    pub fn size(&self) -> Vec3 {
+        match self {
+            Geometry::Box { size } => *size,
+            Geometry::Mesh(mesh) => mesh.size(),
         }
     }
 
+    /// Bounds relative to the entity origin.
+    pub fn local_bounds(&self) -> Aabb {
+        Aabb::from_center_size(Vec3::ZERO, self.size())
+    }
+
     pub fn is_valid(&self) -> bool {
-        match *self {
-            Geometry::Box { size } => is_finite_vec(size) && size.cmpge(Vec3::ZERO).all(),
+        match self {
+            Geometry::Box { size } => is_finite_vec(*size) && size.cmpge(Vec3::ZERO).all(),
+            // Checked when it was made.
+            Geometry::Mesh(_) => true,
         }
+    }
+}
+
+/// Intended contact, in metres relative to the component's origin and axes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Attachment {
+    pub entity: EntityId,
+    #[ts(type = "[number, number, number]")]
+    pub at: Vec3,
+}
+
+/// The physical end stays with the run even if the component moves or is deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct RouteEnd {
+    #[ts(type = "[number, number, number]")]
+    pub point: Vec3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attach: Option<Attachment>,
+}
+
+/// An ordered path in the run's local axes, in metres. Its ID and system belong to the run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+pub struct Route {
+    pub start: RouteEnd,
+    #[ts(type = "[number, number, number][]")]
+    pub bends: Vec<Vec3>,
+    pub end: RouteEnd,
+}
+
+impl Route {
+    pub(crate) fn is_valid(&self, run: EntityId) -> bool {
+        self.bends.iter().all(|p| p.is_finite())
+            && [self.start, self.end].iter().all(|end| {
+                end.point.is_finite()
+                    && end
+                        .attach
+                        .is_none_or(|a| a.entity != run && a.at.is_finite())
+            })
+    }
+
+    /// A deleted component can remain attached on the same side, but a new target must exist.
+    pub(crate) fn references_valid(
+        &self,
+        previous: Option<&Self>,
+        exists: impl Fn(EntityId) -> bool,
+    ) -> bool {
+        let valid = |end: RouteEnd, old: Option<RouteEnd>| {
+            end.attach.is_none_or(|a| {
+                exists(a.entity)
+                    || old
+                        .and_then(|e| e.attach)
+                        .is_some_and(|b| b.entity == a.entity)
+            })
+        };
+        valid(self.start, previous.map(|r| r.start)) && valid(self.end, previous.map(|r| r.end))
     }
 }
 
@@ -324,6 +437,10 @@ pub struct Entity {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<Predecessor>>", optional)]
     pub predecessors: Vec<Predecessor>,
+    // Box the optional path so ordinary entities pay only for a pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub route: Option<Box<Route>>,
 }
 
 fn identity() -> DQuat {
@@ -334,7 +451,7 @@ fn is_identity(q: &DQuat) -> bool {
     *q == DQuat::IDENTITY
 }
 
-/// Where a box entity is and how big it is: the part of an entity that edit tools change.
+/// Where an entity is and how big it is: the part of an entity that edit tools change.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Pose {
     #[ts(type = "[number, number, number]")]
@@ -342,12 +459,42 @@ pub struct Pose {
     /// Unit quaternion `[x, y, z, w]`.
     #[ts(type = "[number, number, number, number]")]
     pub rotation: DQuat,
-    /// Box dimensions along the entity's local axes (meters).
+    /// Dimensions along the entity's local axes (meters): a box's size, or a mesh's bounds,
+    /// which edits can't change.
     #[ts(type = "[number, number, number]")]
     pub size: Vec3,
 }
 
 impl Pose {
+    pub fn world_corners(self) -> [Vec3; 8] {
+        Geometry::Box { size: self.size }
+            .local_bounds()
+            .corners()
+            .map(|c| self.origin + self.rotation * c)
+    }
+
+    fn world_bounds(self) -> Aabb {
+        let half = self.size * 0.5;
+        let r = DMat3::from_quat(self.rotation);
+        let ext = Vec3::new(
+            r.row(0).abs().dot(half),
+            r.row(1).abs().dot(half),
+            r.row(2).abs().dot(half),
+        );
+        Aabb::new(self.origin - ext, self.origin + ext)
+    }
+
+    fn intersect_ray(self, ray: &Ray) -> Option<f64> {
+        let inv = self.rotation.inverse();
+        let local = Ray {
+            origin: inv * (ray.origin - self.origin),
+            dir: inv * ray.dir,
+        };
+        Geometry::Box { size: self.size }
+            .local_bounds()
+            .intersect_ray(&local)
+    }
+
     pub fn is_valid(&self) -> bool {
         is_finite_vec(self.origin)
             && is_finite_vec(self.size)
@@ -378,14 +525,18 @@ impl Entity {
             rotation: DQuat::IDENTITY,
             group: None,
             predecessors: Vec::new(),
+            route: None,
         }
     }
 
-    /// Box dimensions along the local axes.
+    /// Dimensions along the local axes, of the box or of the mesh's bounds.
     pub fn size(&self) -> Vec3 {
-        match self.geometry {
-            Geometry::Box { size } => size,
-        }
+        self.geometry.size()
+    }
+
+    /// Whether edits can change its size. A mesh keeps the shape it was made with.
+    pub fn is_resizable(&self) -> bool {
+        matches!(self.geometry, Geometry::Box { .. })
     }
 
     pub fn pose(&self) -> Pose {
@@ -396,44 +547,110 @@ impl Entity {
         }
     }
 
+    /// Place the entity, and size it if it is resizable.
     pub fn set_pose(&mut self, pose: Pose) {
         self.origin = pose.origin;
         self.rotation = pose.rotation;
-        self.geometry = Geometry::Box { size: pose.size };
+        if let Geometry::Box { size } = &mut self.geometry {
+            *size = pose.size;
+        }
     }
 
-    /// Corners of the oriented box in world space.
+    /// Corners of the oriented box, or of a mesh's oriented bounds, in world space.
     pub fn world_corners(&self) -> [Vec3; 8] {
-        self.geometry
-            .local_bounds()
-            .corners()
-            .map(|c| self.origin + self.rotation * c)
+        self.pose().world_corners()
+    }
+
+    /// Physical boxes for rendering, selection and bounds. All segments share one run ID.
+    /// The catalog and café use different length axes. Keep the tray flat through turns
+    /// by applying pitch before yaw in the run's frame.
+    pub fn solids(&self) -> impl Iterator<Item = Pose> + '_ {
+        let plain = self.route.is_none().then(|| self.pose());
+        let segments = self.route.iter().flat_map(move |route| {
+            let mut dimensions = self.size().to_array();
+            dimensions.sort_by(f64::total_cmp);
+            let [height, width, _] = dimensions;
+            let from = std::iter::once(&route.start.point).chain(&route.bends);
+            let to = route.bends.iter().chain(std::iter::once(&route.end.point));
+            from.zip(to).filter_map(move |(&a, &b)| {
+                let d = b - a;
+                let length = d.length();
+                if length <= 1e-10 || !length.is_finite() {
+                    return None;
+                }
+                let yaw = d.y.atan2(d.x);
+                let pitch = d.z.atan2(d.x.hypot(d.y));
+                Some(Pose {
+                    origin: self.origin + self.rotation * (a + d * 0.5),
+                    rotation: self.rotation
+                        * DQuat::from_rotation_z(yaw)
+                        * DQuat::from_rotation_y(-pitch),
+                    size: Vec3::new(length, width, height),
+                })
+            })
+        });
+        plain.into_iter().chain(segments)
     }
     pub fn property(&self, key: &str) -> Option<&PropertyValue> {
         self.properties.get(key)
     }
 
-    /// Axis-aligned bounds of the (possibly rotated) box.
+    /// Bounds of all visible segments. A collapsed path has just a point.
     pub fn world_bounds(&self) -> Aabb {
-        let half = self.size() * 0.5;
-        // |R| · half: the AABB half-extents of a rotated box.
-        let r = DMat3::from_quat(self.rotation);
-        let ext = Vec3::new(
-            r.row(0).abs().dot(half),
-            r.row(1).abs().dot(half),
-            r.row(2).abs().dot(half),
-        );
-        Aabb::new(self.origin - ext, self.origin + ext)
+        self.solids()
+            .map(Pose::world_bounds)
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or_else(|| {
+                let p = self.origin
+                    + self.rotation
+                        * self
+                            .route
+                            .as_ref()
+                            .expect("only a path can be empty")
+                            .start
+                            .point;
+                Aabb::new(p, p)
+            })
     }
 
-    /// Distance along `ray` to the oriented box, if hit.
-    pub fn intersect_ray(&self, ray: &Ray) -> Option<f64> {
+    /// Where `ray` meets the entity's triangles, if it is a mesh.
+    fn mesh_hit(&self, ray: &Ray) -> Option<MeshHit> {
+        let Geometry::Mesh(mesh) = &self.geometry else {
+            return None;
+        };
+        // Most rays miss most elements: the bounds rule them out cheaply. The margin keeps
+        // rounding from ruling out a triangle that lies in a face of the bounds.
+        let pose = self.pose();
+        let near = Pose {
+            size: pose.size + Vec3::splat(2e-6),
+            ..pose
+        };
+        near.intersect_ray(ray)?;
         let inv = self.rotation.inverse();
-        let local = Ray {
+        let hit = mesh.intersect_ray(&Ray {
             origin: inv * (ray.origin - self.origin),
             dir: inv * ray.dir,
-        };
-        self.geometry.local_bounds().intersect_ray(&local)
+        })?;
+        Some(MeshHit {
+            normal: self.rotation * hit.normal,
+            ..hit
+        })
+    }
+
+    /// The unit normal of the mesh's surface where `ray` hits it, on the side the ray came from.
+    /// `None` for a miss, or a box.
+    pub fn mesh_normal(&self, ray: &Ray) -> Option<Vec3> {
+        self.mesh_hit(ray).map(|hit| hit.normal)
+    }
+
+    /// Distance along `ray` to the oriented box or the mesh's nearest triangle, if hit.
+    pub fn intersect_ray(&self, ray: &Ray) -> Option<f64> {
+        if matches!(self.geometry, Geometry::Mesh(_)) {
+            return self.mesh_hit(ray).map(|hit| hit.distance);
+        }
+        self.solids()
+            .filter_map(|p| p.intersect_ray(ray))
+            .min_by(f64::total_cmp)
     }
 
     pub fn is_valid(&self) -> bool {
@@ -446,6 +663,11 @@ impl Entity {
             && (self.rotation.length() - 1.0).abs() < 1e-6
             && self.lifespan.is_valid()
             && self.predecessors_valid()
+            // A route draws its segments from a box's section.
+            && self
+                .route
+                .as_ref()
+                .is_none_or(|r| self.is_resizable() && r.is_valid(self.id))
     }
 
     /// Lags are non-negative, and no entity is listed twice or as its own predecessor.
@@ -524,9 +746,48 @@ pub fn systems_are_valid(systems: &[System]) -> bool {
         .all(|s| s.is_valid() && seen.insert(s.name.to_lowercase()))
 }
 
+/// Stable identity of one of a run's two contacts, independent of bend count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteSide {
+    Start,
+    End,
+}
+
+/// A missing intended component has no measurable gap.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrokenConnection {
+    pub run: EntityId,
+    pub side: RouteSide,
+    pub component: EntityId,
+    /// World distance in metres, or None if the component is missing.
+    pub gap: Option<f64>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn read_tolerance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let metres = f64::deserialize(d)?;
+    if metres.is_finite() && metres >= 0.0 {
+        Ok(metres)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected a finite, non-negative connection tolerance",
+        ))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     entities: Vec<Entity>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_default",
+        deserialize_with = "read_tolerance"
+    )]
+    connection_tolerance: f64,
     #[serde(default)]
     groups: Vec<Group>,
     #[serde(default = "System::conventional")]
@@ -540,6 +801,7 @@ impl Default for Scene {
     fn default() -> Self {
         Scene {
             entities: Vec::new(),
+            connection_tolerance: 0.0,
             groups: Vec::new(),
             systems: System::conventional(),
             terrain: None,
@@ -593,6 +855,41 @@ impl Scene {
         self.entities.iter().find(|e| e.id == id)
     }
 
+    /// Allocate above both live entities and missing components still named by routes.
+    pub fn next_entity_id(&self) -> Option<EntityId> {
+        let mut last = 0;
+        for entity in &self.entities {
+            last = last.max(entity.id.0);
+            if let Some(route) = &entity.route {
+                for a in [route.start.attach, route.end.attach].into_iter().flatten() {
+                    last = last.max(a.entity.0);
+                }
+            }
+        }
+        last.checked_add(1).map(EntityId)
+    }
+
+    /// Components absent when these particular runs were recorded, sorted and unique.
+    pub fn missing_route_targets(&self, entities: &[Entity]) -> Vec<EntityId> {
+        Self::missing_targets(entities, |id| self.get(id).is_some())
+    }
+
+    pub(crate) fn missing_targets(
+        entities: &[Entity],
+        exists: impl Fn(EntityId) -> bool,
+    ) -> Vec<EntityId> {
+        entities
+            .iter()
+            .filter_map(|e| e.route.as_ref())
+            .flat_map(|r| [r.start.attach, r.end.attach])
+            .flatten()
+            .map(|a| a.entity)
+            .filter(|id| !exists(*id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     /// Every entity, to edit in one pass (ids must not change).
     pub(crate) fn entities_mut(&mut self) -> &mut [Entity] {
         &mut self.entities
@@ -620,6 +917,66 @@ impl Scene {
         self.entities.clear();
         self.groups.clear();
         self.terrain = None;
+    }
+
+    /// Maximum connected gap in metres. Exact contact by default.
+    pub fn connection_tolerance(&self) -> f64 {
+        self.connection_tolerance
+    }
+
+    pub(crate) fn set_connection_tolerance(&mut self, metres: f64) {
+        self.connection_tolerance = metres;
+    }
+
+    /// Check intended physical contacts across the whole design, independent of playback.
+    /// Reports are ordered by run ID, start before end (CON-001).
+    pub fn broken_connections(&self) -> Vec<BrokenConnection> {
+        let mut broken = Vec::new();
+        let mut index = None;
+        for run in &self.entities {
+            let Some(route) = &run.route else { continue };
+            let parts = index.get_or_insert_with(|| {
+                self.entities
+                    .iter()
+                    .map(|e| (e.id, e))
+                    .collect::<HashMap<_, _>>()
+            });
+            for (side, end) in [(RouteSide::Start, route.start), (RouteSide::End, route.end)] {
+                let Some(Attachment { entity, at }) = end.attach else {
+                    continue;
+                };
+                let gap = if let Some(part) = parts.get(&entity) {
+                    // Subtract origins first so local offsets retain their precision.
+                    let delta = (run.origin - part.origin)
+                        + (run.rotation * end.point - part.rotation * at);
+                    let distance = delta.length();
+                    // Allow a few units of floating-point roundoff at the placement scale.
+                    // At 10^7 m this is under 10 nm, even with a zero project tolerance.
+                    let scale = run
+                        .origin
+                        .abs()
+                        .max(part.origin.abs())
+                        .max(end.point.abs())
+                        .max(at.abs())
+                        .max_element()
+                        .max(1.0);
+                    if distance <= self.connection_tolerance + 4.0 * f64::EPSILON * scale {
+                        continue;
+                    }
+                    Some(distance)
+                } else {
+                    None
+                };
+                broken.push(BrokenConnection {
+                    run: run.id,
+                    side,
+                    component: entity,
+                    gap,
+                });
+            }
+        }
+        broken.sort_by_key(|b| b.run);
+        broken
     }
 
     // ------------------------------------------------------------------ systems
@@ -882,6 +1239,34 @@ mod tests {
         s.upsert(boxed(4, Vec3::ZERO, Lifespan::from(Timestamp(10))));
         let ids: Vec<u32> = s.installation_order().iter().map(|e| e.id.0).collect();
         assert_eq!(ids, [2, 3, 4, 1]);
+    }
+
+    #[test]
+    fn geometry_reads_its_fields_in_any_order_and_names_what_is_missing() {
+        let read = |json: &str| serde_json::from_str::<Geometry>(json);
+        let cube = Geometry::Box { size: Vec3::ONE };
+        assert_eq!(read(r#"{"size":[1,1,1],"type":"box"}"#).unwrap(), cube);
+        let mesh = read(
+            r#"{"triangles":[[0,1,2]],"positions":[[0,0,0],[1,0,0],[0,0.1,0]],"type":"mesh"}"#,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&mesh).unwrap();
+        assert!(json.starts_with(r#"{"type":"mesh","positions":"#), "{json}");
+        assert_eq!(read(&json).unwrap(), mesh);
+        for (json, reason) in [
+            (r#"{"size":[1,1,1]}"#, "`type`"),
+            (r#"{"type":"box"}"#, "`size`"),
+            (r#"{"type":"mesh","triangles":[]}"#, "`positions`"),
+            (r#"{"type":"mesh","positions":[]}"#, "`triangles`"),
+            (
+                r#"{"type":"mesh","positions":[],"triangles":[]}"#,
+                "at least one",
+            ),
+            (r#"{"type":"cone"}"#, "cone"),
+        ] {
+            let error = read(json).unwrap_err().to_string();
+            assert!(error.contains(reason), "{json}: {error}");
+        }
     }
 
     #[test]

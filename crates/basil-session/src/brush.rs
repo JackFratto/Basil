@@ -281,6 +281,7 @@ impl Session {
             label: change.label,
             undo,
             redo,
+            design: None,
         });
     }
 
@@ -314,6 +315,7 @@ impl Session {
         }
         self.cancel_brush();
         self.cancel_draw();
+        self.cancel_route();
         self.cancel_insert();
         self.finish_drag();
         self.set_hover(None, None);

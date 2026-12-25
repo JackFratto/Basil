@@ -7,9 +7,7 @@
 use crate::terrain::TerrainMesh;
 use crate::theme::Palette;
 use basil_core::sketch::FlatTri;
-use basil_core::{
-    CameraModel, CameraObservation, Engine, Entity, EntityId, Geometry, Viewport, props,
-};
+use basil_core::{CameraModel, CameraObservation, Engine, Entity, EntityId, Pose, Viewport, props};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DQuat, DVec3, Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -443,8 +441,15 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
 /// front of it (none is, with the eye inside); in a parallel view, when it faces the view
 /// direction.
 pub fn hull_outline(e: &Entity, obs: &CameraObservation) -> Vec<(DVec3, DVec3)> {
-    let Geometry::Box { size } = e.geometry;
-    let h = size * 0.5;
+    let mut out = Vec::new();
+    for pose in e.solids() {
+        box_outline(pose, obs, &mut out);
+    }
+    out
+}
+
+fn box_outline(e: Pose, obs: &CameraObservation, out: &mut Vec<(DVec3, DVec3)>) {
+    let h = e.size * 0.5;
     let inv = e.rotation.inverse();
     let (local_eye, local_forward) = (inv * (obs.eye - e.origin), inv * obs.forward);
     let parallel = obs.is_parallel();
@@ -456,7 +461,6 @@ pub fn hull_outline(e: &Entity, obs: &CameraObservation) -> Vec<(DVec3, DVec3)> 
         }
     };
     let world = |p: DVec3| e.origin + e.rotation * p;
-    let mut out = Vec::new();
     for axis in 0..3 {
         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
         for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -472,7 +476,6 @@ pub fn hull_outline(e: &Entity, obs: &CameraObservation) -> Vec<(DVec3, DVec3)> 
             out.push((world(a), world(b)));
         }
     }
-    out
 }
 
 /// The 12 edges of `e` as ink strokes, camera-relative.
@@ -482,15 +485,15 @@ pub fn hull_outline(e: &Entity, obs: &CameraObservation) -> Vec<(DVec3, DVec3)> 
 /// far off) gets a finer, lighter stroke without overshoot, so close lines never merge into a
 /// dark band.
 fn box_edges(
-    e: &Entity,
+    id: EntityId,
+    e: Pose,
     obs: &CameraObservation,
     vp: &Viewport,
     pen: Pen,
     out: &mut Vec<LineInstance>,
 ) {
     let eye = obs.eye;
-    let Geometry::Box { size } = e.geometry;
-    let h = size * 0.5;
+    let h = e.size * 0.5;
     let inv = e.rotation.inverse();
     let local_eye = inv * (eye - e.origin);
     // A face (axis, sign) faces the viewer when the eye is outside its plane.
@@ -537,7 +540,7 @@ fn box_edges(
                 .fold(f64::INFINITY, f64::min);
             let fine = smoothstep(2.5, 18.0, feature) as f32;
 
-            let r = hash01(e.id.0, index);
+            let r = hash01(id.0, index);
             let width = match kind {
                 EdgeKind::Silhouette => pen.silhouette,
                 _ => pen.crease,
@@ -554,7 +557,7 @@ fn box_edges(
                 ],
                 style: [
                     width,
-                    pen.overshoot * (0.35 + 0.65 * hash01(index, e.id.0)) * fine,
+                    pen.overshoot * (0.35 + 0.65 * hash01(index, id.0)) * fine,
                     pen.dash,
                     r,
                 ],
@@ -592,8 +595,7 @@ impl FrameData {
             (None, ViewMode::Inspect) => e.color,
             (None, ViewMode::Render) => e.appearance.map_or(e.color, |a| a.color),
         };
-        let instance = |e: &Entity| {
-            let Geometry::Box { size } = e.geometry;
+        let instance = |e: &Entity, pose: Pose| {
             let surface = match mode {
                 ViewMode::Render => e
                     .appearance
@@ -602,11 +604,11 @@ impl FrameData {
             };
             let color = base_color(e);
             BoxInstance {
-                offset: f32x3(e.origin - eye),
-                size: f32x3(size),
+                offset: f32x3(pose.origin - eye),
+                size: f32x3(pose.size),
                 color,
                 surface,
-                rotation: f32q(e.rotation),
+                rotation: f32q(pose.rotation),
                 extra: [hash01(e.id.0, 0x5eed), emphasis(e), opacity(e), 0.0],
             }
         };
@@ -668,21 +670,24 @@ impl FrameData {
         let mut edges = Vec::new();
         let mut hidden_edges = Vec::new();
         let mut ghost_edges = Vec::new();
-        for e in engine.scene().entities() {
-            if engine.is_hidden(e.id) {
-                continue;
-            }
+        for (e, pose) in engine
+            .scene()
+            .entities()
+            .iter()
+            .filter(|e| !engine.is_hidden(e.id))
+            .flat_map(|e| e.solids().map(move |pose| (e, pose)))
+        {
             if e.lifespan.contains(t) {
                 let see_through = opacity(e) < 1.0;
                 if see_through {
-                    glass.push(instance(e));
+                    glass.push(instance(e, pose));
                 } else {
-                    boxes.push(instance(e));
+                    boxes.push(instance(e, pose));
                 }
                 let mut pen = pen_for(e);
                 // Glass shows its far edges too.
                 pen.back_edges |= see_through;
-                box_edges(e, &obs, &viewport, pen, &mut edges);
+                box_edges(e.id, pose, &obs, &viewport, pen, &mut edges);
                 if mode == ViewMode::Wireframe {
                     let hidden = Pen {
                         alpha: 0.38,
@@ -692,10 +697,10 @@ impl FrameData {
                         dash: 7.0,
                         ..pen
                     };
-                    box_edges(e, &obs, &viewport, hidden, &mut hidden_edges);
+                    box_edges(e.id, pose, &obs, &viewport, hidden, &mut hidden_edges);
                 }
             } else if mode == ViewMode::Inspect {
-                ghosts.push(instance(e));
+                ghosts.push(instance(e, pose));
                 let pen = Pen {
                     color: [0.42, 0.42, 0.46],
                     alpha: 0.6,
@@ -706,7 +711,7 @@ impl FrameData {
                     back_edges: false,
                     faint: 0.5,
                 };
-                box_edges(e, &obs, &viewport, pen, &mut ghost_edges);
+                box_edges(e.id, pose, &obs, &viewport, pen, &mut ghost_edges);
             }
         }
 

@@ -154,6 +154,13 @@ impl Panel {
 
     // ------------------------------------------------------------------ tree
 
+    /// Another project is open, whose groups may reuse the ids of ones collapsed here.
+    pub fn forget_project(&self) {
+        self.collapsed.borrow_mut().clear();
+        self.new_system.set(false);
+        self.rebuild();
+    }
+
     /// Rebuild the tree from the scene (after entities or groups change).
     pub fn rebuild(&self) {
         self.list.set_inner_html("");
@@ -345,7 +352,8 @@ impl Panel {
         let inserting = self.viewer.session().is_inserting() || self.viewer.session().is_drawing();
         for t in Tool::ALL {
             let b: HtmlButtonElement = el(tool_button(t));
-            b.set_disabled(count == 0 || (count > 1 && t != Tool::Move));
+            let usable = self.viewer.session().can_use(t);
+            b.set_disabled(count == 0 || !usable || (count > 1 && t != Tool::Move));
             set_pressed(&b, count > 0 && t == tool && !inserting);
         }
         let insert: HtmlButtonElement = el("insert");
@@ -491,7 +499,7 @@ impl Panel {
             .iter()
             .enumerate()
             .map(|(i, name)| {
-                with(
+                let input = with(
                     create("input", "", ""),
                     &[
                         ("data-field", "size"),
@@ -503,7 +511,14 @@ impl Panel {
                         ("aria-label", &format!("{name} (m)")),
                         ("title", &format!("{name} (m)")),
                     ],
-                )
+                );
+                // A mesh keeps its shape.
+                if !e.is_resizable() {
+                    let _ = input.set_attribute("disabled", "");
+                    let title = format!("{name} (m) · a mesh can't be resized");
+                    let _ = input.set_attribute("title", &title);
+                }
+                input
             })
             .collect();
         let row = field(

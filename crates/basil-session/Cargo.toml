@@ -15,11 +15,11 @@ basil-core.workspace = true
 basil-render.workspace = true
 glam.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 ts-rs.workspace = true
 
 [dev-dependencies]
 basil-sample.workspace = true
-serde_json.workspace = true
 pollster.workspace = true
 png.workspace = true
 

@@ -1,5 +1,5 @@
-//! buildingSMART's sample house in the three schemas Basil reads (see `data/README.md` for its
-//! licence). The same tests run natively (`cargo xtask test --native`) and in headless Chrome
+//! Basil's two-storey model and buildingSMART's sample house in three schemas (see
+//! `data/README.md`). The same tests run natively (`cargo xtask test --native`) and in headless Chrome
 //! (`cargo xtask test --browser`), because the viewer reads IFC in the browser.
 //!
 //! The expected classes and counts were checked against the files' own text, not just copied
@@ -8,12 +8,177 @@
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
-use basil_ifc::{Product, global_id_overlap, products};
+use basil_ifc::{IfcError, Product, SpatialKind, global_id_overlap, products, spatial_structure};
 use std::collections::BTreeMap;
 
 const IFC2X3: &[u8] = include_bytes!("data/Building-Architecture-IFC2X3.ifc");
 const IFC4: &[u8] = include_bytes!("data/Building-Architecture-IFC4.ifc");
 const IFC4X3: &[u8] = include_bytes!("data/Building-Architecture-IFC4X3.ifc");
+const TWO_STOREYS: &[u8] = include_bytes!("data/TwoStoreys.ifc");
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn groups_walls_by_storey_in_metres_before_tessellation() {
+    let tree = spatial_structure(TWO_STOREYS).expect("the two-storey model is valid");
+    let groups: Vec<_> = tree
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                g.kind,
+                g.global_id.as_deref(),
+                g.name.as_str(),
+                g.parent,
+                g.elevation_m,
+            )
+        })
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            (
+                SpatialKind::Site,
+                Some("0Basil0000000000000002"),
+                "Courtyard",
+                None,
+                None
+            ),
+            (
+                SpatialKind::Building,
+                Some("0Basil0000000000000003"),
+                "Studio",
+                Some(0),
+                None
+            ),
+            (
+                SpatialKind::Storey,
+                Some("0Basil0000000000000005"),
+                "Ground",
+                Some(1),
+                Some(0.0)
+            ),
+            (
+                SpatialKind::Storey,
+                Some("0Basil0000000000000004"),
+                "Upper",
+                Some(1),
+                Some(3.0)
+            ),
+        ]
+    );
+    assert_eq!(
+        tree.membership,
+        BTreeMap::from([
+            ("0Basil0000000000000009".into(), 2),
+            ("0Basil0000000000000011".into(), 3),
+        ])
+    );
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn walks_through_spaces_without_creating_room_groups() {
+    for bytes in [IFC2X3, IFC4, IFC4X3] {
+        let tree = spatial_structure(bytes).expect("the sample house is valid");
+        for (i, group) in tree.groups.iter().enumerate() {
+            // Every parent exists and precedes its children, ruling out cycles (GRP-001).
+            assert!(group.parent.is_none_or(|parent| parent < i));
+        }
+        let kitchen = tree.membership["2e9pghUJbBqR4jTInsONQT"];
+        let ground = &tree.groups[kitchen];
+        assert_eq!(ground.kind, SpatialKind::Storey);
+        assert_eq!(ground.global_id.as_deref(), Some("1Ano2ZUxnEIvVQ_beukl8b"));
+        let building = &tree.groups[ground.parent.expect("storey has a building")];
+        assert_eq!(building.global_id.as_ref(), Some(&house().global_id));
+        let site = &tree.groups[building.parent.expect("building has a site")];
+        assert_eq!(site.kind, SpatialKind::Site);
+        if bytes != IFC2X3 {
+            let outer = &tree.groups[site.parent.expect("IFC4 samples have nested sites")];
+            assert_eq!(outer.kind, SpatialKind::Site);
+            assert_eq!(outer.parent, None);
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn sorts_equal_elevations_by_id_and_missing_elevations_last() {
+    let model = include_str!("data/TwoStoreys.ifc");
+    for (value, first) in [("0.", "Upper"), ("$", "Ground"), ("-1000.", "Upper")] {
+        let edited = model.replace(".ELEMENT.,3000.", &format!(".ELEMENT.,{value}"));
+        let tree = spatial_structure(edited.as_bytes()).expect("valid elevation");
+        assert_eq!(tree.groups[2].name, first);
+        if value == "$" {
+            assert_eq!(tree.groups[3].elevation_m, None);
+        }
+    }
+    // Reverse just the ID order at equal elevation, keeping the STEP order fixed.
+    let reversed = model
+        .replace(".ELEMENT.,3000.", ".ELEMENT.,0.")
+        .replace("0Basil0000000000000004", "0Basil0000000000000015");
+    let tree = spatial_structure(reversed.as_bytes()).expect("equal elevations are allowed");
+    assert_eq!(tree.groups[2].name, "Ground");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn prunes_empty_branches_and_shares_one_unplaced_root() {
+    let model = include_str!("data/TwoStoreys.ifc")
+        .lines()
+        .filter(|line| !line.contains("IFCRELCONTAINEDINSPATIALSTRUCTURE"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tree = spatial_structure(model.as_bytes()).expect("unplaced products are allowed");
+    assert_eq!(tree.groups.len(), 1);
+    assert_eq!(tree.groups[0].name, "Unplaced");
+    assert_eq!(tree.groups[0].kind, SpatialKind::Unplaced);
+    assert_eq!(tree.groups[0].parent, None);
+    assert_eq!(tree.membership.len(), 2);
+    assert!(tree.membership.values().all(|&group| group == 0));
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn rejects_cycles_conflicting_parents_and_ambiguous_global_ids() {
+    let model = include_str!("data/TwoStoreys.ifc");
+    for edited in [
+        model.replace("#7,(#11)", "#19,(#11)"),
+        model.replace("(#47),#17", "(#37,#47),#17"),
+        model.replace("0Basil0000000000000011", "0Basil0000000000000009"),
+    ] {
+        assert!(matches!(
+            spatial_structure(edited.as_bytes()),
+            Err(IfcError::InvalidStructure(_))
+        ));
+        assert_eq!(
+            products(edited.as_bytes())
+                .expect("can still list products")
+                .len(),
+            6
+        );
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn lists_both_storeys_and_walls_in_file_order() {
+    let expected = [
+        ("IFCSITE", "Courtyard", "0Basil0000000000000002"),
+        ("IFCBUILDING", "Studio", "0Basil0000000000000003"),
+        ("IFCBUILDINGSTOREY", "Upper", "0Basil0000000000000004"),
+        ("IFCBUILDINGSTOREY", "Ground", "0Basil0000000000000005"),
+        ("IFCWALL", "Lobby wall", "0Basil0000000000000009"),
+        ("IFCWALL", "Gallery wall", "0Basil0000000000000011"),
+    ];
+    assert_eq!(
+        products(TWO_STOREYS).expect("the two-storey sample is valid IFC"),
+        expected.map(|(class, name, global_id)| Product {
+            class: class.into(),
+            name: Some(name.into()),
+            global_id: global_id.into(),
+        })
+    );
+}
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -116,6 +281,19 @@ fn reads_the_sample_house_in_ifc4x3() {
             ("IFCWALL", 4),
         ],
     );
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn types_the_sample_house_and_hides_its_rooms() {
+    for bytes in [IFC2X3, IFC4, IFC4X3] {
+        let products = products(bytes).expect("the sample is valid IFC");
+        let count = |kind: &str| products.iter().filter(|p| p.element_type() == kind).count();
+        // IFC2X3 calls furniture a furnishing element; people see one type.
+        let counts = ["Wall", "Slab", "Roof", "Furniture", "Space"].map(count);
+        assert_eq!(counts, [4, 3, 1, 1, 2]);
+        assert_eq!(products.iter().filter(|p| p.starts_hidden()).count(), 2);
+    }
 }
 
 /// Types (`IFCWALLTYPE`), groups (`IFCZONE`) and the project aren't products, though each file

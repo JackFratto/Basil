@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Basil Viewer</title>
     <link data-trunk rel="css" href="style.css" />
+    <link data-trunk rel="css" href="routes.css" />
     <!-- Measurements are set in DotGothic16, shipped with basil-session (OFL; see its README). -->
     <link data-trunk rel="copy-file" href="../../crates/basil-session/assets/fonts/DotGothic16.ttf" data-target-path="fonts" />
     <link data-trunk rel="rust" data-bin="basil-viewer" />
@@ -19,7 +20,10 @@
 
         <!-- Along the top of the uncovered view: tools left, display right (wrapping when narrow). -->
         <div class="view-bar">
+          <section id="route-tools" aria-label="Service routes" aria-live="polite" hidden></section>
           <div class="panel modebar">
+            <button id="file" type="button" class="chip" aria-haspopup="menu" aria-expanded="false" title="Open or save a project, or start from a sample">File</button>
+            <span class="divider" aria-hidden="true"></span>
             <div class="tools" role="group" aria-label="Edit tools (select an element first)">
               <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="true" disabled title="Move — drag an arrow along its axis, a square across a plane, or the center in the view (G cycles tools · Alt moves freely)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5" /></svg>
@@ -49,6 +53,25 @@
             <button id="redo" type="button" class="tool" aria-label="Redo" title="Redo (⌘⇧Z / Ctrl+Shift+Z)" disabled>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
             </button>
+          </div>
+          <div class="panel" id="agent">
+            <button type="button" id="agent-toggle" aria-expanded="false" aria-controls="agent-card">Agent</button>
+            <section id="agent-card" aria-label="Personal agent" hidden>
+              <strong>Personal agent</strong>
+              <div id="agent-setup">
+                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Everything else is shared only when you ask.</p>
+                <label>Local port <input id="agent-port" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="Port"></label>
+                <button type="button" id="agent-connect">Connect</button>
+              </div>
+              <p role="status" id="agent-status"></p>
+              <div id="agent-actions" hidden>
+                <button type="button" id="agent-path" title="Suggest a new path for the selected run. Both ends stay." hidden>Ask for path</button>
+                <button type="button" id="agent-order" title="Suggest which connected services go in before the selected part" hidden>Ask for order</button>
+                <button type="button" id="agent-apply" hidden>Apply order</button>
+                <button type="button" id="agent-dismiss" hidden>Cancel</button>
+                <button type="button" id="agent-off">Disconnect</button>
+              </div>
+            </section>
           </div>
           <div id="display" class="panel display" role="toolbar" aria-label="Display (Z opens the wheel)">
             <div class="segmented" role="group" aria-label="Draw">
@@ -82,17 +105,53 @@
             <button id="open-wheel" type="button" class="tool" aria-label="Display wheel" title="Display wheel (Z)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2.6" class="filled" /><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4" /></svg>
             </button>
-            <button id="settings" type="button" class="tool" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" title="Settings: theme">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.85 1.85M16.65 16.65l1.85 1.85M5.5 18.5l1.85-1.85M16.65 7.35l1.85-1.85" /></svg>
-            </button>
           </div>
+          <div id="legend" class="panel legend" hidden aria-label="Building systems"></div>
         </div>
+        <!-- With an agent connected: ask in words, then flip through the options it sends. Along
+             the bottom of the uncovered view, so the scene they are drawn in stays clear. -->
+        <section id="design" class="panel" aria-label="Design with your agent" hidden>
+          <div id="design-round" hidden>
+            <p id="design-words-asked"></p>
+            <p id="design-thinking" role="status" hidden>Your agent is thinking. Keep working.</p>
+            <div id="design-options" role="group" aria-label="Options"></div>
+            <div class="actions">
+              <p id="design-facts" role="status"></p>
+              <button type="button" id="design-keep" title="Apply this option (K). Undo takes it back in one step">Keep</button>
+              <button type="button" id="design-discard" title="Leave the layout as it is (Esc)">Discard</button>
+            </div>
+          </div>
+          <form id="design-form">
+            <input type="text" id="design-words" autocomplete="off" maxlength="500" aria-label="What would you like to change?" aria-describedby="design-scope" placeholder="What would you like to change?">
+            <button type="submit" id="design-ask">Ask</button>
+          </form>
+          <p id="design-note" role="status"></p>
+          <p id="design-scope"></p>
+        </section>
         <div id="wheel" class="wheel" hidden></div>
+        <div id="file-menu" class="panel catalog file-menu" role="menu" aria-label="File" hidden>
+          <button type="button" class="asset" role="menuitem" id="file-open">Open…</button>
+          <button type="button" class="asset" role="menuitem" id="file-save">Save</button>
+          <h3>New from sample</h3>
+          <button type="button" class="asset" role="menuitem" data-sample="reference">Three-storey building</button>
+          <button type="button" class="asset" role="menuitem" data-sample="cafe">Café</button>
+          <h3>Settings</h3>
+          <button type="button" class="asset" role="menuitem" id="settings" aria-haspopup="dialog" aria-expanded="false">Theme…</button>
+        </div>
+        <input type="file" id="file-input" accept=".json,application/json" aria-label="Project file" hidden>
+        <dialog id="file-dialog" class="file-dialog" aria-labelledby="file-dialog-title" aria-describedby="file-dialog-text">
+          <h2 id="file-dialog-title"></h2>
+          <p id="file-dialog-text"></p>
+          <div class="file-dialog-actions">
+            <button type="button" id="file-cancel">Cancel</button>
+            <button type="button" id="file-retry" class="primary">Choose another file…</button>
+            <button type="button" id="file-replace" class="primary">Replace project</button>
+          </div>
+        </dialog>
         <div id="catalog" class="panel catalog" role="menu" aria-label="Insert an element" hidden></div>
         <div id="draw-menu" class="panel catalog draw-menu" role="menu" aria-label="Draw an element" hidden></div>
         <!-- While drawing: which of the three clicks is next. -->
         <div id="draw-hint" class="panel draw-hint" hidden aria-live="polite"></div>
-        <div id="legend" class="panel legend" hidden aria-label="Building systems"></div>
         <!-- Settings: the theme for the drawing and the panels (remembered in this browser). -->
         <div id="settings-menu" class="panel settings-menu" role="dialog" aria-label="Settings" hidden>
           <h3>Theme</h3>

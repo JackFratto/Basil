@@ -10,16 +10,20 @@ pub fn dom_code(key: &str) -> Option<String> {
             'a'..='z' => Some(format!("Key{}", c.to_ascii_uppercase())),
             'A'..='Z' => Some(format!("Key{c}")),
             '0'..='9' => Some(format!("Digit{c}")),
-            _ => None,
+            _ => named(key),
         };
     }
+    named(key)
+}
+
+fn named(key: &str) -> Option<String> {
     NAMED
         .iter()
         .find(|(name, _)| *name == key)
         .map(|(_, code)| code.to_string())
 }
 
-/// gpui names for the non-character keys Basil uses, and their DOM codes.
+/// gpui names for the other keys Basil uses, and their DOM codes.
 const NAMED: &[(&str, &str)] = &[
     ("space", "Space"),
     ("escape", "Escape"),
@@ -35,6 +39,8 @@ const NAMED: &[(&str, &str)] = &[
     ("end", "End"),
     ("pageup", "PageUp"),
     ("pagedown", "PageDown"),
+    ("[", "BracketLeft"),
+    ("]", "BracketRight"),
 ];
 
 #[cfg(test)]

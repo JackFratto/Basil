@@ -19,8 +19,12 @@
 #[cfg(feature = "suite")]
 pub mod camera;
 #[cfg(feature = "suite")]
+pub mod connections;
+#[cfg(feature = "suite")]
 pub mod engine;
 pub mod fixtures;
+#[cfg(feature = "suite")]
+pub mod mesh;
 pub mod registry;
 #[cfg(feature = "suite")]
 pub mod schedule;
@@ -260,6 +264,22 @@ macro_rules! engine_conformance {
         #[test]
         fn scl_001_scaling_moves_one_face() {
             $crate::snap::scl_001(&$model)
+        }
+        #[test]
+        fn msh_001_bounds_contain_every_vertex() {
+            $crate::mesh::msh_001(&$model)
+        }
+        #[test]
+        fn msh_002_editing_keeps_the_triangles() {
+            $crate::mesh::msh_002(&$model)
+        }
+        #[test]
+        fn msh_003_picking_hits_triangles() {
+            $crate::mesh::msh_003(&$model)
+        }
+        #[test]
+        fn con_001_only_broken_intended_contacts() {
+            $crate::connections::con_001(&$model)
         }
         #[test]
         fn sys_001_systems_are_unique_and_valid() {

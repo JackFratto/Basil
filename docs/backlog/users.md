@@ -1,4 +1,8 @@
-# USR: Talk to architects
+# USR: Study project teams
+
+The interviews and pilot below test the architect's workflow. Pair them with the
+[café coordination study](../plans/active/cafe-coordination.md) to learn what builders,
+plumbers and electricians need. Record each role's evidence separately.
 
 Every finding about what architects need is still desk research
 ([finding 16](../research/2026-12-architects-draft-to-construction.md#findings)). These tasks

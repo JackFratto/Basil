@@ -18,8 +18,8 @@ Dark and Paper (the old natural sheet), or follows the computer. Done when:
   wireframe and annotations at 4.5:1.
 - `themes_switch_every_color_the_session_draws` (session): `Action::SetTheme` changes the frame's
   palette, dimensions and halos included.
-- `settings_switch_the_theme_and_remember_it` (browser): white at first; Settings → Dark turns
-  the drawing and the page dark; a reload remembers it; System follows `prefers-color-scheme`.
+- `settings_switch_the_theme_and_remember_it` (browser): white at first; File → Settings →
+  Theme… → Dark turns the drawing and the page dark; a reload remembers it; System follows `prefers-color-scheme`.
 
 REN-001's wording is unchanged; its test now checks it for every theme.
 
@@ -44,7 +44,9 @@ REN-001's wording is unchanged; its test now checks it for every theme.
 2. Session: `Session::theme` / `set_theme`, `Action::SetTheme`; dimensions, previews and every
    halo take the palette's colors (`basil_core::sketch::Inked::on`). Test: the session test.
 3. Viewer: theme variables in `style.css` (`:root`, `[data-theme="paper"]`,
-   `[data-theme="dark"]`), Settings menu, `apps/viewer/src/theme.rs` (saved choice, System).
+   `[data-theme="dark"]`), Settings in the File menu (not a gear in the display bar: with File
+   and Agent there too, the bar has to fit one row on a 1280 px laptop),
+   `apps/viewer/src/theme.rs` (saved choice, System).
    Test: the browser test.
 4. README and `types.d.ts`.
 

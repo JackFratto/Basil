@@ -100,6 +100,104 @@ cargo xtask setup   # installs wasm-bindgen-cli (matching Cargo.lock) and trunk;
 cargo xtask dev     # http://localhost:5173 with live reload
 ```
 
+Open the [café sample](http://localhost:5173/?sample=cafe) with the dev server
+running. Append `?sample=cafe` to a deployed viewer URL for the same scene.
+The café opens on the last installation day. Click the sink to see its system.
+The root URL and unknown sample names open the original three-storey project.
+
+### Save and open a project
+
+**File** in the toolbar has the project commands. **Save** downloads the project
+as a `.json` file with its parts, dates, links, routes and site. **Open…** loads
+one, and **New from sample** starts a fresh copy of the three-storey building or
+the café. If you have unsaved changes or undo history, Basil says what you would
+lose and asks before replacing the project. A file it can't read leaves your
+project as it was. The view, the selection and an agent connection aren't saved.
+
+### Try the café counter move
+
+1. Press **C** for system colors. Hover over the counter and hold **Alt** to see
+   its dimensions (2.80 m × 800 mm × 900 mm).
+2. Drag a tight box from left to right around the counter, sink and outlet.
+   Check the selection says **3 elements**. Press **Shift+Right** once, then
+   **Esc**. The sink and outlet are now one metre from the ends of the brown
+   waste run and yellow cable tray. Undo and redo to compare.
+3. Reload the café for a separate installation check. Press **3** to show
+   installed parts only. Select **Service counter** in Entities and remove
+   both **After** links with **×**. In Sequence, drag the counter five days
+   earlier to March 4. Scrub to March 4 to see the counter in place before
+   either service run arrives.
+4. In **+ Installs after…**, choose **Waste run**, then **Cable tray** under
+   **Fixed services**. Watch the counter date move to March 7, then March 9.
+   Scrub from March 8 to 9 to see both runs in place before the counter.
+   Undo twice to return the counter to March 4.
+
+### Sketch a service path
+
+Select **Waste run** in Entities and choose **Sketch path**. Click the fixed
+drain in the scene, click to add bends at the drain's height, choose **Pick end**
+and click the sink. Existing contacts snap to their original points. Repeat for
+**Cable tray** from the electrical panel to the power outlet. To adjust a turn,
+choose **Move bend 1** and click its new position. **Esc** cancels a draft.
+Each finished sketch or bend move takes one undo step.
+
+### Reconnect a service
+
+After the one-metre counter move, red rings mark the two disconnected ends.
+Choose **Waste run** in the warning list to preview the last segment to the
+sink in blue. **Cancel** leaves the gap open. **Reconnect** moves just this end
+and keeps the cable tray warning visible. Undo restores the gap. If an intended
+component was deleted, restore it before reconnecting.
+
+### Design with your agent
+
+Connect a [personal adapter](docs/personal-agent.md) under **Agent**. This
+requires compatible software running locally. You can also leave it off and
+use the same manual tools.
+
+Select the parts you want to change, say what you'd like ("open up the entrance, keep the
+sink near the drain") and keep working while it thinks. Up to three options come back,
+drawn in blue over the building. Flip through them with **[** and **]**: each says what it
+changes, breaks, costs and delays, as counted by Basil. **K** keeps the one you see, as one
+undo step. **Esc** discards them all. Then ask again: "like that, but leave room for a queue".
+With nothing selected, any part except pipes and trays may change. The agent sees parts of
+any date, but changes only those standing on the day you're viewing. Basil doesn't check for
+clashes yet, so look for overlaps before you keep one.
+
+### Review a suggestion from your agent
+
+Select a pipe or tray and choose **Ask for path** for
+new bends between the same ends. Select the counter and choose **Ask for order**
+for the services to install before it. After a break, open **Review suggestion** under
+the relevant warning. Compare the blue path with the existing run, optionally
+move a bend and accept once. **Back** leaves the original suggestion available.
+**Decline** keeps the warning and the current path. If no usable suggestion
+arrives, **Ask again** requests another for that break. Undo restores the previous
+route. Disconnect before handing the viewer to another person.
+
+### Check the café connections in Rust
+
+Use `basil_session::project::save(&session)` and
+`basil_session::project::load(&bytes)` for versioned scene snapshots. They
+preserve attachment intent and the tolerance. Opening a snapshot starts
+a fresh session and recomputes outstanding warnings. `Session::open` puts it
+in a running session, as the viewer's **File** menu does.
+
+Each run owns an optional `Route`. Pass `Command::SetRoute` the run ID and
+the complete path in local metres. Each end names its intended component
+and a point in that component's frame. Editing bends preserves the run's
+system and installation links.
+
+`engine.scene().broken_connections()` reports gaps in metres for the full
+design, ordered by run ID and then start before end. A missing component
+has no measurable gap. The scene defaults to exact contact within numerical
+precision. For example, `Command::SetConnectionTolerance { metres: 0.001 }`
+allows gaps up to and including 1 mm in this scene. This is a model review
+setting. It cannot establish installation or code compliance.
+
+Run `cargo test -p basil-sample cafe_broken_connections` to replay the
+one-metre move, repair the waste connection alone, then restore both runs.
+
 ### Viewer controls
 
 | Input | Action |
@@ -133,7 +231,9 @@ cargo xtask dev     # http://localhost:5173 with live reload
 | Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
-| Esc | Close the menu of panels, else cancel Insert or Draw, else clear the selection |
+| [ / ] | With options from your agent: show the previous / next one. With a terrain brush on: make it smaller / larger |
+| K | Keep the option shown |
+| Esc | Close the menu of panels, else cancel Insert, Draw or a terrain brush, else discard your agent's options, else clear the selection |
 | L | Collapse / open the slot showing the Sequence |
 | ⌘/Ctrl + wheel over the sequence | Zoom its time axis |
 | ⌘G / Ctrl+G | New group, inside the selected one (opens the Entities slot to name it) |
@@ -148,9 +248,9 @@ lives in object space, so nothing shimmers as the camera moves.
 
 **Themes.** The sheet, the ink and the panels follow one theme: **Light**, pure white (the
 default); **Dark**, light ink on a dark sheet with colors laid on a light base so they still
-read; or **Paper**, natural drawing paper with its tooth and tone. **Settings** (the gear at the
-end of the display bar) picks one, or **System** to follow the computer's light or dark setting
-as it changes, and the choice is remembered in the browser. A theme is a `basil_render::Theme`,
+read; or **Paper**, natural drawing paper with its tooth and tone. **File → Settings → Theme…**
+picks one, or **System** to follow the computer's light or dark setting as it changes, and the
+choice is remembered in the browser. A theme is a `basil_render::Theme`,
 whose `Palette` (paper, grain, ink, wireframe, selection and annotation colors) is the only
 source of color for a frame; set it with `Session::set_theme` or
 `{ type: "setTheme", theme: "dark" }`. Hosts style their own UI from `Theme::id`: the viewer
@@ -227,7 +327,7 @@ Deleting a group keeps what it held, one level up. Groups are scene data (`Group
 `upsertGroups`, `removeGroups`, `setGroup` commands), so every host and plugin sees the same tree.
 
 **Element types.** Each row leads with a duotone icon for the element's type (column, beam, slab,
-wall, door, window, duct, pipe, cable tray, crane, ...): a line drawing over its body filled at
+wall, roof, door, window, duct, pipe, crane, ...): a line drawing over its body filled at
 20%, both in the type's color, in the spirit of Phosphor's duotone set. Colors group by
 discipline: structure in blues, finishes in warm tones, services in teals, greens and golds,
 temporary works in orange. The type is the `type` property (`props::TYPE`, matched
@@ -361,6 +461,11 @@ along the element's own axes. Dragging one moves that face only; the opposite fa
 where it was, so a beam stretched to meet a column doesn't pull away from the one it already
 meets, and a column stretched upward keeps its base. The dragged face snaps flush to other
 elements' snap points, else the size steps by 0.1 m. There is no uniform scaling.
+
+**An element can be a triangle mesh** (`{ type: "mesh", positions, triangles }`, MSH-001 to
+MSH-003) as well as a box. It is clicked where its triangles are, moves and turns without changing
+them, and snaps and shows dimensions by its bounds. It can't be resized, so Scale is off for it.
+Meshes draw as their bounds for now ([plan](docs/plans/active/mesh-geometry.md)).
 
 **Glass** is see-through: an appearance with `opacity` below 1 (the catalog's windows, for
 example) is drawn as a light tint over everything opaque, with its far edges outlined, so the

@@ -135,7 +135,7 @@ button.icon { padding: 0 7px; line-height: 20px; }
   pointer-events: none;
 }
 .view-bar > .panel { position: relative; pointer-events: auto; }
-.modebar { display: flex; gap: 6px; align-items: center; padding: 4px; }
+.modebar { display: flex; gap: 4px; align-items: center; padding: 4px; }
 .chip { font-size: 12px; padding: 4px 9px; }
 .modebar .divider { height: 22px; align-self: center; }
 .tools { display: flex; gap: 4px; }
@@ -195,7 +195,9 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .readout[data-axis="z"] { --axis: var(--axis-z); }
 .detail-body .controls.size input { width: 0; flex: 1; min-width: 0; }
 .detail-body .controls.size .unit { flex: none; }
-.legend { top: calc(var(--gap) + 46px); right: var(--view-right); display: grid; gap: 2px; font-size: 12px; padding: 7px 10px 8px; max-height: calc(100% - 80px); overflow-y: auto; }
+/* Below the bar, however many rows it takes. */
+.view-bar > .legend { position: absolute; top: calc(100% + 8px); right: 0; }
+.legend { display: grid; gap: 2px; font-size: 12px; padding: 7px 10px 8px; max-height: calc(100vh - 110px); overflow-y: auto; }
 .legend label { display: flex; align-items: center; gap: 7px; }
 .legend label.unused { color: var(--muted); }
 .legend i.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(var(--ink-rgb), 0.25); box-sizing: border-box; flex: none; }
@@ -222,6 +224,20 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .catalog .text { display: grid; min-width: 0; }
 .catalog .name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .catalog .dims { font-size: 10.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The File menu (styled like the catalog, one column), and its confirmation and errors. */
+.file-menu { width: 220px; }
+.file-menu .asset { width: 100%; font-size: 12px; font-weight: 500; }
+.file-dialog {
+  width: min(400px, calc(100% - 32px)); padding: 18px 20px; color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 32px rgba(30, 32, 36, 0.24);
+}
+.file-dialog::backdrop { background: rgba(30, 32, 36, 0.28); }
+.file-dialog h2 { margin: 0 0 8px; font-size: 15px; overflow-wrap: anywhere; }
+.file-dialog p { margin: 0 0 16px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.file-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.file-dialog-actions button { padding: 6px 12px; }
+.file-dialog-actions .primary { background: #164d58; border-color: #123e47; color: white; }
+.file-dialog-actions [hidden] { display: none; }
 /* The Draw menu (styled like the catalog, one column) and the step bar shown while drawing. */
 .draw-menu { width: 260px; }
 .draw-menu .asset { width: 100%; }
@@ -256,7 +272,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .draw-hint li.done b { background: color-mix(in srgb, var(--build) 15%, transparent); }
 .draw-hint .keys { color: var(--muted); font-size: 11px; }
 /* Settings: the theme. */
-.settings-menu { top: calc(var(--gap) + 46px); right: var(--view-right); z-index: 7; width: 300px; padding: 8px 12px 10px; }
+.settings-menu { top: calc(var(--gap) + 46px); left: var(--view-left); z-index: 7; width: 300px; padding: 8px 12px 10px; }
 .settings-menu h3 { margin: 2px 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
 .settings-menu p { margin: 8px 0 0; font-size: 11px; line-height: 1.4; }
 .theme-choice { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
@@ -379,6 +395,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
   padding: 3px 6px; min-width: 0; flex: 1;
 }
 .detail-body input:focus, .detail-body select:focus { outline: 1.5px solid var(--accent); outline-offset: 0; }
+.detail-body input:disabled { color: var(--muted); background: var(--wash); cursor: not-allowed; }
 .detail-body input.unit { flex: 0 0 52px; }
 .detail-body .unit.muted { flex: none; }
 .detail-body h4 { margin: 6px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }

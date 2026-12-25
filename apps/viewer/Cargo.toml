@@ -23,8 +23,11 @@ wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 serde-wasm-bindgen.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 console_error_panic_hook.workspace = true
 web-sys = { workspace = true, features = [
+  "AbortSignal", "Headers", "RequestInit", "RequestCredentials", "RequestRedirect", "Response",
+  "Blob", "BlobPropertyBag", "File", "FileList", "HtmlAnchorElement", "HtmlDialogElement", "Url",
   "Document",
   "Element",
   "HtmlCollection",
@@ -52,6 +55,8 @@ web-sys = { workspace = true, features = [
   "Text",
   "ScrollIntoViewOptions",
   "ScrollLogicalPosition",
+  "Location",
+  "UrlSearchParams",
   "Window",
 ] }
 

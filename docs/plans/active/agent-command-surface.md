@@ -33,7 +33,18 @@ What already exists:
 3. Add `basil mcp`, an MCP server over stdio. Its tools are the commands and actions, plus
    read-only queries (the outline, observations). Test: the goal's load, list, move and undo
    scenario, scripted.
-4. Later, and only after a decision: a viewer panel that connects to a model the user picks.
+4. As [café coordination](cafe-coordination.md) actions land, expose the same observations
+   and edits to the agent. Test moving a component, inspecting fit, revising pipe and
+   cable paths and reordering installation. Compare results with direct edits, then
+   change an agent-created route by hand and undo both edits in turn.
+5. Test automatic proposals with a connected test agent. When Basil flags a broken
+   connection, notify the current user's agent and request a proposed route without
+   a prompt. Keep the preview separate from the project and undo history. The
+   person can accept, modify then accept, or decline. Apply only their approved
+   version through the session. Verify that a declined or stale proposal changes
+   nothing, and that the warning and manual repair work without an agent.
+6. A viewer panel for choosing an agent can wait. Each collaborator supplies their
+   own optional connection. Keep credentials with that user and out of project files.
 
 ## Risks and open questions
 

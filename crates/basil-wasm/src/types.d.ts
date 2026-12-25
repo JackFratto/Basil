@@ -14,7 +14,7 @@ export interface ViewerOptions {
 
 export type Aabb = { min: [number, number, number], max: [number, number, number], };
 
-export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "brush", brush: BrushKind, } | { "type": "brushSize", larger: boolean, } | { "type": "terrainColor", color: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
+export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "clearSelection" } | { "type": "sketchRoute" } | { "type": "pickRouteEnd" } | { "type": "moveRouteBend", index: number, } | { "type": "routeClick", x: number, y: number, } | { "type": "cancelRoute" } | { "type": "previewRouteRepair", run: number, side: "start" | "end", } | { "type": "reconnectRoute" } | { "type": "reviewRepair", ticket: number, } | { "type": "adjustRepair", index: number, } | { "type": "acceptRepair", ticket: number, } | { "type": "declineRepair", ticket: number, } | { "type": "retryRepair", ticket: number, } | { "type": "showOption", index: number | null, } | { "type": "nextOption" } | { "type": "previousOption" } | { "type": "keepOption" } | { "type": "discardOptions" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "brush", brush: BrushKind, } | { "type": "brushSize", larger: boolean, } | { "type": "terrainColor", color: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
 
 export type Appearance = { 
 /**
@@ -34,6 +34,8 @@ metallic: number,
  * casting no shadow).
  */
 opacity?: number, };
+
+export type Attachment = { entity: EntityId, at: [number, number, number], };
 
 export type AxonometricPreset = "isometric" | "thirtySixty" | "fortyFive";
 
@@ -119,7 +121,7 @@ export type ColumnEdit = {
  */
 index: number, runs: Array<Run>, };
 
-export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
+export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "restoreEntities", entities: Array<Entity>, missing: Array<EntityId>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "setRoute", id: EntityId, route: Route | null, } | { "type": "setConnectionTolerance", metres: number, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
 
 export type DragMode = "look" | "orbit" | "pan";
 
@@ -155,7 +157,7 @@ group?: GroupId,
 /**
  * Install logic: the entities this one installs after.
  */
-predecessors?: Array<Predecessor>, };
+predecessors?: Array<Predecessor>, route?: Route, };
 
 export type EntityId = number;
 
@@ -172,9 +174,9 @@ properties?: { [key in string]: PropertyValue | null }, };
 
 export type EntityPose = { id: EntityId, pose: Pose, };
 
-export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "entitiesMoved", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, } | { "type": "terrainChanged", present: boolean, } | { "type": "voxelsChanged", region: [number, number, number, number], };
+export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "entitiesMoved", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, } | { "type": "terrainChanged", present: boolean, } | { "type": "voxelsChanged", region: [number, number, number, number], } | { "type": "connectionToleranceChanged", metres: number, };
 
-export type Geometry = { "type": "box", size: [number, number, number], };
+export type Geometry = { "type": "box", size: [number, number, number], } | { "type": "mesh" } & Mesh;
 
 export type Group = { id: GroupId, name: string, parent?: GroupId, };
 
@@ -268,6 +270,16 @@ export type Material = { name: string,
  */
 color: [number, number, number], };
 
+export type Mesh = { 
+/**
+ * Vertices, in meters from the entity's origin along its own axes.
+ */
+positions: Array<[number, number, number]>, 
+/**
+ * Three indices into `positions` for each triangle.
+ */
+triangles: Array<[number, number, number]>, };
+
 export type Modifiers = { shift: boolean, ctrl: boolean, alt: boolean, meta: boolean, };
 
 export type Pose = { origin: [number, number, number], 
@@ -276,7 +288,8 @@ export type Pose = { origin: [number, number, number],
  */
 rotation: [number, number, number, number], 
 /**
- * Box dimensions along the entity's local axes (meters).
+ * Dimensions along the entity's local axes (meters): a box's size, or a mesh's bounds,
+ * which edits can't change.
  */
 size: [number, number, number], };
 
@@ -297,6 +310,10 @@ lag: number, };
 export type Projection = { "type": "perspective" } | { "type": "parallel", height: number, };
 
 export type Ray = { origin: [number, number, number], dir: [number, number, number], };
+
+export type Route = { start: RouteEnd, bends: [number, number, number][], end: RouteEnd, };
+
+export type RouteEnd = { point: [number, number, number], attach?: Attachment, };
 
 export type Run = [number, number, number];
 

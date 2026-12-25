@@ -1,15 +1,13 @@
-//! A small 4D demo project: a three-storey frame with services and finishes, organized in
-//! nested groups (levels, then structure / services / finishes), with install logic (what
-//! installs after what), a construction schedule that satisfies it, quantities and costs,
-//! building systems, and render materials, on a gently rolling site (its terrain).
+//! Two 4D samples on a gently rolling site: the default three-storey frame
+//! ([`reference_project`]) and a counter with two service connections ([`cafe_project`]).
 
 use basil_core::props::systems::{
     ARCHITECTURAL, COLD_WATER, ELECTRICAL, HOT_WATER, HVAC, STRUCTURAL, TEMPORARY, WASTE,
 };
 use basil_core::props::types;
 use basil_core::{
-    Appearance, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue, Terrain,
-    Timestamp, props,
+    Appearance, Attachment, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue,
+    Route, RouteEnd, Terrain, Timestamp, props,
 };
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -632,6 +630,216 @@ pub fn reference_project(offset: DVec3) -> Project {
     }
 }
 
+/// A small café on the reference site. The service wall runs along X. Move the
+/// counter group 1 m in +X to separate both fixtures from their fixed runs.
+///
+/// In local metres, the centres of the sink and outlet's back (+Y) faces meet
+/// the front (-Y) faces of the waste run and cable tray at (-1.2, 0.2, 1.2)
+/// and (0.4, 0.2, 1.2). Each path starts at the wall and ends at the counter.
+/// The straight runs have one editable midpoint. The two links to
+/// the counter describe installation order only.
+pub fn cafe_project(offset: DVec3) -> Project {
+    let mut b = Builder {
+        offset,
+        groups: Vec::new(),
+        out: Vec::new(),
+        group: None,
+    };
+    let room = b.group("Room", None);
+    let services = b.group("Fixed services", None);
+    let counter = b.group("Counter assembly", None);
+
+    b.group = Some(room);
+    b.add(
+        "Café floor",
+        [-3.0, -2.2, 0.02],
+        [3.0, 1.8, 0.2],
+        Spec::priced(
+            types::SLAB,
+            STRUCTURAL,
+            "Concrete",
+            (6.0 * 4.0 * 0.18, "m³"),
+            CONCRETE_SLAB_PER_M3,
+            SLAB,
+            Some(CONCRETE),
+        ),
+        day(0),
+        None,
+    );
+    b.add(
+        "Service wall",
+        [-3.0, 1.6, 0.2],
+        [3.0, 1.8, 2.8],
+        Spec::priced(
+            types::WALL,
+            ARCHITECTURAL,
+            "Gypsum board",
+            (6.0 * 2.6, "m²"),
+            PARTITION_PER_M2,
+            PARTITION,
+            Some(GYPSUM),
+        ),
+        day(1),
+        None,
+    );
+
+    b.group = Some(services);
+    let drain = b.add(
+        "Fixed drain",
+        [-1.30, 1.4, 0.2],
+        [-1.10, 1.6, 1.3],
+        Spec::priced(
+            types::PIPE,
+            WASTE,
+            "PVC waste stack",
+            (1.1, "m"),
+            PVC_WASTE_PER_M,
+            WASTE_C,
+            Some(PVC),
+        ),
+        day(2),
+        None,
+    );
+    let panel = b.add(
+        "Electrical panel",
+        [0.15, 1.4, 1.0],
+        [0.65, 1.6, 1.8],
+        Spec::priced(
+            types::PANEL,
+            ELECTRICAL,
+            "Painted steel",
+            (1.0, "ea"),
+            600.0,
+            TRAY,
+            Some(GALVANIZED),
+        ),
+        day(2),
+        None,
+    );
+    let waste = b.add(
+        "Waste run",
+        [-1.24, 0.2, 1.16],
+        [-1.16, 1.4, 1.24],
+        Spec::priced(
+            types::PIPE,
+            WASTE,
+            "PVC waste pipe",
+            (1.2, "m"),
+            PVC_WASTE_PER_M,
+            WASTE_C,
+            Some(PVC),
+        ),
+        day(5),
+        None,
+    );
+    let tray = b.add(
+        "Cable tray",
+        [0.33, 0.2, 1.17],
+        [0.47, 1.4, 1.23],
+        Spec::priced(
+            types::CABLE_TRAY,
+            ELECTRICAL,
+            "Galvanized steel",
+            (1.2, "m"),
+            CABLE_TRAY_PER_M,
+            TRAY,
+            Some(GALVANIZED),
+        ),
+        day(7),
+        None,
+    );
+    b.after(waste, &[drain]);
+    b.after(tray, &[panel]);
+
+    b.group = Some(counter);
+    let cabinet = b.add(
+        "Service counter",
+        [-1.8, -0.6, 0.2],
+        [1.0, 0.2, 1.1],
+        Spec::priced(
+            types::EQUIPMENT,
+            ARCHITECTURAL,
+            "Oak",
+            (1.0, "ea"),
+            1800.0,
+            TIMBER_C,
+            Some(TIMBER),
+        ),
+        day(8),
+        None,
+    );
+    let sink = b.add(
+        "Sink",
+        [-1.48, -0.28, 1.1],
+        [-0.92, 0.2, 1.3],
+        Spec::priced(
+            types::EQUIPMENT,
+            WASTE,
+            "Stainless steel",
+            (1.0, "ea"),
+            450.0,
+            DUCT,
+            Some(GALVANIZED),
+        ),
+        day(9),
+        None,
+    );
+    let outlet = b.add(
+        "Power outlet",
+        [0.30, 0.06, 1.1],
+        [0.50, 0.2, 1.3],
+        Spec::priced(
+            types::EQUIPMENT,
+            ELECTRICAL,
+            "Polycarbonate",
+            (1.0, "ea"),
+            80.0,
+            TRAY,
+            None,
+        ),
+        day(9),
+        None,
+    );
+    b.after(cabinet, &[waste, tray]);
+    b.after(sink, &[cabinet]);
+    b.after(outlet, &[cabinet]);
+
+    // Offsets in each component's own frame. Keep the contacts independent of survey origin.
+    for (run, source, height, fixture, depth) in [
+        (waste, drain, 0.45, sink, 0.24),
+        (tray, panel, -0.2, outlet, 0.07),
+    ] {
+        let entity = b
+            .out
+            .iter_mut()
+            .find(|e| e.id == run)
+            .expect("both runs were added");
+        entity.route = Some(Box::new(Route {
+            start: RouteEnd {
+                point: DVec3::Y * 0.6,
+                attach: Some(Attachment {
+                    entity: source,
+                    at: DVec3::new(0.0, -0.1, height),
+                }),
+            },
+            bends: vec![DVec3::ZERO],
+            end: RouteEnd {
+                point: -DVec3::Y * 0.6,
+                attach: Some(Attachment {
+                    entity: fixture,
+                    at: DVec3::Y * depth,
+                }),
+            },
+        }));
+    }
+
+    Project {
+        groups: b.groups,
+        entities: b.out,
+        terrain: reference_terrain(offset),
+    }
+}
+
 /// The site around the reference project, shifted by `offset` (see [`site_around`]).
 pub fn reference_terrain(offset: DVec3) -> Terrain {
     reference_project(offset).terrain
@@ -665,6 +873,336 @@ fn site_around(entities: &[Entity]) -> Terrain {
         ease * natural(x, y)
     };
     Terrain::from_fn([-120.0, -120.0], 2.0, 121, 121, height)
+}
+
+#[cfg(test)]
+mod cafe_tests {
+    use super::*;
+    use basil_core::{
+        BrokenConnection, Command, Engine, EntityPatch, EntityPose, RouteSide, Scene,
+    };
+
+    const WASTE_RUN: EntityId = EntityId(5);
+    const CABLE_TRAY: EntityId = EntityId(6);
+    const COUNTER: EntityId = EntityId(7);
+    const SINK: EntityId = EntityId(8);
+    const OUTLET: EntityId = EntityId(9);
+    const EPS: f64 = 1e-8; // Metres, including roundoff at SURVEY_OFFSET.
+
+    fn load(offset: DVec3) -> Engine {
+        let p = cafe_project(offset);
+        let mut engine = Engine::new();
+        for command in [
+            Command::UpsertGroups {
+                groups: p.groups.clone(),
+            },
+            Command::UpsertEntities {
+                entities: p.entities.clone(),
+            },
+            Command::SetTerrain {
+                terrain: Some(p.terrain),
+            },
+        ] {
+            engine.dispatch(&command).unwrap();
+        }
+        assert_eq!(engine.scene().groups(), p.groups);
+        assert_eq!(
+            engine.scene().entities(),
+            p.entities,
+            "no dates pushed on load"
+        );
+        engine
+    }
+
+    fn contacts(scene: &Scene) -> [(DVec3, DVec3); 2] {
+        [(SINK, WASTE_RUN), (OUTLET, CABLE_TRAY)].map(|(fixture, run)| {
+            let a = scene.get(fixture).unwrap().world_bounds();
+            let b = scene.get(run).unwrap().world_bounds();
+            (a.center().with_y(a.max.y), b.center().with_y(b.min.y))
+        })
+    }
+
+    #[test]
+    fn cafe_loads_with_level_ground_and_two_service_contacts() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let engine = load(offset);
+            let scene = engine.scene();
+            assert!(basil_core::scene::groups_form_forest(scene.groups()));
+            assert!(basil_core::scene::systems_are_valid(scene.systems()));
+            let parts = [
+                ("Café floor", 1, STRUCTURAL, 0),
+                ("Service wall", 1, ARCHITECTURAL, 1),
+                ("Fixed drain", 2, WASTE, 2),
+                ("Electrical panel", 2, ELECTRICAL, 2),
+                ("Waste run", 2, WASTE, 5),
+                ("Cable tray", 2, ELECTRICAL, 7),
+                ("Service counter", 3, ARCHITECTURAL, 8),
+                ("Sink", 3, WASTE, 9),
+                ("Power outlet", 3, ELECTRICAL, 9),
+            ];
+            assert_eq!(scene.len(), parts.len());
+            for (id, (name, group, system, start)) in (1..).zip(parts) {
+                let e = scene.get(EntityId(id)).unwrap();
+                assert_eq!(e.name, name);
+                assert_eq!(e.group, Some(GroupId(group)));
+                assert!(scene.group(GroupId(group)).is_some());
+                assert_eq!(e.text(props::SYSTEM), Some(system));
+                assert!(scene.system(system).is_some());
+                assert_eq!(e.lifespan.start, Some(Timestamp(day(start))));
+                for point in e.world_corners() {
+                    assert_eq!(
+                        scene.terrain().unwrap().height_at(point.x, point.y),
+                        Some(0.0)
+                    );
+                }
+            }
+            let counter = scene.get(COUNTER).unwrap();
+            let wall = scene.get(EntityId(2)).unwrap().world_bounds();
+            assert!(counter.world_bounds().max.x + 1.0 <= wall.max.x);
+            assert_eq!(counter.predecessors.len(), 2);
+            for run in [WASTE_RUN, CABLE_TRAY] {
+                assert_eq!(counter.predecessor(run).unwrap().lag, DAY);
+            }
+            for ((fixture, run), x) in contacts(scene).into_iter().zip([-1.2, 0.4]) {
+                assert!(fixture.distance(offset + DVec3::new(x, 0.2, 1.2)) < EPS);
+                assert!(fixture.distance(run) < EPS);
+            }
+        }
+    }
+
+    #[test]
+    fn cafe_counter_move_opens_a_one_metre_gap_at_each_contact() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let mut engine = load(offset);
+            let original = engine.scene().clone();
+            let assembly = original.get(COUNTER).unwrap().group;
+            let poses = |delta| {
+                original
+                    .entities()
+                    .iter()
+                    .filter(|e| e.group == assembly)
+                    .map(|e| {
+                        let mut pose = e.pose();
+                        pose.origin += delta;
+                        EntityPose { id: e.id, pose }
+                    })
+                    .collect()
+            };
+
+            engine
+                .dispatch(&Command::SetPoses {
+                    poses: poses(DVec3::X),
+                })
+                .unwrap();
+            let moved = engine.scene();
+            for (fixture, run) in contacts(moved) {
+                assert!((fixture - run).distance(DVec3::X) < EPS);
+            }
+            // Only these three origins change. Compare complete entities so a
+            // move cannot silently change links, dates, IDs, sizes or systems.
+            assert_eq!(moved.entities().len(), original.len());
+            for part in original.entities() {
+                let mut expected = part.clone();
+                if [COUNTER, SINK, OUTLET].contains(&part.id) {
+                    expected.origin += DVec3::X;
+                }
+                assert_eq!(moved.get(part.id), Some(&expected), "{}", part.name);
+            }
+            assert_eq!(moved.systems(), original.systems());
+            assert_eq!(moved.groups(), original.groups());
+
+            engine
+                .dispatch(&Command::SetPoses {
+                    poses: poses(DVec3::ZERO),
+                })
+                .unwrap();
+            assert_eq!(engine.scene(), &original);
+            for (fixture, run) in contacts(engine.scene()) {
+                assert!(fixture.distance(run) < EPS);
+            }
+        }
+    }
+
+    #[test]
+    fn cafe_broken_connections_follow_intent_through_one_repair() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let mut engine = load(offset);
+            let original = engine.scene().clone();
+            assert!(original.broken_connections().is_empty());
+            let assembly = vec![COUNTER, SINK, OUTLET];
+            engine
+                .dispatch(&Command::MoveEntities {
+                    ids: assembly.clone(),
+                    delta: DVec3::X,
+                })
+                .unwrap();
+            let moved = engine.scene().clone();
+            let reports = engine.scene().broken_connections();
+            assert_eq!(reports.len(), 2);
+            for (b, (run, component)) in reports
+                .iter()
+                .zip([(WASTE_RUN, SINK), (CABLE_TRAY, OUTLET)])
+            {
+                assert_eq!(
+                    (b.run, b.side, b.component),
+                    (run, RouteSide::End, component)
+                );
+                assert!((b.gap.unwrap() - 1.0).abs() < EPS);
+            }
+            assert_eq!(engine.scene(), &moved);
+
+            // A different sink at the old contact cannot stand in for the intended one.
+            let mut other = original.get(SINK).unwrap().clone();
+            other.id = EntityId(10);
+            engine
+                .dispatch(&Command::UpsertEntities {
+                    entities: vec![other],
+                })
+                .unwrap();
+            assert_eq!(engine.scene().broken_connections(), reports);
+            engine
+                .dispatch(&Command::RemoveEntities {
+                    ids: vec![EntityId(10)],
+                })
+                .unwrap();
+
+            let initial = original.get(WASTE_RUN).unwrap().route.as_deref().unwrap();
+            let mut repair = initial.clone();
+            repair.end.point += DVec3::X;
+            let set = |route| Command::SetRoute {
+                id: WASTE_RUN,
+                route: Some(route),
+            };
+            engine.dispatch(&set(repair)).unwrap();
+            assert_eq!(engine.scene().broken_connections(), reports[1..]);
+            engine.dispatch(&set(initial.clone())).unwrap();
+            assert_eq!(engine.scene(), &moved);
+            engine
+                .dispatch(&Command::MoveEntities {
+                    ids: assembly,
+                    delta: -DVec3::X,
+                })
+                .unwrap();
+            assert!(engine.scene().broken_connections().is_empty());
+
+            let sink = original.get(SINK).unwrap().clone();
+            engine
+                .dispatch(&Command::RemoveEntities { ids: vec![SINK] })
+                .unwrap();
+            assert_eq!(
+                engine.scene().broken_connections(),
+                [BrokenConnection {
+                    run: WASTE_RUN,
+                    side: RouteSide::End,
+                    component: SINK,
+                    gap: None,
+                }]
+            );
+            engine
+                .dispatch(&Command::UpsertEntities {
+                    entities: vec![sink],
+                })
+                .unwrap();
+            assert!(engine.scene().broken_connections().is_empty());
+        }
+    }
+
+    #[test]
+    fn cafe_tolerance_is_inclusive_at_both_offsets() {
+        for offset in [DVec3::ZERO, SURVEY_OFFSET] {
+            let mut engine = load(offset);
+            let initial = engine.scene().get(SINK).unwrap().pose();
+            for (metres, gap, broken) in [
+                (0.0, 0.0, false),
+                (0.0, 0.000_001, true),
+                (0.001, 0.000_999, false),
+                (0.001, 0.001, false),
+                (0.001, 0.001_001, true),
+            ] {
+                engine
+                    .dispatch(&Command::SetConnectionTolerance { metres })
+                    .unwrap();
+                let mut pose = initial;
+                pose.origin.y += gap;
+                engine
+                    .dispatch(&Command::SetPose { id: SINK, pose })
+                    .unwrap();
+                let warnings = engine.scene().broken_connections();
+                assert_eq!(warnings.len(), usize::from(broken), "{offset:?} at {gap}");
+                if broken {
+                    assert_eq!(warnings[0].component, SINK);
+                    assert!((warnings[0].gap.unwrap() - gap).abs() < EPS);
+                }
+            }
+            engine
+                .dispatch(&Command::SetPose {
+                    id: SINK,
+                    pose: initial,
+                })
+                .unwrap();
+            engine
+                .dispatch(&Command::SetConnectionTolerance { metres: 0.0 })
+                .unwrap();
+            engine
+                .dispatch(&Command::MoveEntities {
+                    ids: vec![EntityId(3), WASTE_RUN, SINK],
+                    delta: DVec3::new(1.0, 0.3, 0.2),
+                })
+                .unwrap();
+            assert!(engine.scene().broken_connections().is_empty());
+        }
+    }
+
+    #[test]
+    fn cafe_restoring_each_service_link_pushes_the_counter_behind_it() {
+        let mut engine = load(DVec3::ZERO);
+        let original = engine.scene().clone();
+        for from in [WASTE_RUN, CABLE_TRAY] {
+            engine
+                .dispatch(&Command::Unlink { from, to: COUNTER })
+                .unwrap();
+        }
+        let start = |e: &Engine| e.scene().get(COUNTER).unwrap().lifespan.start.unwrap();
+        assert_eq!(start(&engine), Timestamp(day(8)), "unlink keeps dates");
+        engine
+            .dispatch(&Command::UpdateEntity {
+                id: COUNTER,
+                patch: EntityPatch {
+                    lifespan: Some(Lifespan::from(Timestamp(day(3)))),
+                    ..EntityPatch::default()
+                },
+            })
+            .unwrap();
+        assert_eq!(start(&engine), Timestamp(day(3)));
+
+        // Restoring the earlier run first makes each link's effect observable.
+        for (from, expected_day) in [(WASTE_RUN, 6), (CABLE_TRAY, 8)] {
+            engine
+                .dispatch(&Command::Link {
+                    from,
+                    to: COUNTER,
+                    lag: Some(DAY),
+                })
+                .unwrap();
+            assert_eq!(start(&engine), Timestamp(day(expected_day)));
+        }
+        assert_eq!(engine.scene(), &original);
+        let order = engine.scene().installation_order();
+        let rank = |id| order.iter().position(|e| e.id == id).unwrap();
+        for run in [WASTE_RUN, CABLE_TRAY] {
+            assert!(rank(run) < rank(COUNTER));
+        }
+        assert!(
+            engine
+                .dispatch(&Command::Link {
+                    from: COUNTER,
+                    to: WASTE_RUN,
+                    lag: Some(DAY),
+                })
+                .is_err()
+        );
+        assert_eq!(engine.scene(), &original, "cycle rejected atomically");
+    }
 }
 
 #[cfg(test)]

@@ -38,6 +38,61 @@ pub enum Action {
         tool: Tool,
     },
     ClearSelection,
+    /// Sketch a replacement path on the selected pipe or tray.
+    SketchRoute,
+    /// Finish placing bends. The next click picks the destination component.
+    PickRouteEnd,
+    /// Place an existing bend at a new point on its elevation.
+    MoveRouteBend {
+        index: usize,
+    },
+    /// A click in logical viewport pixels during a route edit.
+    RouteClick {
+        x: i32,
+        y: i32,
+    },
+    CancelRoute,
+    /// Locate a flagged contact and preview its replacement segment.
+    PreviewRouteRepair {
+        #[ts(type = "number")]
+        run: basil_core::EntityId,
+        #[ts(type = "\"start\" | \"end\"")]
+        side: basil_core::RouteSide,
+    },
+    /// Apply the active preview to just the flagged end.
+    ReconnectRoute,
+    /// Compare this session's proposal with the current run.
+    ReviewRepair {
+        ticket: u32,
+    },
+    /// Place a draft bend at its current height, or add one to a straight path.
+    AdjustRepair {
+        index: usize,
+    },
+    /// Confirm the visible draft, including any manual adjustments.
+    AcceptRepair {
+        ticket: u32,
+    },
+    /// Dismiss this proposal while keeping the broken connection.
+    DeclineRepair {
+        ticket: u32,
+    },
+    /// Ask the connected agent again after a request that brought no usable suggestion.
+    RetryRepair {
+        ticket: u32,
+    },
+    /// Draw one of the agent's design options in the scene, or none to see the layout as it is.
+    ShowOption {
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// Step through the design options, and the layout as it is.
+    NextOption,
+    PreviousOption,
+    /// Apply the design option on screen, as one undo step.
+    KeepOption,
+    /// Put the design options away, or stop waiting for them.
+    DiscardOptions,
     /// Select elements: instead of the selection, added to it, or each toggled.
     Select {
         #[ts(type = "number[]")]
@@ -169,6 +224,7 @@ impl Action {
                 | Action::TerrainColor { .. }
                 | Action::DeleteSelection
                 | Action::DuplicateSelection
+                | Action::KeepOption
         )
     }
 }
@@ -281,10 +337,11 @@ pub struct Keymap {
 impl Default for Keymap {
     /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
     /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
-    /// G cycle edit tool · I insert · B draw (Enter closes a terrain outline) · arrows / Page Up / Page Down nudge the selection (Shift:
-    /// 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it · Esc deselect · H hide the
-    /// selection · Shift+H
-    /// show all · Ctrl/⌘+Z undo · Ctrl/⌘+Shift+Z or Ctrl/⌘+Y redo.
+    /// G cycle edit tool · I insert · B draw (Enter closes a terrain outline) · [ ] flip through
+    /// design options (with a brush on, size it) · K keep one · arrows / Page Up / Page Down
+    /// nudge the selection (Shift: 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it ·
+    /// Esc deselect · H hide the selection · Shift+H show all · Ctrl/⌘+Z undo · Ctrl/⌘+Shift+Z or
+    /// Ctrl/⌘+Y redo.
     fn default() -> Self {
         let bind = |key: KeyChord, action: Action| KeyBinding { key, action };
         let k = KeyChord::key;
@@ -337,10 +394,11 @@ impl Default for Keymap {
                 bind(k("KeyH").shift(false), Action::HideSelection),
                 bind(k("KeyH").shift(true), Action::ShowAll),
                 bind(k("KeyI"), Action::Insert),
+                bind(k("BracketRight"), Action::NextOption),
+                bind(k("BracketLeft"), Action::PreviousOption),
+                bind(k("KeyK"), Action::KeepOption),
                 bind(k("KeyB"), Action::Draw),
                 bind(k("Enter"), Action::CloseOutline),
-                bind(k("BracketLeft"), Action::BrushSize { larger: false }),
-                bind(k("BracketRight"), Action::BrushSize { larger: true }),
                 bind(k("Delete"), Action::DeleteSelection),
                 bind(k("Backspace"), Action::DeleteSelection),
                 bind(k("KeyD").command(), Action::DuplicateSelection),

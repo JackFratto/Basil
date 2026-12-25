@@ -16,6 +16,10 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Active
 
+- [Mesh geometry](active/mesh-geometry.md): real shapes as well as boxes, so an architect's own
+  building can open, draw and be edited (draft)
+- [Café coordination](active/cafe-coordination.md) follows a counter move through
+  plumbing, electrical and installation changes, directly and by AI agent (draft).
 - [Terrain and survey data](active/terrain-and-survey.md): put the building's site into the 4D
   scene, starting with a topographic sample site (first slice approved; implemented, awaiting
   review)
@@ -40,3 +44,15 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   (draft; implemented, changes REN-019)
 - [Voxel terrain](active/voxel-terrain.md): the ground as 0.5 m voxels, drawn as card, shaped
   with the lasso and the Paint, Raise, Lower and Smooth brushes (approved; implemented)
+
+## Done
+
+- [Design with your agent](done/design-with-your-agent.md): ask in words, flip through ghost
+  options in the building and keep one (#25)
+- [IFC metadata](done/ifc-metadata.md): element types, properties and materials from an IFC file
+- [Café with mixed editing](done/mixed-editing.md) replays the demo by hand, through an agent
+  and with both (LAYOUT-15).
+- [Café persistence and personal agent review](done/cafe-agent.md) covers LAYOUT-10 through LAYOUT-14.
+
+- [Editable service routes](done/service-routes.md) covers editing a path, setting the
+  scene tolerance and checking for broken connections (LAYOUT-05 through LAYOUT-07).

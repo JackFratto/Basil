@@ -508,6 +508,14 @@ pub fn posed_entities() -> impl Strategy<Value = Vec<Entity>> {
     })
 }
 
+/// [`posed_entities`], the first of them a mesh.
+fn posed_with_a_mesh() -> impl Strategy<Value = Vec<Entity>> {
+    (posed_entities(), crate::mesh::mesh()).prop_map(|(mut entities, mesh)| {
+        entities[0].geometry = basil_core::Geometry::Mesh(mesh);
+        entities
+    })
+}
+
 fn editing_engine<M: CameraModel + Clone>(
     m: &M,
     ents: &[Entity],
@@ -548,7 +556,7 @@ fn rejected<M: CameraModel>(e: &mut Engine<M>, c: &Command) -> R {
 pub fn ent_001<M: CameraModel + Clone>(m: &M) {
     let mask = proptest::collection::vec(any::<bool>(), 1..12);
     check(
-        (posed_entities(), vec3(100.0), mask),
+        (posed_with_a_mesh(), vec3(100.0), mask),
         |(ents, delta, mask)| {
             let mut e = editing_engine(m, &ents)?;
             let ids = selected(&ents, &mask);
@@ -591,7 +599,7 @@ pub fn ent_002<M: CameraModel + Clone>(m: &M) {
     let mask = proptest::collection::vec(any::<bool>(), 1..12);
     check(
         (
-            posed_entities(),
+            posed_with_a_mesh(),
             vec3(1.0),
             -std::f64::consts::TAU..std::f64::consts::TAU,
             vec3(200.0),
@@ -797,7 +805,7 @@ pub fn ent_005<M: CameraModel + Clone>(_m: &M) {
 }
 
 pub fn ent_006<M: CameraModel + Clone>(_m: &M) {
-    check(posed_entities(), |ents| {
+    check(posed_with_a_mesh(), |ents| {
         for ent in &ents {
             let b = ent.world_bounds();
             let corners = ent.world_corners();

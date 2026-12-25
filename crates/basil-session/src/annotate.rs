@@ -5,7 +5,7 @@
 //! Strings are placed on the sides of the element that face the viewer and offset outward,
 //! so they never cover it. Spacing is constant on screen (in logical pixels) at any zoom.
 
-use basil_core::{CameraObservation, Entity, Geometry, Viewport};
+use basil_core::{CameraObservation, Entity, Viewport};
 use basil_render::AnnotationLine;
 use glam::DVec3;
 
@@ -138,8 +138,7 @@ fn pixel_at(p: DVec3, obs: &CameraObservation, vp: &Viewport) -> Option<f64> {
 /// the base edges nearest the camera, height up the outline corner further right on screen.
 /// Extents too short to read on screen (seen end-on) are left out.
 pub fn dimensions(e: &Entity, obs: &CameraObservation, vp: &Viewport) -> Vec<Dimension> {
-    let Geometry::Box { size } = e.geometry;
-    let h = size * 0.5;
+    let h = e.size() * 0.5;
     let local_eye = e.rotation.inverse() * (obs.eye - e.origin);
     let toward = |axis: usize| if local_eye[axis] >= 0.0 { 1.0 } else { -1.0 };
     let (sx, sy) = (toward(0), toward(1));
@@ -188,7 +187,7 @@ pub fn dimensions(e: &Entity, obs: &CameraObservation, vp: &Viewport) -> Vec<Dim
             let pixel = pixel_at((from + to) * 0.5, obs, vp)?;
             let d = Dimension {
                 axis,
-                length: size[axis],
+                length: e.size()[axis],
                 from,
                 to,
                 outward,

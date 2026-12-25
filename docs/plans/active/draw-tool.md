@@ -2,9 +2,9 @@
 
 - Status: Draft (implemented at Jack's request on 2026-12-19; awaiting approval and review)
 - Owner: Jack
-- Epic: none. The roadmap leaves authoring building elements out of 1.0; Jack asked for this so
-  floors, roofs and structure can be roughed out in the viewer (massing and site studies) without
-  an import. If it proves useful, the roadmap needs a line for it.
+- Epic: [LAYOUT](cafe-coordination.md). Rough out floors, roofs and structure on the site
+  before an import. Draw sets dimensions and placement for a layout. Detailed modeling
+  of individual components stays outside the [vision](../../vision.md).
 - Links: [README: Draw](../../../README.md)
 
 ## Goal

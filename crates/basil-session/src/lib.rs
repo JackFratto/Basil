@@ -29,13 +29,17 @@
 //! engine [`Event`]s, finished [`Edit`]s, and which session state [`Changes`]d.
 
 pub mod action;
+pub mod agent;
 pub mod annotate;
 pub mod blueprint;
 pub mod brush;
 pub mod catalog;
 pub mod describe;
+pub mod design;
 pub mod draw;
 pub mod kind;
+pub mod project;
+pub mod routes;
 pub mod select;
 pub mod sequence;
 
@@ -228,6 +232,8 @@ pub struct Change {
     pub label: String,
     pub undo: Vec<Command>,
     pub redo: Vec<Command>,
+    /// The round of design options this step kept one from.
+    design: Option<u32>,
 }
 
 impl Change {
@@ -241,6 +247,14 @@ impl Change {
             });
             redo.push(Command::SetTerrain {
                 terrain: after.terrain().cloned(),
+            });
+        }
+        if before.connection_tolerance() != after.connection_tolerance() {
+            undo.push(Command::SetConnectionTolerance {
+                metres: before.connection_tolerance(),
+            });
+            redo.push(Command::SetConnectionTolerance {
+                metres: after.connection_tolerance(),
             });
         }
         if before.systems() != after.systems() {
@@ -274,11 +288,18 @@ impl Change {
             .filter(|e| after.get(e.id).is_some_and(|a| a != *e))
             .map(|e| e.id)
             .collect();
-        let pick = |scene: &Scene, ids: &[&[EntityId]]| -> Vec<Entity> {
-            ids.iter()
+        let restore = |scene: &Scene, ids: &[&[EntityId]]| {
+            let entities: Vec<_> = ids
+                .iter()
                 .flat_map(|ids| ids.iter())
                 .filter_map(|id| scene.get(*id).cloned())
-                .collect()
+                .collect();
+            let missing = scene.missing_route_targets(&entities);
+            if missing.is_empty() {
+                Command::UpsertEntities { entities }
+            } else {
+                Command::RestoreEntities { entities, missing }
+            }
         };
         // Removals first, then one upsert (so restored links find their elements).
         if !added.is_empty() {
@@ -290,19 +311,16 @@ impl Change {
             });
         }
         if !changed.is_empty() || !removed.is_empty() {
-            undo.push(Command::UpsertEntities {
-                entities: pick(before, &[&removed, &changed]),
-            });
+            undo.push(restore(before, &[&removed, &changed]));
         }
         if !changed.is_empty() || !added.is_empty() {
-            redo.push(Command::UpsertEntities {
-                entities: pick(after, &[&added, &changed]),
-            });
+            redo.push(restore(after, &[&added, &changed]));
         }
         (!undo.is_empty()).then(|| Change {
             label: label.into(),
             undo,
             redo,
+            design: None,
         })
     }
 }
@@ -326,6 +344,8 @@ struct Playback {
 /// See the [crate docs](crate).
 pub struct Session {
     engine: Engine,
+    agent: agent::Connection,
+    board: design::Board,
     view: FrameOptions,
     /// The theme `view.palette` came from (its paper may since have been changed).
     theme: Theme,
@@ -349,6 +369,8 @@ pub struct Session {
     pointer: Pointer,
     hover_point: Option<(f64, f64)>,
     history: History,
+    /// The scene as last opened or saved, to tell whether there is unsaved work.
+    saved: Scene,
     playback: Playback,
     keymap: Keymap,
     outbox: Outbox,
@@ -359,6 +381,9 @@ pub struct Session {
     placing: Option<Placement>,
     /// The Draw tool, while it is on.
     drawing: Option<draw::Drawing>,
+    routing: Option<routes::RouteTool>,
+    // Derived on demand and shared between the overlay and warning list until the next edit.
+    breaks: std::sync::OnceLock<Vec<basil_core::BrokenConnection>>,
     /// The elements the last undo step nudged (arrow keys), so held keys make one step.
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
@@ -386,7 +411,10 @@ impl Session {
 
     pub fn with_engine(engine: Engine) -> Self {
         Session {
+            saved: engine.scene().clone(),
             engine,
+            agent: agent::Connection::default(),
+            board: design::Board::default(),
             view: FrameOptions::default(),
             theme: Theme::default(),
             selected: Vec::new(),
@@ -413,6 +441,8 @@ impl Session {
             snap: None,
             placing: None,
             drawing: None,
+            routing: None,
+            breaks: std::sync::OnceLock::new(),
             nudging: None,
             last_asset: catalog::block(),
             last_draw: draw::DrawKind::Element(
@@ -500,6 +530,7 @@ impl Session {
                     | Event::SystemsChanged { .. }
                     | Event::TerrainChanged { .. }
                     | Event::VoxelsChanged { .. }
+                    | Event::ConnectionToleranceChanged { .. }
             )
         });
         if events
@@ -537,6 +568,11 @@ impl Session {
             self.outbox.changes.visibility = true;
         }
         if edited {
+            self.breaks.take();
+            self.agent.invalidate_repairs(self.engine.scene());
+            self.board.outdate();
+            self.dismiss_agent_ask();
+            self.cancel_route();
             if !self.recording && (!self.history.undo.is_empty() || !self.history.redo.is_empty()) {
                 self.history = History::default();
                 self.outbox.changes.history = true;
@@ -577,10 +613,13 @@ impl Session {
 
     // ------------------------------------------------------------------ interactive input
 
-    /// True while the Insert or Draw tool or a brush is on: clicks place, draw or brush, and
-    /// nothing is hovered, box-selected or dragged by the gizmo.
+    /// True while a construction tool or a brush is on: clicks place, draw or brush, and nothing
+    /// is hovered, box-selected or dragged by the gizmo.
     fn building(&self) -> bool {
-        self.placing.is_some() || self.drawing.is_some() || self.brush.is_some()
+        self.placing.is_some()
+            || self.drawing.is_some()
+            || self.brush.is_some()
+            || self.routing.is_some()
     }
 
     /// Route pointer and key input: gizmo handles first, then selecting (a click, or a box
@@ -652,7 +691,9 @@ impl Session {
             } else if let (Some((x0, y0)), Some((x, y))) = (press, self.pointer.at)
                 && (x - x0).hypot(y - y0) <= CLICK_SLOP
             {
-                if self.placing.is_some() {
+                if self.routing.is_some() {
+                    self.route_click(x, y)?;
+                } else if self.placing.is_some() {
                     self.insert_at(x, y)?;
                 } else if self.drawing.is_some() {
                     self.draw_click(x, y)?;
@@ -686,6 +727,9 @@ impl Session {
             self.update_placement();
             self.update_draw();
             self.update_brush();
+            if self.routing.is_some() {
+                self.engine.request_redraw();
+            }
         }
         Ok(())
     }
@@ -960,6 +1004,8 @@ impl Session {
     }
 
     fn set_selection(&mut self, ids: Vec<EntityId>) {
+        self.dismiss_agent_ask();
+        self.cancel_route();
         if !ids.is_empty() && self.group.take().is_some() {
             self.hull = None;
         }
@@ -971,12 +1017,26 @@ impl Session {
         self.engine.request_redraw();
     }
 
+    /// The tool in use: the one chosen, or Move while the selected element can't use it.
     pub fn tool(&self) -> Tool {
-        self.tool
+        if self.can_use(self.tool) {
+            self.tool
+        } else {
+            Tool::Move
+        }
+    }
+
+    /// Whether `tool` works on the selected element. A mesh can't be scaled.
+    pub fn can_use(&self, tool: Tool) -> bool {
+        tool != Tool::Scale
+            || self
+                .selection()
+                .and_then(|id| self.engine.scene().get(id))
+                .is_none_or(Entity::is_resizable)
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
-        if tool == self.tool {
+        if tool == self.tool || !self.can_use(tool) {
             return;
         }
         self.finish_drag();
@@ -1010,7 +1070,7 @@ impl Session {
         let tool = if self.selected.len() > 1 {
             Tool::Move
         } else {
-            self.tool
+            self.tool()
         };
         Some(Manipulator::new(
             tool,
@@ -1168,7 +1228,7 @@ impl Session {
                     .scene()
                     .get(one.id)
                     .map_or(String::new(), |e| e.name.clone());
-                format!("{} {name}", self.tool.label())
+                format!("{} {name}", self.tool().label())
             }
             many => format!("Move {} elements", many.len()),
         };
@@ -1185,6 +1245,7 @@ impl Session {
             label,
             undo: vec![poses(false)],
             redo: vec![poses(true)],
+            design: None,
         });
         self.outbox.edits.extend(edits);
     }
@@ -1255,6 +1316,7 @@ impl Session {
         for c in &change.undo {
             self.apply(c)?;
         }
+        self.board.set_kept(change.design, false);
         self.history.redo.push(change);
         Ok(true)
     }
@@ -1270,6 +1332,7 @@ impl Session {
         for c in &change.redo {
             self.apply(c)?;
         }
+        self.board.set_kept(change.design, true);
         self.history.undo.push(change);
         Ok(true)
     }
@@ -1677,12 +1740,15 @@ impl Session {
     /// element, any dimension strings and its gizmo, so hosts can pin its details card beside
     /// them, not on top. `None` unless one element is selected and some of it is in front.
     pub fn details_extent(&self) -> Option<[f64; 4]> {
+        if self.routing.is_some() {
+            return None;
+        }
         let e = self.engine.scene().get(self.selection()?)?;
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let mut points: Vec<(f64, f64)> = e
-            .world_corners()
-            .iter()
-            .filter_map(|c| obs.project_to_screen(*c, &vp))
+            .solids()
+            .flat_map(Pose::world_corners)
+            .filter_map(|c| obs.project_to_screen(c, &vp))
             .collect();
         // The gizmo's arms or rings reach out from the middle.
         if self.placing.is_none()
@@ -1744,11 +1810,40 @@ impl Session {
             Action::NextTool => {
                 // Rotating and scaling are for one element at a time.
                 if self.selection().is_some() {
-                    self.set_tool(self.tool.next());
+                    let mut next = self.tool().next();
+                    while !self.can_use(next) {
+                        next = next.next();
+                    }
+                    self.set_tool(next);
                 }
             }
             Action::Select { ids, mode } => self.select_many(ids, *mode),
             Action::SetTool { tool } => self.set_tool(*tool),
+            Action::SketchRoute => self.begin_route(None)?,
+            Action::PickRouteEnd => self.pick_route_end()?,
+            Action::MoveRouteBend { index } => self.begin_route(Some(*index))?,
+            Action::RouteClick { x, y } => self.route_click(f64::from(*x), f64::from(*y))?,
+            Action::CancelRoute => self.cancel_route(),
+            Action::PreviewRouteRepair { run, side } => self.preview_repair(*run, *side)?,
+            Action::ReconnectRoute => self.reconnect_route()?,
+            Action::ReviewRepair { ticket } => self.review_repair(*ticket)?,
+            Action::AdjustRepair { index } => self.adjust_repair(*index)?,
+            Action::AcceptRepair { ticket } => self.accept_repair(*ticket)?,
+            Action::DeclineRepair { ticket } => self.decline_repair(*ticket)?,
+            Action::RetryRepair { ticket } => self.retry_repair(*ticket)?,
+            Action::ShowOption { index } => self.show_option(*index)?,
+            // With a brush on, [ and ] size it instead.
+            Action::NextOption if self.brush.is_some() => {
+                self.set_brush_radius(self.brush_radius * 1.25);
+            }
+            Action::PreviousOption if self.brush.is_some() => {
+                self.set_brush_radius(self.brush_radius * 0.8);
+            }
+            Action::NextOption => self.step_option(true)?,
+            Action::PreviousOption => self.step_option(false)?,
+            Action::KeepOption => self.keep_option()?,
+            Action::DiscardOptions => self.discard_options(),
+            Action::ClearSelection if self.routing.is_some() => self.cancel_route(),
             Action::ClearSelection => {
                 if self.placing.is_some() {
                     self.cancel_insert();
@@ -1756,6 +1851,8 @@ impl Session {
                     self.cancel_draw();
                 } else if self.brush.is_some() {
                     self.cancel_brush();
+                } else if self.designs().is_some_and(|r| r.options().is_some()) {
+                    self.discard_options();
                 } else {
                     self.select(None);
                     self.select_group(None);
@@ -1874,6 +1971,7 @@ impl Session {
     /// Everything that happened since the last call: engine events, finished edits, and which
     /// session state changed.
     pub fn take_outbox(&mut self) -> Outbox {
+        self.settle_designs();
         std::mem::take(&mut self.outbox)
     }
 
@@ -1925,8 +2023,14 @@ impl Session {
             let ink = self.view.palette.annotation;
             layer(&mut layers, &|s| preview_box(s, &pose, ink));
         }
+        layer(&mut layers, &|s| self.sketch_designs(s));
         layers.extend(self.draw_layers(&obs, &vp));
         layers.extend(self.brush_layers(&obs, &vp));
+        if self.routing.is_some() || (!self.building() && !self.broken_connections().is_empty()) {
+            let mut pen = Inked::new(&obs, &vp);
+            self.sketch_route(&mut pen);
+            layers.extend(pen.layers().into_iter().filter(|l| !l.is_empty()));
+        }
         if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
@@ -2098,6 +2202,7 @@ impl Session {
         match self.history.undo.last_mut() {
             Some(step) if continuing => step.redo = after,
             _ => self.record(Change {
+                design: None,
                 label,
                 undo: vec![Command::SetPoses {
                     poses: before
@@ -2159,6 +2264,7 @@ impl Session {
             return false;
         };
         self.last_asset = asset;
+        self.cancel_route();
         self.cancel_draw();
         self.cancel_brush();
         self.finish_drag();
@@ -2263,7 +2369,7 @@ impl Session {
             (_, Some((_, d))) => (ray.at(d), Vec3::Z, None),
             (Some((e, d)), None) => {
                 let p = ray.at(d);
-                (p, face_normal(&e.pose(), p), Some(e.id))
+                (p, surface_normal(e, &ray, p), Some(e.id))
             }
             (None, None) => {
                 // The ground plane, z = 0.
@@ -2349,30 +2455,17 @@ impl Session {
         verb: &str,
     ) -> Result<EntityId, EngineError> {
         let scene = self.engine.scene();
-        let id = EntityId(
-            scene
-                .entities()
-                .iter()
-                .map(|e| e.id.0 + 1)
-                .max()
-                .unwrap_or(1),
-        );
-        let name = (1..=scene.entities().len() + 1)
-            .map(|n| format!("{} {n}", asset.name))
-            .find(|n| !scene.entities().iter().any(|e| e.name == *n))
-            .unwrap_or_default();
         let group = self
             .group
             .or_else(|| host.and_then(|h| scene.get(h)).and_then(|e| e.group));
-        let now = self.engine.time().0;
-        let mut e = asset.entity(id, &name, pose);
-        e.group = group;
-        e.lifespan = Lifespan {
-            start: Some(Timestamp(now - now.rem_euclid(86_400))),
-            end: None,
-        };
+        let e = new_element(scene, asset, pose, group, self.engine.time()).ok_or_else(|| {
+            EngineError::InvalidEdit {
+                reason: "no more entity IDs".into(),
+            }
+        })?;
+        let id = e.id;
         self.edit(
-            &format!("{verb} {name}"),
+            &format!("{verb} {}", e.name),
             &[Command::UpsertEntities { entities: vec![e] }],
         )?;
         Ok(id)
@@ -2483,14 +2576,11 @@ impl Session {
             return Ok(None);
         };
         let scene = self.engine.scene();
-        let id = EntityId(
-            scene
-                .entities()
-                .iter()
-                .map(|e| e.id.0 + 1)
-                .max()
-                .unwrap_or(1),
-        );
+        let id = scene
+            .next_entity_id()
+            .ok_or_else(|| EngineError::InvalidEdit {
+                reason: "no more entity IDs".into(),
+            })?;
         // "Doorway 1" → "Doorway 2"; "Roof plant" → "Roof plant 2".
         let base = match source.name.rsplit_once(' ') {
             Some((b, n))
@@ -2554,13 +2644,12 @@ impl Session {
         if !(size.is_finite() && size.min_element() > 0.0) {
             return Err(EngineError::InvalidEntity { id });
         }
-        let mut next = e.clone();
-        next.set_pose(Pose { size, ..e.pose() });
-        let lift = e.world_bounds().min.z - next.world_bounds().min.z;
-        let pose = Pose {
-            origin: next.origin + basil_core::Vec3::Z * lift,
-            ..next.pose()
-        };
+        if !e.is_resizable() {
+            return Err(EngineError::InvalidEdit {
+                reason: "a mesh can be moved and turned, but not resized".into(),
+            });
+        }
+        let pose = resized(e, size);
         let label = format!("Resize {}", e.name);
         self.edit(&label, &[Command::SetPose { id, pose }])
     }
@@ -2582,6 +2671,12 @@ fn hsl(h: f32, s: f32, l: f32) -> [f32; 3] {
     [r + m, g + m, b + m].map(|v| v.clamp(0.0, 1.0))
 }
 
+/// The outward normal of `e`'s surface at `p`, where `ray` hit it.
+fn surface_normal(e: &Entity, ray: &basil_core::Ray, p: basil_core::Vec3) -> basil_core::Vec3 {
+    e.mesh_normal(ray)
+        .unwrap_or_else(|| face_normal(&e.pose(), p))
+}
+
 /// The outward normal of the face of a box nearest to `p` (a point on its surface).
 fn face_normal(pose: &Pose, p: basil_core::Vec3) -> basil_core::Vec3 {
     let local = pose.rotation.inverse() * (p - pose.origin);
@@ -2595,8 +2690,46 @@ fn face_normal(pose: &Pose, p: basil_core::Vec3) -> basil_core::Vec3 {
     pose.rotation * n
 }
 
+/// A new `asset` element with `pose`: numbered after the asset, installed on `today`. `None` if
+/// the scene has no IDs left.
+fn new_element(
+    scene: &Scene,
+    asset: &Asset,
+    pose: Pose,
+    group: Option<GroupId>,
+    today: Timestamp,
+) -> Option<Entity> {
+    let name = (1..=scene.entities().len() + 1)
+        .map(|n| format!("{} {n}", asset.name))
+        .find(|n| !scene.entities().iter().any(|e| e.name == *n))
+        .unwrap_or_default();
+    let mut e = asset.entity(scene.next_entity_id()?, &name, pose);
+    e.group = group;
+    e.lifespan = Lifespan {
+        start: Some(Timestamp(today.0 - today.0.rem_euclid(86_400))),
+        end: None,
+    };
+    Some(e)
+}
+
+/// `e`'s pose at another size, with its lowest point where it was.
+fn resized(e: &Entity, size: basil_core::Vec3) -> Pose {
+    let mut next = e.clone();
+    next.set_pose(Pose { size, ..e.pose() });
+    let lift = e.world_bounds().min.z - next.world_bounds().min.z;
+    Pose {
+        origin: next.origin + basil_core::Vec3::Z * lift,
+        ..next.pose()
+    }
+}
+
 /// A new element about to be placed: a light wash with crisp drafting edges, in `ink`.
 fn preview_box(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3]) {
+    box_outline(s, pose, ink, 0.12, 0.95);
+}
+
+/// A box's edges in `ink`, with a wash over its faces.
+fn box_outline(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3], wash: f32, line: f32) {
     use basil_core::Vec3;
     let h = pose.size * 0.5;
     let corner = |i: usize| {
@@ -2612,7 +2745,9 @@ fn preview_box(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3]) {
         [0, 2, 6, 4],
         [1, 3, 7, 5],
     ] {
-        s.quad(q.map(|i| c[i]), rgba(ink, 0.12));
+        if wash > 0.0 {
+            s.quad(q.map(|i| c[i]), rgba(ink, wash));
+        }
     }
     for (a, b) in [
         (0, 1),
@@ -2628,7 +2763,7 @@ fn preview_box(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3]) {
         (2, 6),
         (3, 7),
     ] {
-        s.line(c[a], c[b], 1.6, rgba(ink, 0.95));
+        s.line(c[a], c[b], 1.6, rgba(ink, line));
     }
 }
 

@@ -571,6 +571,7 @@ dependencies = [
 name = "basil-ifc"
 version = "0.1.0"
 dependencies = [
+ "basil-core",
  "ifc-lite-core",
  "proptest",
  "thiserror 2.0.21",

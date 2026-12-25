@@ -7,17 +7,18 @@
 
 use crate::blueprint::Blueprint;
 use crate::dock::Slot;
+use crate::file::Sample;
 use crate::panel::{Panel, tool_button};
 use crate::sequence::Sequence;
 use crate::ui::{
-    Collapse, Resize, create, document, el, hex, html, on_click, parse_hex, report, set_pressed,
-    splitter, window, with,
+    Collapse, Resize, create, document, el, hex, html, on_click, parse_hex, report, splitter,
+    window, with,
 };
 use basil_core::manipulator::{Axis, Handle};
 use basil_core::{
-    CameraCommand, CameraObservation, Command, Event, InputEvent, Modifiers, MoveFrame, Timestamp,
+    CameraCommand, CameraObservation, Command, Event, InputEvent, Modifiers, MoveFrame,
 };
-use basil_sample::{PROJECT_END, PROJECT_START, SURVEY_OFFSET, reference_project};
+use basil_sample::SURVEY_OFFSET;
 use basil_web::session::describe;
 use basil_web::{Action, Changes, ColorBy, Listener, ViewerOptions, WebViewer};
 use glam::DVec3;
@@ -131,6 +132,14 @@ fn sync_hover(viewer: &WebViewer, panel: &Panel, sequence: &Sequence, blueprint:
     blueprint.sync_hover(id);
 }
 
+/// The windows that float over the view: the three slots, and the bar for designing in words.
+fn floating() -> impl Iterator<Item = HtmlElement> {
+    crate::dock::Slot::ALL
+        .into_iter()
+        .map(|slot| slot.element())
+        .chain([el("design")])
+}
+
 /// The part of the viewport no floating window covers, in viewport px: `[left, top, right,
 /// bottom]`. Each shown window covers the view in from the edge it's docked to (the entity
 /// window from the right, the blackprint from the left, the drawer from the bottom; on a narrow
@@ -138,8 +147,7 @@ fn sync_hover(viewer: &WebViewer, panel: &Panel, sequence: &Sequence, blueprint:
 fn free_area(viewer: &WebViewer) -> [f64; 4] {
     let c = viewer.canvas().get_bounding_client_rect();
     let mut area = [0.0, 0.0, c.width(), c.height()];
-    for slot in crate::dock::Slot::ALL {
-        let e = slot.element();
+    for e in floating() {
         let r = e.get_bounding_client_rect();
         if e.hidden() || r.width() <= 0.0 || r.height() <= 0.0 {
             continue;
@@ -366,18 +374,6 @@ struct Stale {
     poses: Cell<bool>,
 }
 
-/// Load the sample project (groups first: entities reference them) and its site.
-fn load_project(viewer: &WebViewer, offset: DVec3) {
-    let project = reference_project(offset);
-    report(viewer.dispatch(&Command::UpsertGroups {
-        groups: project.groups,
-    }));
-    report(viewer.upsert_entities(project.entities));
-    report(viewer.dispatch(&Command::SetTerrain {
-        terrain: Some(project.terrain),
-    }));
-}
-
 pub async fn run() -> Result<(), String> {
     let canvas: HtmlCanvasElement = el("viewport");
     let viewer = WebViewer::create(canvas, ViewerOptions::default())
@@ -463,8 +459,12 @@ pub async fn run() -> Result<(), String> {
                 blueprint.render();
             }
             if poses && !model {
-                // A scale drag: the editor's size fields follow, without rebuilding it.
-                panel.sync_size();
+                if v.is_editing() {
+                    panel.sync_size();
+                } else {
+                    // A completed translation also changes the read-only position.
+                    panel.render_detail();
+                }
             }
         });
     }
@@ -520,24 +520,22 @@ pub async fn run() -> Result<(), String> {
         });
     }
 
-    // Initial state: late in the schedule (crane still up), three-quarter view, everything framed.
     let offset = Rc::new(Cell::new(DVec3::ZERO));
-    viewer
-        .update(|s| s.set_schedule_range(Some((Timestamp(PROJECT_START), Timestamp(PROJECT_END)))));
-    report(viewer.set_time(Timestamp(
-        PROJECT_START + (PROJECT_END - PROJECT_START) * 4 / 5,
-    )));
-    report(viewer.camera(CameraCommand::LookAt {
-        eye: DVec3::new(38.0, -46.0, 30.0),
-        target: DVec3::new(0.0, 0.0, 6.0),
-    }));
-    load_project(&viewer, offset.get());
-    report(viewer.frame_all());
+    let sample = window()
+        .location()
+        .search()
+        .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query))
+        .ok()
+        .and_then(|params| params.get("sample"));
+    let initial_frame = Sample::named(sample.as_deref())
+        .open(&viewer)
+        .map_err(|e| e.to_string())?;
     sync_view(&viewer);
     panel.update_tools();
     panel.update_history();
 
     let mut listeners = Vec::new();
+    listeners.extend(crate::agent::install(&viewer));
     let perform = |action: Action| {
         let v = viewer.clone();
         move || report(v.perform(&action))
@@ -609,8 +607,8 @@ pub async fn run() -> Result<(), String> {
             sync_details(&v);
         });
         if let Ok(observer) = web_sys::ResizeObserver::new(changed.as_ref().unchecked_ref()) {
-            for slot in crate::dock::Slot::ALL {
-                observer.observe(&slot.element());
+            for window in floating() {
+                observer.observe(&window);
             }
             observer.observe(viewer.canvas());
         }
@@ -618,13 +616,22 @@ pub async fn run() -> Result<(), String> {
         changed.forget();
         // Saved sizes are in place now: frame the model in the part of the view left uncovered.
         sync_insets(&viewer);
-        report(viewer.frame_all());
+        report(viewer.dispatch(&initial_frame));
     }
     listeners.push(on_click("detail-zoom", perform(Action::FrameSelection)));
     listeners.push(on_click("frame-all", perform(Action::FrameAll)));
+    {
+        let (panel, sequence, blueprint) = (panel.clone(), sequence.clone(), blueprint.clone());
+        listeners.extend(crate::file::install(&viewer, offset.clone(), move || {
+            panel.forget_project();
+            sequence.clear_link();
+            blueprint.clear();
+        }));
+    }
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
     listeners.extend(crate::theme::install(&viewer));
+    listeners.push(crate::routes::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
         let v = viewer.clone();
@@ -661,10 +668,7 @@ pub async fn run() -> Result<(), String> {
         let (v, offset) = (viewer.clone(), offset.clone());
         listeners.push(on_click("toggle-coords", move || {
             let utm = offset.get() == DVec3::ZERO;
-            offset.set(if utm { SURVEY_OFFSET } else { DVec3::ZERO });
-            let btn: HtmlElement = el("toggle-coords");
-            btn.set_text_content(Some(if utm { "UTM" } else { "Local" }));
-            set_pressed(&btn, utm);
+            crate::file::set_coords(&offset, utm);
             // Carry the camera along so the view is unchanged; only the coordinates differ.
             let delta = if utm { SURVEY_OFFSET } else { -SURVEY_OFFSET };
             report(v.camera(CameraCommand::Translate {
@@ -771,7 +775,7 @@ fn hotkeys(
                     modifiers: modifiers(&e),
                 });
             }
-            if typing(&e) {
+            if typing(&e) || crate::file::dialog_open() {
                 return;
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
@@ -822,6 +826,11 @@ fn hotkeys(
                 "Escape" => {
                     sequence.clear_link();
                     panel.clear_group();
+                    if crate::file::is_open() {
+                        crate::file::set_open(false);
+                        e.prevent_default();
+                        return;
+                    }
                     if crate::catalog::is_open() {
                         crate::catalog::set_open(false);
                         e.prevent_default();
@@ -860,7 +869,7 @@ fn hotkeys(
                 alt_viewer.input(&InputEvent::KeyUp { code: e.code() });
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
-            if e.code() == "Space" && plain && !typing(&e) {
+            if e.code() == "Space" && plain && !typing(&e) && !crate::file::dialog_open() {
                 e.prevent_default();
             }
         }),
@@ -980,6 +989,27 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 .map_or(JsValue::NULL, |(x, y)| {
                     js_sys::Array::of3(&x.into(), &y.into(), &e.id.0.into()).into()
                 })
+        })
+        .into_js_value(),
+    );
+    // Read the complete service run for route, system and installation assertions.
+    let v = viewer.clone();
+    set(
+        "run",
+        Closure::<dyn Fn(String) -> JsValue>::new(move |name: String| {
+            v.engine()
+                .scene()
+                .entities()
+                .iter()
+                .find(|e| e.name == name)
+                .and_then(|e| {
+                    serde::Serialize::serialize(
+                        e,
+                        &serde_wasm_bindgen::Serializer::json_compatible(),
+                    )
+                    .ok()
+                })
+                .unwrap_or(JsValue::NULL)
         })
         .into_js_value(),
     );
