@@ -215,7 +215,11 @@ struct BoxIn {
 };
 
 struct BoxOut {
-    @builtin(position) clip: vec4<f32>,
+    // Wireframe mode draws faces twice, for their depth and then for their fill, which shows only
+    // where both depths are equal. Without `@invariant` a GPU may work them out a little
+    // differently in each pipeline (Metal does, for a mesh that many elements share), and the
+    // fill has holes.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec3<f32>,
     @location(2) local: vec3<f32>,
