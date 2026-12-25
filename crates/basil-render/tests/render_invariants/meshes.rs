@@ -152,13 +152,194 @@ fn a_mesh_of_a_box_is_filled_like_the_box() {
             frame.edges.clear();
             frame.hidden_edges.clear();
             frame.ghost_edges.clear();
-            r.render(&frame).unwrap();
-            r.read_pixels().unwrap()
+            without_outlines(&mut r, frame)
         };
         let (a, b) = (fills(&boxes), fills(&meshes));
         save(&format!("mesh_boxes_{mode:?}"), &b, W, H);
         assert_images_match(&a, &b, &format!("{mode:?}: boxes drawn as meshes"));
     }
+}
+
+fn without_outlines(r: &mut WgpuRenderer, mut frame: FrameData) -> Vec<u8> {
+    for solids in [&mut frame.boxes, &mut frame.ghosts, &mut frame.glass] {
+        solids.pens.clear();
+    }
+    r.render(&frame).unwrap();
+    r.read_pixels().unwrap()
+}
+
+/// The ink that `e`'s outlines leave at points along the line from `a` to `b`, away from its
+/// ends, looking `across` it (as [`ink_at`]).
+fn ink_along(
+    r: &mut WgpuRenderer,
+    (e, mode): (&Engine, ViewMode),
+    (a, b): ([f64; 3], [f64; 3]),
+    across: (i32, i32),
+) -> Vec<f32> {
+    let options = colored(mode, WALL);
+    let img = draw_with(r, e, &options);
+    let base = without_outlines(r, FrameData::from_engine(e, &options));
+    let (obs, vp) = (e.observe(), e.viewport());
+    (3..=17)
+        .map(|i| DVec3::from(a).lerp(DVec3::from(b), f64::from(i) / 20.0))
+        .map(|p| obs.project_to_screen(p, &vp).unwrap())
+        .map(|(x, y)| ink_at(&img, &base, x, y, across))
+        .collect()
+}
+
+#[test]
+fn meshes_are_outlined_where_their_faces_meet() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = close_up(vec![mesh_entity(1, DOOR, &portal(), WALL)]);
+    // On the front of the wall, y = -0.25. Across a line up the screen is (1, 0).
+    let (upright, level) = ((1, 0), (0, 1));
+    let front = |x: f64, z: f64| [x, -0.25, z];
+    // The pen is light and dry inside the outline, and hidden lines cross here and there, so
+    // single samples vary.
+    let mean = |ink: &[f32]| ink.iter().sum::<f32>() / ink.len() as f32;
+    for mode in ViewMode::ALL {
+        for (what, a, b, across) in [
+            ("left jamb", front(-2.0, 0.0), front(-2.0, 4.0), upright),
+            ("right side", front(4.0, 0.0), front(4.0, 6.0), upright),
+            ("lintel", front(-2.0, 4.0), front(2.0, 4.0), level),
+            ("top", front(-4.0, 6.0), front(4.0, 6.0), level),
+        ] {
+            let ink = ink_along(&mut r, (&e, mode), (a, b), across);
+            assert!(mean(&ink) > 5.0, "{mode:?}: no line at the {what}: {ink:?}");
+        }
+        // Where the wall is cut into triangles, and across the doorway's threshold, where only
+        // its bounds have an edge.
+        for (what, a, b, across) in [
+            ("seam", front(-2.0, 4.0), front(-2.0, 6.0), upright),
+            ("diagonal", front(-4.0, 0.0), front(-2.0, 4.0), upright),
+            ("threshold", front(-1.6, 0.0), front(1.6, 0.0), level),
+        ] {
+            let ink = ink_along(&mut r, (&e, mode), (a, b), across);
+            assert!(
+                mean(&ink) < 2.5,
+                "{mode:?}: there is a line at the {what}: {ink:?}"
+            );
+        }
+    }
+}
+
+/// An upright column 6 m high and 3 m across, with 24 sides.
+fn column() -> Mesh {
+    let ring = |z: f32| {
+        (0..24).map(move |i| {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+            [1.5 * a.cos(), 1.5 * a.sin(), z]
+        })
+    };
+    let ends = [[0.0, 0.0, -3.0], [0.0, 0.0, 3.0]];
+    let positions = ring(-3.0).chain(ring(3.0)).chain(ends).collect();
+    let triangles = (0..24u32)
+        .flat_map(|i| {
+            let j = (i + 1) % 24;
+            let (a, b, c, d) = (i, j, j + 24, i + 24);
+            [[a, b, c], [a, c, d], [48, b, a], [49, d, c]]
+        })
+        .collect();
+    Mesh::new(positions, triangles).unwrap()
+}
+
+#[test]
+fn a_column_is_outlined_by_its_silhouette() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = close_up(vec![mesh_entity(1, DOOR, &column(), WALL)]);
+    for mode in ViewMode::ALL {
+        let options = colored(mode, WALL);
+        let img = draw_with(&mut r, &e, &options);
+        let base = without_outlines(&mut r, FrameData::from_engine(&e, &options));
+        save(&format!("mesh_column_{mode:?}"), &img, W, H);
+        // Across the middle of the column: a line on each side, and none of its 24 sides' edges.
+        let inked: Vec<u32> = (0..W)
+            .filter(|x| {
+                let at = |img| luminance(pixel(img, W, *x, H / 2));
+                at(&base) - at(&img) > 12.0
+            })
+            .collect();
+        let lines = inked.chunk_by(|a, b| b - a <= 2).count();
+        assert_eq!(lines, 2, "{mode:?}: ink at {inked:?}");
+    }
+}
+
+#[test]
+fn a_side_in_pieces_is_one_line() {
+    let Some(mut r) = renderer(W, H) else { return };
+    // A sheet whose left side has a corner every meter, seen from straight ahead.
+    let left = (0..=8).map(|i| [-3.0, 0.0, i as f32 - 4.0]);
+    let positions = left.chain([[3.0, 0.0, -4.0], [3.0, 0.0, 4.0]]).collect();
+    let mut triangles: Vec<_> = (0..8).map(|i| [i, 9, i + 1]).collect();
+    triangles.push([8, 9, 10]);
+    let sheet = Mesh::new(positions, triangles).unwrap();
+    for id in 1..=8 {
+        let mut e = engine(DVec3::ZERO, vec![mesh_entity(id, DOOR, &sheet, WALL)]);
+        let command = CameraCommand::LookAt {
+            eye: DVec3::new(0.0, -14.0, 3.0),
+            target: DOOR,
+        };
+        e.dispatch(&Command::Camera { command }).unwrap();
+        let options = colored(ViewMode::Inspect, WALL);
+        let img = draw_with(&mut r, &e, &options);
+        let base = without_outlines(&mut r, FrameData::from_engine(&e, &options));
+        let (obs, vp) = (e.observe(), e.viewport());
+        let [top, bottom] = [6.0, 0.0].map(|z| {
+            let p = DVec3::new(-3.0, 0.0, z);
+            obs.project_to_screen(p, &vp).unwrap()
+        });
+        // The middle of the ink in each row of pixels.
+        let middles: Vec<f32> = (top.1 as u32 + 6..bottom.1 as u32 - 6)
+            .map(|y| {
+                let (mut ink, mut moment) = (0.0, 0.0);
+                for x in top.0 as u32 - 6..=top.0 as u32 + 6 {
+                    let at = |img| luminance(pixel(img, W, x, y));
+                    let dark = (at(&base) - at(&img)).max(0.0);
+                    ink += dark;
+                    moment += dark * x as f32;
+                }
+                moment / ink
+            })
+            .collect();
+        let jump = middles
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            jump < 0.3,
+            "sheet {id}: the line jumps {jump} px: {middles:?}"
+        );
+    }
+}
+
+#[test]
+fn outlines_hold_still_as_the_camera_moves() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let look = |nudge: f64| {
+        let mut e = engine(
+            DVec3::ZERO,
+            vec![
+                mesh_entity(1, DOOR, &portal(), WALL),
+                mesh_entity(2, DVec3::new(-6.0, 5.0, 3.0), &column(), WALL),
+            ],
+        );
+        let command = CameraCommand::LookAt {
+            eye: DVec3::new(9.0 + nudge, -12.0, 7.0),
+            target: DVec3::new(0.0, 0.0, 2.0),
+        };
+        e.dispatch(&Command::Camera { command }).unwrap();
+        e
+    };
+    for mode in ViewMode::ALL {
+        let a = draw_with(&mut r, &look(0.0), &colored(mode, WALL));
+        let b = draw_with(&mut r, &look(1e-4), &colored(mode, WALL));
+        assert_images_match(&a, &b, &format!("{mode:?}: the camera moved 0.1 mm"));
+    }
+}
+
+#[test]
+pub fn ren_015_hidden_lines_of_meshes() {
+    hidden_lines("mesh_hidden_lines", as_mesh);
 }
 
 #[test]
@@ -190,11 +371,11 @@ fn meshes_cast_and_receive_shadows() {
     let lit = close_up(vec![wall.clone()]);
     let img = draw_mode(&mut r, &lit, ViewMode::Render, false);
     save("mesh_shadow", &img, W, H);
-    // On the ground behind the wall: where the sun comes through the doorway, and where the
-    // lintel blocks it.
+    // On the ground behind the wall, clear of the wall itself on screen: where the sun comes
+    // through the doorway, and where the lintel blocks it.
     let ground = |on_wall: DVec3| on_wall - sun * (on_wall.z / sun.z);
-    let sunny = patch_at(&img, &lit, ground(DVec3::new(0.0, 0.0, 2.0)));
-    let shaded = patch_at(&img, &lit, ground(DVec3::new(-1.0, 0.0, 5.0)));
+    let sunny = patch_at(&img, &lit, ground(DVec3::new(-0.5, 0.0, 2.0)));
+    let shaded = patch_at(&img, &lit, ground(DVec3::new(1.0, 0.0, 5.0)));
     assert!(
         shaded + 20.0 < sunny,
         "the lintel's shadow ({shaded:.0}) is darker than the sun through the doorway ({sunny:.0})"

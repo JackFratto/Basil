@@ -5,14 +5,16 @@
 //! drawn in one go: each vertex names its element, and the shader looks up where that element is
 //! and how it looks in a table (a texture, since WebGL2 has no storage buffers) that is written
 //! every frame. An element that isn't drawn is marked so in the table, and its triangles
-//! collapse.
+//! collapse. Outlines work the same way: a merged buffer holds the edges of its shapes, each one
+//! drawn as an instance of a stroke.
 //!
 //! Merging takes a copy of the triangles for each use, so a shape with many vertices in all its
 //! uses together gets buffers of its own and is drawn with instancing. So does see-through
 //! glass, which is blended in order of distance.
 
+use crate::edges::Edge;
 use crate::mesh::{SolidVertex, Surface};
-use crate::{BoxInstance, FrameData, Solids};
+use crate::{BoxInstance, FrameData, MeshPen, Solids};
 use basil_core::Mesh;
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -24,6 +26,7 @@ const MERGED_VERTICES: usize = 4096;
 /// The size of a merged buffer. A shape larger than this gets one to itself.
 const CHUNK_VERTICES: usize = 1 << 16;
 const CHUNK_INDICES: usize = 3 << 16;
+const CHUNK_EDGES: usize = 3 << 14;
 /// Elements in a row of the table (as in `shaders.wgsl`).
 const ROW: usize = 256;
 /// Texels that hold one element.
@@ -46,6 +49,14 @@ pub(super) struct MergedVertex {
     element: u32,
 }
 
+/// An edge in a merged buffer.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct MergedEdge {
+    edge: Edge,
+    element: u32,
+}
+
 /// An element in the table.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -53,6 +64,7 @@ struct Element {
     instance: BoxInstance,
     /// 0 when it isn't drawn, or one more than its [`Set`].
     set: f32,
+    pen: MeshPen,
 }
 
 /// A shape's own buffers.
@@ -60,6 +72,10 @@ struct Buffers {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
+    /// Four corners of a stroke for each edge, and their triangles.
+    edges: wgpu::Buffer,
+    edge_indices: wgpu::Buffer,
+    edge_count: u32,
 }
 
 /// A copy of a shape in a merged buffer.
@@ -79,44 +95,43 @@ struct Shape {
     placed: usize,
 }
 
-/// Many shapes in one pair of buffers.
-struct Chunk {
+/// Many shapes in one set of buffers.
+pub(super) struct Chunk {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     vertex_count: usize,
     index_count: usize,
+    edges: wgpu::Buffer,
+    edge_count: usize,
     vertex_capacity: usize,
     index_capacity: usize,
+    edge_capacity: usize,
     /// Added in this frame, and not uploaded yet.
     new_vertices: Vec<MergedVertex>,
     new_indices: Vec<u32>,
+    new_edges: Vec<MergedEdge>,
     /// Whether anything in it is drawn as [`Set::Opaque`], and as [`Set::Ghosts`].
     drawn: [bool; 2],
 }
 
-/// Buffers ready to draw, once a pipeline is set.
-pub(super) struct Draw<'a> {
-    vertices: &'a wgpu::Buffer,
-    indices: &'a wgpu::Buffer,
-    count: u32,
+/// Instances drawn by themselves.
+pub(super) struct Direct {
+    /// The shape's [`Mesh::data_id`], or `None` for boxes.
+    pub shape: Option<usize>,
+    /// Where they are among the set's instances.
+    pub instances: Range<u32>,
+    /// Where the first of them is in [`Shapes::loose`], if they are meshes.
+    loose: u32,
 }
-
-impl Draw<'_> {
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: Range<u32>) {
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.count, 0, instances);
-    }
-}
-
-/// Instances drawn by themselves: boxes (`None`), or a shape by its [`Mesh::data_id`].
-type Direct = (Option<usize>, Range<u32>);
 
 pub(super) struct Shapes {
     /// By [`Mesh::data_id`].
     by_id: HashMap<usize, Shape>,
     chunks: Vec<Chunk>,
+    /// The elements that merged copies name: each keeps its row of the table between frames.
     elements: Vec<Element>,
+    /// The other meshes in this frame. Their rows come after those.
+    loose: Vec<Element>,
     table: wgpu::Texture,
     most_elements: usize,
     /// Vertices in the chunks, and those of shapes that are gone.
@@ -132,6 +147,7 @@ impl Shapes {
             by_id: HashMap::new(),
             chunks: Vec::new(),
             elements: Vec::new(),
+            loose: Vec::new(),
             table: table(device, 1),
             most_elements: device.limits().max_texture_dimension_2d as usize * ROW,
             merged: 0,
@@ -161,6 +177,7 @@ impl Shapes {
         for chunk in &mut self.chunks {
             chunk.drawn = [false; 2];
         }
+        self.loose.clear();
         self.direct = [
             self.place(device, &frame.boxes, Set::Opaque),
             self.place(device, &frame.ghosts, Set::Ghosts),
@@ -224,9 +241,18 @@ impl Shapes {
             let instances = first..first + run.count;
             first = instances.end;
             let Some(mesh) = &run.mesh else {
-                direct.push((None, instances));
+                direct.push(Direct {
+                    shape: None,
+                    instances,
+                    loose: 0,
+                });
                 continue;
             };
+            let elements = instances.clone().map(|i| Element {
+                instance: solids[i as usize],
+                set: f32::from(set as u8) + 1.0,
+                pen: solids.pens.get(i as usize).copied().unwrap_or_default(),
+            });
             let id = mesh.data_id();
             let shape = self
                 .by_id
@@ -250,7 +276,12 @@ impl Shapes {
                     let surface = surface.unwrap_or_else(|| Surface::build(mesh));
                     shape.own = Some(Buffers::new(device, &surface));
                 }
-                direct.push((Some(id), instances));
+                direct.push(Direct {
+                    shape: Some(id),
+                    instances: instances.clone(),
+                    loose: self.loose.len() as u32,
+                });
+                self.loose.extend(elements);
                 continue;
             }
             if missing > 0 {
@@ -263,13 +294,10 @@ impl Shapes {
                     self.merged += vertices;
                 }
             }
-            for instance in &solids[instances.start as usize..instances.end as usize] {
+            for element in elements {
                 let copy = &shape.copies[shape.placed];
                 shape.placed += 1;
-                self.elements[copy.element] = Element {
-                    instance: *instance,
-                    set: set as u8 as f32 + 1.0,
-                };
+                self.elements[copy.element] = element;
                 self.chunks[copy.chunk].drawn[set as usize] = true;
             }
         }
@@ -277,6 +305,10 @@ impl Shapes {
     }
 
     fn upload_table(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        // The loose elements follow the kept ones, for this frame only.
+        let kept = self.elements.len();
+        self.elements.extend_from_slice(&self.loose);
+        self.elements.truncate(self.most_elements);
         if self.elements.is_empty() {
             return false;
         }
@@ -286,8 +318,7 @@ impl Shapes {
             let height = rows.next_power_of_two().min(self.most_elements / ROW);
             self.table = table(device, height as u32);
         }
-        // Whole rows are written. The rest of the last one is padding, not elements.
-        let used = self.elements.len();
+        // Whole rows are written, so the last one is padded.
         self.elements.resize(rows * ROW, Element::zeroed());
         queue.write_texture(
             self.table.as_image_copy(),
@@ -303,7 +334,7 @@ impl Shapes {
                 depth_or_array_layers: 1,
             },
         );
-        self.elements.truncate(used);
+        self.elements.truncate(kept);
         replace
     }
 
@@ -312,24 +343,37 @@ impl Shapes {
         &self.direct[set as usize]
     }
 
-    /// The buffers of a shape in [`Shapes::direct`].
-    pub fn own(&self, id: usize) -> Option<Draw<'_>> {
-        let own = self.by_id.get(&id)?.own.as_ref()?;
-        Some(Draw {
-            vertices: &own.vertices,
-            indices: &own.indices,
-            count: own.count,
-        })
+    /// Draws a shape's triangles for `instances` of the instance buffer.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, shape: usize, instances: Range<u32>) {
+        if let Some(own) = self.own(shape) {
+            pass.set_vertex_buffer(0, own.vertices.slice(..));
+            pass.set_index_buffer(own.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..own.count, 0, instances);
+        }
+    }
+
+    /// Draws the edges of the meshes in `direct`.
+    pub fn draw_edges(&self, pass: &mut wgpu::RenderPass<'_>, direct: &Direct) {
+        if let Some(own) = direct.shape.and_then(|id| self.own(id))
+            && own.edge_count > 0
+        {
+            // The shader finds an instance's element by its number.
+            let first = self.elements.len() as u32 + direct.loose;
+            let count = direct.instances.end - direct.instances.start;
+            pass.set_vertex_buffer(0, own.edges.slice(..));
+            pass.set_index_buffer(own.edge_indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..own.edge_count * 6, 0, first..first + count);
+        }
+    }
+
+    fn own(&self, shape: usize) -> Option<&Buffers> {
+        self.by_id.get(&shape)?.own.as_ref()
     }
 
     /// The merged buffers with something of `set` in them.
-    pub fn merged(&self, set: Set) -> impl Iterator<Item = Draw<'_>> {
+    pub fn merged(&self, set: Set) -> impl Iterator<Item = &Chunk> {
         let drawn = move |c: &&Chunk| c.drawn.get(set as usize).is_some_and(|drawn| *drawn);
-        self.chunks.iter().filter(drawn).map(|c| Draw {
-            vertices: &c.vertices,
-            indices: &c.indices,
-            count: c.index_count as u32,
-        })
+        self.chunks.iter().filter(drawn)
     }
 }
 
@@ -359,6 +403,10 @@ impl Buffers {
                 usage,
             })
         };
+        let strokes: Vec<Edge> = surface.edges.iter().flat_map(|e| [*e; 4]).collect();
+        let stroke_indices: Vec<[u32; 6]> = (0..surface.edges.len() as u32)
+            .map(|i| [0, 1, 2, 0, 2, 3].map(|corner| i * 4 + corner))
+            .collect();
         Buffers {
             vertices: buffer(
                 "mesh vertices",
@@ -371,19 +419,25 @@ impl Buffers {
                 wgpu::BufferUsages::INDEX,
             ),
             count: surface.indices.len() as u32,
+            edges: buffer(
+                "mesh edges",
+                bytemuck::cast_slice(&strokes),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            edge_indices: buffer(
+                "mesh edge indices",
+                bytemuck::cast_slice(&stroke_indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            edge_count: surface.edges.len() as u32,
         }
     }
 }
 
 /// Adds a copy of `surface` to the last chunk, or to a new one if it doesn't fit. Returns which.
 fn add(chunks: &mut Vec<Chunk>, device: &wgpu::Device, surface: &Surface, element: u32) -> usize {
-    let (vertices, indices) = (surface.vertices.len(), surface.indices.len());
-    if !chunks.last().is_some_and(|c| c.fits(vertices, indices)) {
-        chunks.push(Chunk::new(
-            device,
-            vertices.max(CHUNK_VERTICES),
-            indices.max(CHUNK_INDICES),
-        ));
+    if !chunks.last().is_some_and(|c| c.fits(surface)) {
+        chunks.push(Chunk::new(device, surface));
     }
     let last = chunks.len() - 1;
     let chunk = &mut chunks[last];
@@ -398,13 +452,23 @@ fn add(chunks: &mut Vec<Chunk>, device: &wgpu::Device, surface: &Surface, elemen
     chunk
         .new_indices
         .extend(surface.indices.iter().map(|i| i + base));
-    chunk.vertex_count += vertices;
-    chunk.index_count += indices;
+    let edge = |edge: &Edge| MergedEdge {
+        edge: *edge,
+        element,
+    };
+    chunk.new_edges.extend(surface.edges.iter().map(edge));
+    chunk.vertex_count += surface.vertices.len();
+    chunk.index_count += surface.indices.len();
+    chunk.edge_count += surface.edges.len();
     last
 }
 
 impl Chunk {
-    fn new(device: &wgpu::Device, vertex_capacity: usize, index_capacity: usize) -> Chunk {
+    /// A chunk with room for `first`, and usually for much more.
+    fn new(device: &wgpu::Device, first: &Surface) -> Chunk {
+        let vertex_capacity = first.vertices.len().max(CHUNK_VERTICES);
+        let index_capacity = first.indices.len().max(CHUNK_INDICES);
+        let edge_capacity = first.edges.len().max(CHUNK_EDGES);
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -424,19 +488,43 @@ impl Chunk {
                 index_capacity * size_of::<u32>(),
                 wgpu::BufferUsages::INDEX,
             ),
+            edges: buffer(
+                "merged mesh edges",
+                edge_capacity * size_of::<MergedEdge>(),
+                wgpu::BufferUsages::VERTEX,
+            ),
             vertex_count: 0,
             index_count: 0,
+            edge_count: 0,
             vertex_capacity,
             index_capacity,
+            edge_capacity,
             new_vertices: Vec::new(),
             new_indices: Vec::new(),
+            new_edges: Vec::new(),
             drawn: [false; 2],
         }
     }
 
-    fn fits(&self, vertices: usize, indices: usize) -> bool {
-        self.vertex_count + vertices <= self.vertex_capacity
-            && self.index_count + indices <= self.index_capacity
+    fn fits(&self, surface: &Surface) -> bool {
+        self.vertex_count + surface.vertices.len() <= self.vertex_capacity
+            && self.index_count + surface.indices.len() <= self.index_capacity
+            && self.edge_count + surface.edges.len() <= self.edge_capacity
+    }
+
+    /// Draws the triangles of every shape in it.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.index_count as u32, 0, 0..1);
+    }
+
+    /// Draws the edges of every shape in it.
+    pub fn draw_edges(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.edge_count > 0 {
+            pass.set_vertex_buffer(0, self.edges.slice(..));
+            pass.draw(0..6, 0..self.edge_count as u32);
+        }
     }
 
     fn upload(&mut self, queue: &wgpu::Queue) {
@@ -445,6 +533,7 @@ impl Chunk {
         }
         let vertices = std::mem::take(&mut self.new_vertices);
         let indices = std::mem::take(&mut self.new_indices);
+        let edges = std::mem::take(&mut self.new_edges);
         let offset = (self.vertex_count - vertices.len()) * size_of::<MergedVertex>();
         queue.write_buffer(
             &self.vertices,
@@ -453,5 +542,9 @@ impl Chunk {
         );
         let offset = (self.index_count - indices.len()) * size_of::<u32>();
         queue.write_buffer(&self.indices, offset as u64, bytemuck::cast_slice(&indices));
+        if !edges.is_empty() {
+            let offset = (self.edge_count - edges.len()) * size_of::<MergedEdge>();
+            queue.write_buffer(&self.edges, offset as u64, bytemuck::cast_slice(&edges));
+        }
     }
 }

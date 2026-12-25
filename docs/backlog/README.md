@@ -164,7 +164,7 @@ sets it to `Done`.
 | [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Done (#23) |
 | [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Done (#23) |
 | [MESH-04](mesh.md) | Render meshes in every view mode | spec-change | M | MESH-02 | Done (#26) |
-| [MESH-05](mesh.md) | Draw mesh outlines in the paper style | agent-ready | M | MESH-04 | Todo |
+| [MESH-05](mesh.md) | Draw mesh outlines in the paper style | agent-ready | M | MESH-04 | Done (#26) |
 | [MESH-06](mesh.md) | Show mesh dimensions with Alt | agent-ready | S | MESH-02 | Done (#23) |
 | [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Done (#23) |
 | [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Done (#23) |

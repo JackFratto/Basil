@@ -75,7 +75,8 @@ simply share one instanced draw. Terrain already shows the pattern to follow: an
    edges), and drop edges inside flat faces. Each keeps its two face normals, and the vertex
    shader decides what shows. No per-edge CPU work each frame.
 6. **Drag-select and the selection outline use bounds at first.** Clicking and hovering use
-   triangles. MESH-05 replaces the selection outline with the mesh's own silhouette.
+   triangles. Since MESH-05 the selection outline is the convex hull of the mesh's own points,
+   which is what REN-006 says for every element. A mesh partly behind the viewer keeps its bounds.
 
 **Budget at 20,000 elements,** in Chrome at 1920 × 1080: 33.34 ms for the whole frame, of which
 at most 8 ms is building `FrameData`. MESH-10 records the hardware. A model that mixes in many

@@ -74,7 +74,7 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | [USR](backlog/users.md) Study project teams | Evidence about layout, fit and sequence | All | Interview architects and observe a café review with trades |
 | [LAYOUT](backlog/layout.md) Assemble a building | Place components and sketch services manually or by agent | Proposed | Build the café sample and replay the counter move |
 | [FAC](backlog/factory.md) Factory groundwork | Agents can work faster and more safely | All | Require CI before merging (FAC-01). Architecture and license checks landed in #5 |
-| [MESH](backlog/mesh.md) Mesh geometry | Meshes are drawn, picked, moved, snapped and saved, with their bounds outlined. It is the long pole: IFC and terrain draw through it | 1, 3 | Outline meshes |
+| [MESH](backlog/mesh.md) Mesh geometry | Meshes are drawn and outlined, picked, moved, snapped and saved. It is the long pole: IFC and terrain draw through it | 1, 3 | Draw meshes on blackprints |
 | [SAVE](backlog/save.md) Projects that persist | Work that survives a reload | 2 | Decide the file format |
 | [IFC](backlog/ifc.md) Open the project model | Their own building | 1, 6 | Product listing landed in #7. Check identity across exports and read storeys |
 | [SITE](backlog/site.md) Put it on its site | The building on its land | 3 | Store the project's location, then light it with the real sun. Terrain waits on the first input (the [terrain plan](plans/active/terrain-and-survey.md)) |

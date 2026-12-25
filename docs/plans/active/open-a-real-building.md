@@ -148,8 +148,8 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
 1. **Draw meshes (MESH-04).** Done. `basil-render`: upload each shape once, draw repeats as instances,
    in every mode, with shadows, coloring, ghosts and glass. Test: the first invariant, and REN-016
    and REN-018 with meshes.
-2. **Outline meshes (MESH-05),** after the merging in step 3. The mesh plan's decision 5: edges
-   prepared once and chosen in the vertex shader. Test: a flat wall shows no diagonals, a cylinder shows its silhouette, and
+2. **Outline meshes (MESH-05),** after the merging in step 3. Done. The mesh plan's decision 5:
+   edges prepared once and chosen in the vertex shader. Test: a flat wall shows no diagonals, a cylinder shows its silhouette, and
    nothing shimmers as the camera moves.
 3. **Hold the frame budget (MESH-10).** Merge shapes used once or a few times into large buffers,
    where each vertex names its element and the shader looks up that element's pose and color. Shapes

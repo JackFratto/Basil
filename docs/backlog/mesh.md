@@ -7,7 +7,7 @@ pole for IFC (promise 1) and survey import (promise 3). The [café walkthrough](
 uses the existing boxes and can proceed independently.
 
 The tasks after MESH-01 follow the [mesh geometry plan](../plans/active/mesh-geometry.md). Meshes
-draw as themselves since MESH-04, with their bounds outlined until MESH-05.
+draw as themselves since MESH-04, with ink outlines since MESH-05.
 
 ```mermaid
 graph TD

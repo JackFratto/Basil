@@ -7,6 +7,7 @@
 //! - [`WgpuRenderer`]: the wgpu backend (WebGL2 in browsers today; WebGPU, Metal, Vulkan, and
 //!   DX12 available through the same code).
 
+mod edges;
 mod frame;
 mod mesh;
 mod wgpu_backend;
@@ -14,9 +15,9 @@ mod wgpu_backend;
 pub use frame::{
     ANNOTATION_COLOR, AnnotationLine, BoxInstance, CONTOUR_INTERVAL, ColorBy, DEFAULT_SURFACE,
     FrameData, FrameOptions, GROUP_COLOR, GridParams, HIGHLIGHT_COLOR, HIGHLIGHT_PX, HullOverlay,
-    INDEX_CONTOUR_INTERVAL, INK_COLOR, LineInstance, MarkerParams, OverlayBox, PAPER_COLOR,
-    SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw, TerrainMesh,
-    TerrainVertex, ViewMode, WIRE_COLOR, hull_outline,
+    INDEX_CONTOUR_INTERVAL, INK_COLOR, LineInstance, MarkerParams, MeshPen, OverlayBox,
+    PAPER_COLOR, SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw,
+    TerrainMesh, TerrainVertex, ViewMode, WIRE_COLOR, hull_outline,
 };
 pub use wgpu_backend::{PixelLayout, RenderError, WgpuRenderer};
 

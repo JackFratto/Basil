@@ -6,7 +6,7 @@ mod shapes;
 use crate::mesh::SolidVertex;
 use crate::{FrameData, Renderer, ViewMode};
 use bytemuck::{Pod, Zeroable};
-use shapes::{MergedVertex, Set, Shapes};
+use shapes::{MergedEdge, MergedVertex, Set, Shapes};
 use wgpu::util::DeviceExt;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -64,6 +64,7 @@ struct Globals {
     scene: [f32; 4],
     paper: [f32; 4],
     hull: [f32; 4],
+    hidden_pen: [f32; 4],
     terrain_a: [f32; 4],
     terrain_b: [f32; 4],
     terrain_c: [f32; 4],
@@ -134,12 +135,25 @@ struct Pipelines {
     lines: wgpu::RenderPipeline,
     /// Ink strokes where hidden behind geometry (wireframe hidden lines).
     lines_hidden: wgpu::RenderPipeline,
+    /// The edges of meshes, where visible.
+    outlines: OutlinePipelines,
+    ghost_outlines: OutlinePipelines,
+    /// The edges of meshes, where hidden.
+    outlines_hidden: OutlinePipelines,
     /// Ink strokes on top of everything (annotations).
     lines_top: wgpu::RenderPipeline,
     /// A translucent hull over everything (selected group).
     hull: wgpu::RenderPipeline,
     /// Flat overlay triangles (tool handles, snap markers), last and on top.
     sketch: wgpu::RenderPipeline,
+}
+
+/// The pipelines that draw the edges of one kind of mesh.
+struct OutlinePipelines {
+    /// For meshes with buffers of their own.
+    meshes: wgpu::RenderPipeline,
+    /// For meshes in merged buffers.
+    merged: wgpu::RenderPipeline,
 }
 
 /// Vertex inputs of a pipeline.
@@ -151,6 +165,10 @@ enum Inputs {
     Boxes,
     /// `MergedVertex`es: many meshes, each vertex naming its element.
     Merged,
+    /// `Edge`s, one for each corner of a stroke. The instance index is the element's.
+    MeshEdges,
+    /// `MergedEdge`s (quad corners from the vertex index).
+    MergedEdges,
     /// `LineInstance`s (quad corners from the vertex index).
     Lines,
     /// Plain triangle positions (the hull overlay).
@@ -528,6 +546,20 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &merged_attrs,
         })];
+        let edge_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x4,
+            5 => Uint32
+        ];
+        let edge_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::edges::Edge>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &edge_attrs[..5],
+        })];
+        let merged_edge_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<MergedEdge>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &edge_attrs,
+        })];
         let box_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SolidVertex>() as u64,
@@ -576,6 +608,8 @@ impl WgpuRenderer {
                         Inputs::None => &[],
                         Inputs::Boxes => &box_buffers,
                         Inputs::Merged => &merged_buffers,
+                        Inputs::MeshEdges => &edge_buffers,
+                        Inputs::MergedEdges => &merged_edge_buffers,
                         Inputs::Lines => &line_buffers,
                         Inputs::Positions => &position_buffers,
                         Inputs::Sketch => &sketch_buffers,
@@ -654,6 +688,18 @@ impl WgpuRenderer {
             blend,
             depth_compare,
             ..spec(label, "vs_line", "fs_line")
+        };
+        let outlines = |depth_compare, mesh_vs, merged_vs| OutlinePipelines {
+            meshes: make(PipelineSpec {
+                vs: mesh_vs,
+                inputs: Inputs::MeshEdges,
+                ..line("mesh ink", depth_compare)
+            }),
+            merged: make(PipelineSpec {
+                vs: merged_vs,
+                inputs: Inputs::MergedEdges,
+                ..line("merged mesh ink", depth_compare)
+            }),
         };
         let pipelines = Pipelines {
             boxes: opaque(PipelineSpec {
@@ -758,6 +804,21 @@ impl WgpuRenderer {
             }),
             lines: make(line("ink", wgpu::CompareFunction::LessEqual)),
             lines_hidden: make(line("hidden ink", wgpu::CompareFunction::Greater)),
+            outlines: outlines(
+                wgpu::CompareFunction::LessEqual,
+                "vs_mesh_edge",
+                "vs_merged_edge",
+            ),
+            ghost_outlines: outlines(
+                wgpu::CompareFunction::LessEqual,
+                "vs_mesh_edge",
+                "vs_merged_ghost_edge",
+            ),
+            outlines_hidden: outlines(
+                wgpu::CompareFunction::Greater,
+                "vs_mesh_hidden_edge",
+                "vs_merged_hidden_edge",
+            ),
             lines_top: make(line("annotation ink", wgpu::CompareFunction::Always)),
             hull: make(PipelineSpec {
                 inputs: Inputs::Positions,
@@ -992,6 +1053,7 @@ impl WgpuRenderer {
                 1.0,
             ],
             hull: frame.hull_color,
+            hidden_pen: crate::frame::HIDDEN_PEN,
             terrain_a: frame
                 .terrain
                 .as_ref()
@@ -1222,6 +1284,11 @@ impl WgpuRenderer {
                 pass.set_vertex_buffer(0, self.line_buf.slice(..line_bytes));
                 pass.draw(0..6, range);
             };
+            // The edges of the meshes that exist now, see-through or not.
+            let outlines = |pass: &mut wgpu::RenderPass<'_>, pipelines: &OutlinePipelines| {
+                self.draw_outlines(pass, pipelines, Set::Opaque);
+                self.draw_outlines(pass, pipelines, Set::Glass);
+            };
             let grid = |pass: &mut wgpu::RenderPass<'_>| {
                 if frame.grid.is_some() {
                     pass.set_pipeline(&p.grid);
@@ -1249,7 +1316,9 @@ impl WgpuRenderer {
                     grid(&mut pass);
                     solid(&mut pass, &p.ghosts, Set::Ghosts, n);
                     strokes(&mut pass, &p.lines, ghost_edges);
+                    self.draw_outlines(&mut pass, &p.ghost_outlines, Set::Ghosts);
                     strokes(&mut pass, &p.lines, edges);
+                    outlines(&mut pass, &p.outlines);
                 }
                 ViewMode::Render => {
                     pass.set_bind_group(1, &self.shadow_bind_group, &[]);
@@ -1260,6 +1329,7 @@ impl WgpuRenderer {
                     }
                     solid(&mut pass, &p.lit, Set::Opaque, 0);
                     strokes(&mut pass, &p.lines, edges);
+                    outlines(&mut pass, &p.outlines);
                 }
                 ViewMode::Wireframe => {
                     // X-ray: the grid shows through everything.
@@ -1268,7 +1338,9 @@ impl WgpuRenderer {
                     solid(&mut pass, &p.depth, Set::Opaque, 0);
                     solid(&mut pass, &p.fill, Set::Opaque, 0);
                     strokes(&mut pass, &p.lines_hidden, hidden_edges);
+                    outlines(&mut pass, &p.outlines_hidden);
                     strokes(&mut pass, &p.lines, edges);
+                    outlines(&mut pass, &p.outlines);
                 }
             }
             // Glass over everything opaque and every outline (which shows through it, tinted).
@@ -1314,14 +1386,14 @@ impl WgpuRenderer {
         first: usize,
     ) {
         let count = || self.draws.set(self.draws.get() + 1);
-        for (shape, instances) in self.shapes.direct(set) {
-            let instances = instances.start + first as u32..instances.end + first as u32;
-            if let Some(own) = shape.and_then(|id| self.shapes.own(id)) {
-                count();
+        for run in self.shapes.direct(set) {
+            let first = first as u32;
+            let instances = run.instances.start + first..run.instances.end + first;
+            count();
+            if let Some(shape) = run.shape {
                 pass.set_pipeline(&pipelines.meshes);
-                own.draw(pass, instances);
-            } else if shape.is_none() {
-                count();
+                self.shapes.draw(pass, shape, instances);
+            } else {
                 pass.set_pipeline(&pipelines.boxes);
                 pass.set_vertex_buffer(0, self.cube_vb.slice(..));
                 pass.set_index_buffer(self.cube_ib.slice(..), wgpu::IndexFormat::Uint16);
@@ -1332,8 +1404,28 @@ impl WgpuRenderer {
             pass.set_pipeline(pipeline);
             for chunk in self.shapes.merged(set) {
                 count();
-                chunk.draw(pass, 0..1);
+                chunk.draw(pass);
             }
+        }
+    }
+
+    /// Draws the edges of the meshes in a [`Set`].
+    fn draw_outlines(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &OutlinePipelines,
+        set: Set,
+    ) {
+        let count = || self.draws.set(self.draws.get() + 1);
+        pass.set_pipeline(&pipelines.meshes);
+        for run in self.shapes.direct(set).iter().filter(|r| r.shape.is_some()) {
+            count();
+            self.shapes.draw_edges(pass, run);
+        }
+        pass.set_pipeline(&pipelines.merged);
+        for chunk in self.shapes.merged(set) {
+            count();
+            chunk.draw_edges(pass);
         }
     }
 

@@ -9,9 +9,9 @@ use basil_core::{
     CameraModel, CameraObservation, Engine, Entity, EntityId, Geometry, Mesh, Pose, Viewport, props,
 };
 use bytemuck::{Pod, Zeroable};
-use glam::{DMat4, DQuat, DVec3, Mat3, Mat4, Quat, Vec3};
+use glam::{DMat4, DQuat, DVec2, DVec3, Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use ts_rs::TS;
 
@@ -169,6 +169,27 @@ pub struct BoxInstance {
     pub extra: [f32; 4],
 }
 
+/// How a mesh's edges are drawn. The renderer finds the edges; a box's strokes are in
+/// [`FrameData::edges`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct MeshPen {
+    /// sRGB color and opacity.
+    pub color: [f32; 4],
+    /// Widths of outlines, and of edges inside them (logical px).
+    pub silhouette: f32,
+    pub crease: f32,
+    /// How far strokes may run past a corner (logical px).
+    pub overshoot: f32,
+    /// Dash period (logical px). 0 = solid.
+    pub dash: f32,
+    /// Opacity kept on the smallest features.
+    pub faint: f32,
+    /// 1 to draw the edges on the far side too.
+    pub far_edges: f32,
+    pub unused: [f32; 2],
+}
+
 /// Boxes and meshes, in drawing order. It reads as a slice of its instances.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Solids {
@@ -176,6 +197,8 @@ pub struct Solids {
     pub instances: Vec<BoxInstance>,
     /// The instances' shapes: each run takes the next `count` of them.
     pub runs: Vec<ShapeRun>,
+    /// How each instance is outlined, if it is a mesh. Empty for no outlines.
+    pub pens: Vec<MeshPen>,
 }
 
 /// Consecutive instances of one shape, drawn together.
@@ -192,6 +215,9 @@ impl std::ops::Deref for Solids {
         &self.instances
     }
 }
+
+/// An element to draw: the number of its shape, its instance and its outline.
+type Item = (usize, BoxInstance, MeshPen);
 
 /// The different shapes in a frame, numbered in the order they come up.
 #[derive(Default)]
@@ -215,10 +241,10 @@ impl<'a> Shapes<'a> {
     }
 
     /// Solids in the given order, each with its shape's number.
-    fn solids(&self, items: Vec<(usize, BoxInstance)>) -> Solids {
+    fn solids(&self, items: Vec<Item>) -> Solids {
         let mut runs: Vec<ShapeRun> = Vec::new();
         let mut last = None;
-        for (number, _) in &items {
+        for (number, ..) in &items {
             match runs.last_mut() {
                 Some(run) if last == Some(*number) => run.count += 1,
                 _ => runs.push(ShapeRun {
@@ -229,14 +255,15 @@ impl<'a> Shapes<'a> {
             last = Some(*number);
         }
         Solids {
-            instances: items.into_iter().map(|(_, instance)| instance).collect(),
+            instances: items.iter().map(|(_, instance, _)| *instance).collect(),
+            pens: items.into_iter().map(|(.., pen)| pen).collect(),
             runs,
         }
     }
 
     /// Solids with every element of a shape in one run.
-    fn grouped(&self, mut items: Vec<(usize, BoxInstance)>) -> Solids {
-        items.sort_by_key(|(number, _)| *number);
+    fn grouped(&self, mut items: Vec<Item>) -> Solids {
+        items.sort_by_key(|(number, ..)| *number);
         self.solids(items)
     }
 }
@@ -435,7 +462,7 @@ pub struct FrameData {
     pub ghosts: Solids,
     /// Drawn last, always on top (tool handles).
     pub overlay: Vec<BoxInstance>,
-    /// Ink outlines of `boxes`, depth-tested (hidden lines removed).
+    /// Ink outlines of the boxes in `boxes`, depth-tested (hidden lines removed).
     pub edges: Vec<LineInstance>,
     /// [`ViewMode::Wireframe`] only: the same outlines, dashed, drawn where they are hidden.
     pub hidden_edges: Vec<LineInstance>,
@@ -582,6 +609,39 @@ struct Pen {
     faint: f32,
 }
 
+impl Pen {
+    /// This pen for a mesh.
+    fn mesh(self) -> MeshPen {
+        let [r, g, b] = self.color;
+        MeshPen {
+            color: [r, g, b, self.alpha],
+            silhouette: self.silhouette,
+            crease: self.crease,
+            overshoot: self.overshoot,
+            dash: self.dash,
+            faint: self.faint,
+            far_edges: f32::from(u8::from(self.back_edges)),
+            unused: [0.0; 2],
+        }
+    }
+
+    /// This pen for lines hidden behind something ([`ViewMode::Wireframe`]).
+    fn hidden(self) -> Pen {
+        let [alpha, width, overshoot, dash] = HIDDEN_PEN;
+        Pen {
+            alpha,
+            silhouette: width,
+            crease: width,
+            overshoot,
+            dash,
+            ..self
+        }
+    }
+}
+
+/// Opacity, width, overshoot and dash period of lines hidden behind something.
+pub(crate) const HIDDEN_PEN: [f32; 4] = [0.38, 1.0, 0.0, 7.0];
+
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -590,13 +650,59 @@ fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
 /// The outline of `e`'s convex hull on screen: its silhouette edges (one face toward the viewer,
 /// one away), world-space. In a perspective view a face is toward the viewer when the eye is in
 /// front of it (none is, with the eye inside); in a parallel view, when it faces the view
-/// direction.
+/// direction. A mesh that is partly behind the viewer has the outline of its bounds.
 pub fn hull_outline(e: &Entity, obs: &CameraObservation) -> Vec<(DVec3, DVec3)> {
+    if let Geometry::Mesh(mesh) = &e.geometry
+        && let Some(outline) = mesh_outline(mesh, e.pose(), obs)
+    {
+        return outline;
+    }
     let mut out = Vec::new();
     for pose in e.solids() {
         box_outline(pose, obs, &mut out);
     }
     out
+}
+
+/// The outline of a mesh's convex hull on screen, if all of it is in front of the viewer.
+fn mesh_outline(mesh: &Mesh, pose: Pose, obs: &CameraObservation) -> Option<Vec<(DVec3, DVec3)>> {
+    // Each point with its place on screen (at any scale).
+    let mut points = mesh
+        .positions()
+        .iter()
+        .map(|p| {
+            let world = pose.origin + pose.rotation * DVec3::from(p.map(f64::from));
+            let from_eye = world - obs.eye;
+            let depth = if obs.is_parallel() {
+                1.0
+            } else {
+                from_eye.dot(obs.forward)
+            };
+            let across = DVec2::new(from_eye.dot(obs.right), from_eye.dot(obs.up));
+            (depth > 1e-6).then(|| (across / depth, world))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    points.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    // From left to right along the bottom, then back along the top, turning only left
+    // (Andrew's monotone chain).
+    let chain = |points: &mut dyn Iterator<Item = (DVec2, DVec3)>| {
+        let mut chain: Vec<(DVec2, DVec3)> = Vec::new();
+        for (p, world) in points {
+            while let [.., (a, _), (b, _)] = chain[..]
+                && (b - a).perp_dot(p - b) <= 0.0
+            {
+                chain.pop();
+            }
+            chain.push((p, world));
+        }
+        // Its last point is the first one of the way back.
+        chain.pop();
+        chain
+    };
+    let mut hull = chain(&mut points.iter().copied());
+    hull.extend(chain(&mut points.iter().rev().copied()));
+    let next = hull.iter().cycle().skip(1);
+    Some(hull.iter().zip(next).map(|(a, b)| (a.1, b.1)).collect())
 }
 
 fn box_outline(e: Pose, obs: &CameraObservation, out: &mut Vec<(DVec3, DVec3)>) {
@@ -835,30 +941,26 @@ impl FrameData {
             .flat_map(|e| e.solids().map(move |pose| (e, pose)))
         {
             let shape = shapes.number(&e.geometry);
+            let is_mesh = matches!(e.geometry, Geometry::Mesh(_));
             if e.lifespan.contains(t) {
                 let see_through = opacity(e) < 1.0;
-                if see_through {
-                    glass.push((shape, instance(e, pose)));
-                } else {
-                    boxes.push((shape, instance(e, pose)));
-                }
                 let mut pen = pen_for(e);
                 // Glass shows its far edges too.
                 pen.back_edges |= see_through;
+                let item = (shape, instance(e, pose), pen.mesh());
+                if see_through {
+                    glass.push(item);
+                } else {
+                    boxes.push(item);
+                }
+                if is_mesh {
+                    continue;
+                }
                 box_edges(e.id, pose, &obs, &viewport, pen, &mut edges);
                 if mode == ViewMode::Wireframe {
-                    let hidden = Pen {
-                        alpha: 0.38,
-                        silhouette: 1.0,
-                        crease: 1.0,
-                        overshoot: 0.0,
-                        dash: 7.0,
-                        ..pen
-                    };
-                    box_edges(e.id, pose, &obs, &viewport, hidden, &mut hidden_edges);
+                    box_edges(e.id, pose, &obs, &viewport, pen.hidden(), &mut hidden_edges);
                 }
             } else if mode == ViewMode::Inspect {
-                ghosts.push((shape, instance(e, pose)));
                 let pen = Pen {
                     color: [0.42, 0.42, 0.46],
                     alpha: 0.6,
@@ -869,7 +971,10 @@ impl FrameData {
                     back_edges: false,
                     faint: 0.5,
                 };
-                box_edges(e.id, pose, &obs, &viewport, pen, &mut ghost_edges);
+                ghosts.push((shape, instance(e, pose), pen.mesh()));
+                if !is_mesh {
+                    box_edges(e.id, pose, &obs, &viewport, pen, &mut ghost_edges);
+                }
             }
         }
 
@@ -904,7 +1009,7 @@ impl FrameData {
 
         // Glass: farthest first, so panes blend in order.
         let depth = |b: &BoxInstance| Vec3::from(b.offset).dot(obs.forward.as_vec3());
-        glass.sort_by(|(_, a), (_, b)| depth(b).total_cmp(&depth(a)));
+        glass.sort_by(|(_, a, _), (_, b, _)| depth(b).total_cmp(&depth(a)));
         let glass = shapes.solids(glass);
         let (boxes, ghosts) = (shapes.grouped(boxes), shapes.grouped(ghosts));
 
@@ -934,11 +1039,13 @@ impl FrameData {
             style: [width, 0.0, 0.0, -1.0],
         };
         let mut annotations = Vec::new();
-        for id in &options.highlight {
-            let Some(e) = engine.scene().get(*id) else {
-                continue;
-            };
-            if engine.is_hidden(e.id) || !(e.lifespan.contains(t) || mode == ViewMode::Inspect) {
+        // One pass over the scene, since looking up each one would search it every time.
+        let selected: HashSet<EntityId> = options.highlight.iter().copied().collect();
+        for e in engine.scene().entities() {
+            if !selected.contains(&e.id)
+                || engine.is_hidden(e.id)
+                || !(e.lifespan.contains(t) || mode == ViewMode::Inspect)
+            {
                 continue;
             }
             for (a, b) in hull_outline(e, &obs) {
@@ -1117,6 +1224,90 @@ mod tests {
             e.dispatch(&c).unwrap();
         }
         e
+    }
+
+    #[test]
+    fn a_selected_mesh_is_outlined_by_its_own_hull() {
+        use basil_core::{CameraCommand, Command, Mesh};
+        // A thin wedge, so its bounds are far from it on one side.
+        let wedge = Mesh::new(
+            vec![
+                [-2.0, -0.5, -1.0],
+                [2.0, -0.5, -1.0],
+                [-2.0, -0.5, 1.0],
+                [-2.0, 0.5, -1.0],
+                [2.0, 0.5, -1.0],
+                [-2.0, 0.5, 1.0],
+            ],
+            vec![
+                [0, 1, 2],
+                [3, 5, 4],
+                [0, 3, 4],
+                [0, 4, 1],
+                [0, 2, 5],
+                [0, 5, 3],
+                [1, 4, 5],
+                [1, 5, 2],
+            ],
+        )
+        .unwrap();
+        let mut entity = Entity::boxed(1, "w", DVec3::ZERO, wedge.size(), [1.0; 3]);
+        entity.geometry = Geometry::Mesh(wedge.clone());
+        entity.rotation = DQuat::from_rotation_z(0.4);
+        let corners: Vec<DVec3> = wedge
+            .positions()
+            .iter()
+            .map(|p| entity.rotation * DVec3::from(p.map(f64::from)))
+            .collect();
+        for parallel in [false, true] {
+            let mut e = engine_with(vec![entity.clone()], DVec3::new(5.0, -6.0, 4.0));
+            let command = CameraCommand::SetProjection { parallel };
+            e.dispatch(&Command::Camera { command }).unwrap();
+            let (obs, vp) = (e.observe(), e.viewport());
+            let outline = hull_outline(&entity, &obs);
+            assert!(outline.len() >= 4, "parallel {parallel}: {outline:?}");
+            let screen = |p: DVec3| {
+                let (x, y) = obs.project_to_screen(p, &vp).unwrap();
+                glam::DVec2::new(x, y)
+            };
+            for (i, (a, b)) in outline.iter().enumerate() {
+                assert!(
+                    corners.iter().any(|c| c.distance(*a) < 1e-6),
+                    "parallel {parallel}: the outline leaves the mesh at {a}"
+                );
+                let next = outline[(i + 1) % outline.len()].0;
+                assert_eq!(*b, next, "parallel {parallel}: the outline is one loop");
+                // Every corner is on the same side of each line, or on it.
+                let (a, b) = (screen(*a), screen(*b));
+                let sides = corners.iter().map(|c| (b - a).perp_dot(screen(*c) - a));
+                let (low, high) = sides.fold((0.0, 0.0), |(low, high): (f64, f64), s| {
+                    (low.min(s), high.max(s))
+                });
+                assert!(
+                    low > -1e-6 || high < 1e-6,
+                    "parallel {parallel}: a corner is outside the outline"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_selected_mesh_around_the_viewer_keeps_the_outline_of_its_bounds() {
+        // Some of it is behind the viewer, where it has no place on screen.
+        let sheet = basil_core::Mesh::new(
+            vec![[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [0.0, 5.0, 0.0]],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        let mut entity = Entity::boxed(1, "s", DVec3::ZERO, sheet.size(), [1.0; 3]);
+        entity.geometry = Geometry::Mesh(sheet);
+        let e = engine_with(vec![entity.clone()], DVec3::new(1.0, 0.0, 0.5));
+        let mut bounds = entity.clone();
+        bounds.geometry = Geometry::Box {
+            size: entity.size(),
+        };
+        let obs = e.observe();
+        assert_eq!(hull_outline(&entity, &obs), hull_outline(&bounds, &obs));
     }
 
     #[test]

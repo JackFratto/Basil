@@ -1,5 +1,6 @@
 //! Preparing a mesh for the GPU, once per shape.
 
+use crate::edges::{self, Edge};
 use basil_core::Mesh;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -7,6 +8,8 @@ use std::collections::HashMap;
 
 /// Faces that meet at less than this angle are one curved surface; at more, there is an edge.
 const CREASE_DEGREES: f32 = 30.0;
+/// Corners this close are one point: rounding differs between the faces that meet there.
+const SAME_POINT: f64 = 1e-4;
 /// A corner where more faces than this meet keeps their own normals. Comparing every pair would
 /// take too long at the center of a very finely divided disc.
 const MOST_FACES_SMOOTHED: usize = 64;
@@ -19,25 +22,29 @@ pub(crate) struct SolidVertex {
     pub normal: [f32; 3],
 }
 
-/// A mesh's triangles with normals.
+/// A mesh's triangles with normals, and its edges.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Surface {
     pub vertices: Vec<SolidVertex>,
     pub indices: Vec<u32>,
+    pub edges: Vec<Edge>,
 }
 
 impl Surface {
     /// Vertices are shared where the surface is smooth and split at its edges, however the mesh
     /// itself shares them. Triangles without an area are left out.
     pub fn build(mesh: &Mesh) -> Surface {
-        // Corners at the same place are one point. (Adding zero makes -0 the same as 0.)
-        let mut points = HashMap::new();
+        let mut numbers = HashMap::new();
+        let mut points = Vec::new();
         let point_of: Vec<u32> = mesh
             .positions()
             .iter()
             .map(|p| {
-                let next = points.len() as u32;
-                *points.entry(p.map(|c| (c + 0.0).to_bits())).or_insert(next)
+                let place = p.map(|c| (f64::from(c) / SAME_POINT).round() as i64);
+                *numbers.entry(place).or_insert_with(|| {
+                    points.push(Vec3::from(*p));
+                    points.len() as u32 - 1
+                })
             })
             .collect();
         let faces: Vec<Face> = mesh
@@ -59,7 +66,10 @@ impl Surface {
         }
 
         let smooth = CREASE_DEGREES.to_radians().cos();
-        let mut surface = Surface::default();
+        let mut surface = Surface {
+            edges: edges::find(&faces, &points, smooth),
+            ..Surface::default()
+        };
         let mut made = HashMap::new();
         for face in &faces {
             for (corner, point) in face.points.iter().enumerate() {
@@ -95,10 +105,11 @@ impl Surface {
 }
 
 /// A triangle with an area.
-struct Face {
-    corners: [[f32; 3]; 3],
-    points: [u32; 3],
-    normal: Vec3,
+pub(crate) struct Face {
+    pub corners: [[f32; 3]; 3],
+    /// The number of the point each corner is at.
+    pub points: [u32; 3],
+    pub normal: Vec3,
     /// The angle at each corner (radians).
     angles: [f32; 3],
 }
