@@ -18,6 +18,8 @@ mod draw;
 #[cfg(target_arch = "wasm32")]
 mod file;
 #[cfg(target_arch = "wasm32")]
+mod ground;
+#[cfg(target_arch = "wasm32")]
 mod panel;
 #[cfg(target_arch = "wasm32")]
 mod read;
@@ -25,6 +27,8 @@ mod read;
 mod routes;
 #[cfg(target_arch = "wasm32")]
 mod sequence;
+#[cfg(target_arch = "wasm32")]
+mod theme;
 #[cfg(target_arch = "wasm32")]
 mod ui;
 #[cfg(target_arch = "wasm32")]

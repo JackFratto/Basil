@@ -95,6 +95,7 @@ impl Session {
         self.finish_drag();
         self.cancel_insert();
         self.cancel_draw();
+        self.cancel_brush();
         self.set_playing(false)?;
         self.dispatch(&Command::ClearScene)?;
         for command in contents(scene) {

@@ -10,12 +10,16 @@
 //! - the **Insert** tool: a ready-made element from the [`catalog`] (doorway, column, strut,
 //!   duct, ...) follows the pointer over surfaces, snapping, until a click places it,
 //! - the **Draw** tool ([`draw`]): shape a floor, roof, wall, column or mass in three clicks
-//!   (a corner, the opposite corner, the height) on a snapping grid,
+//!   (a corner, the opposite corner, the height) on a snapping grid, or a pad on the terrain (a
+//!   curved outline, then its level, with sides graded to meet the ground),
+//! - **terrain brushes** ([`brush`]): paint, raise, lower, smooth and flatten the ground by
+//!   dragging over it, and the cut and fill of every change to it ([`ground`]),
 //! - **building systems**: adding and recoloring them, and coloring the model by them,
 //! - **editing** with **undo/redo**: gizmo drags (one whole drag per step), details, groups and
 //!   install logic, each recorded as the commands that revert and re-apply it,
 //! - **4D playback** of the schedule,
-//! - **view state**: mode, system colors, grid, hover highlighting,
+//! - **view state**: mode, system colors, grid, the [`Theme`] (light, dark or paper), the ground
+//!   smooth or as a card model ([`GroundStyle`]), hover highlighting,
 //! - **dimensions** of the hovered entity (and of the selection while dragging the gizmo),
 //! - **app actions** as data, and the [`Keymap`] that binds keys to them.
 //!
@@ -28,10 +32,12 @@ pub mod action;
 pub mod agent;
 pub mod annotate;
 pub mod blueprint;
+pub mod brush;
 pub mod catalog;
 pub mod describe;
 pub mod design;
 pub mod draw;
+pub mod ground;
 pub mod import;
 pub mod kind;
 pub mod project;
@@ -44,7 +50,10 @@ pub use action::{
 };
 pub use annotate::{Dimension, DimensionLabel};
 pub use basil_core::snap::SnapKind;
-pub use draw::{DrawState, DrawStep};
+pub use brush::{BrushKind, BrushState};
+pub use draw::terrain::PadSides;
+pub use draw::{DrawKind, DrawState, DrawStep};
+pub use ground::Earthwork;
 pub use kind::Kind;
 pub use select::{Marquee, SelectMode};
 
@@ -57,7 +66,7 @@ use basil_core::{
     Event, Group, GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, PropertyValue,
     Scene, System, Timestamp, Tool, props,
 };
-use basil_render::{ColorBy, FrameData, FrameOptions, ViewMode};
+use basil_render::{ColorBy, FrameData, FrameOptions, GroundStyle, Theme, ViewMode};
 use catalog::Asset;
 use std::collections::HashMap;
 
@@ -85,7 +94,7 @@ pub struct Changes {
     pub selection: bool,
     /// The edit tool, the Insert or Draw tool starting or stopping, or the Draw tool's step.
     pub tool: bool,
-    /// View mode, system colors, grid or background.
+    /// View mode, system colors, grid, theme or background.
     pub view: bool,
     /// Hovered entity or its pointer position (tooltips follow the pointer), and with it the
     /// dimensions shown.
@@ -237,6 +246,14 @@ impl Change {
     /// restored by id. `None` if nothing changed.
     fn between(label: &str, before: &Scene, after: &Scene) -> Option<Change> {
         let (mut undo, mut redo) = (Vec::new(), Vec::new());
+        if before.terrain() != after.terrain() {
+            undo.push(Command::SetTerrain {
+                terrain: before.terrain().cloned(),
+            });
+            redo.push(Command::SetTerrain {
+                terrain: after.terrain().cloned(),
+            });
+        }
         if before.connection_tolerance() != after.connection_tolerance() {
             undo.push(Command::SetConnectionTolerance {
                 metres: before.connection_tolerance(),
@@ -338,6 +355,8 @@ pub struct Session {
     agent: agent::Connection,
     board: design::Board,
     view: FrameOptions,
+    /// The theme `view.palette` came from (its paper may since have been changed).
+    theme: Theme,
     /// The selected elements, in the order they were picked.
     selected: Vec<EntityId>,
     /// The selection box being dragged out.
@@ -377,8 +396,21 @@ pub struct Session {
     nudging: Option<Vec<EntityId>>,
     /// What the Insert key places (the last asset chosen).
     last_asset: &'static Asset,
-    /// What the Draw key draws (the last asset chosen).
-    last_draw: &'static Asset,
+    /// What the Draw key draws (the last chosen).
+    last_draw: draw::DrawKind,
+    /// The color terrain is drawn and painted in next.
+    terrain_color: [f32; 3],
+    /// The terrain brush, while it is on.
+    brush: Option<brush::Brush>,
+    /// Its radius (meters), kept between uses.
+    brush_radius: f64,
+    /// Its strength, in [`brush::BRUSH_STRENGTHS`], kept between uses.
+    brush_strength: usize,
+    /// How the sides of the next pad meet the ground.
+    pad_sides: PadSides,
+    ground_style: GroundStyle,
+    /// The ground moved by the last change to it.
+    earthwork: Option<Earthwork>,
 }
 
 impl Default for Session {
@@ -399,6 +431,7 @@ impl Session {
             agent: agent::Connection::default(),
             board: design::Board::default(),
             view: FrameOptions::default(),
+            theme: Theme::default(),
             selected: Vec::new(),
             marquee: None,
             dragging: Vec::new(),
@@ -427,7 +460,16 @@ impl Session {
             breaks: std::sync::OnceLock::new(),
             nudging: None,
             last_asset: catalog::block(),
-            last_draw: catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
+            last_draw: draw::DrawKind::Element(
+                catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
+            ),
+            terrain_color: draw::terrain::TERRAIN_COLORS[0].2,
+            brush: None,
+            brush_radius: brush::DEFAULT_BRUSH_RADIUS,
+            brush_strength: brush::DEFAULT_BRUSH_STRENGTH,
+            pad_sides: PadSides::default(),
+            ground_style: GroundStyle::default(),
+            earthwork: None,
         }
     }
 
@@ -477,11 +519,34 @@ impl Session {
             .iter()
             .any(|e| matches!(e, Event::TerrainChanged { .. }))
         {
-            self.view.terrain = self
-                .engine
-                .scene()
-                .terrain()
-                .map(|t| std::sync::Arc::new(basil_render::TerrainMesh::build(t)));
+            self.build_ground();
+        }
+        // Whatever the last change to the ground moved, this one is another (whoever makes it
+        // says what it moved once it is done).
+        if self.earthwork.is_some()
+            && events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::TerrainChanged { .. } | Event::VoxelsChanged { .. }
+                )
+            })
+        {
+            self.earthwork = None;
+            self.outbox.changes.tool = true;
+        }
+        // An edit to its columns rebuilds only the chunks of the mesh it reached.
+        for e in events {
+            if let Event::VoxelsChanged { region } = e
+                && let (Some(mesh), Some(v)) = (
+                    &self.view.terrain,
+                    self.engine
+                        .scene()
+                        .terrain()
+                        .and_then(|t| t.voxels.as_ref()),
+                )
+            {
+                self.view.terrain = Some(std::sync::Arc::new(mesh.rebuilt(v, *region)));
+            }
         }
         let edited = events.iter().any(|e| {
             matches!(
@@ -491,6 +556,8 @@ impl Session {
                     | Event::EntitiesMoved { .. }
                     | Event::GroupsChanged { .. }
                     | Event::SystemsChanged { .. }
+                    | Event::TerrainChanged { .. }
+                    | Event::VoxelsChanged { .. }
                     | Event::ConnectionToleranceChanged { .. }
             )
         });
@@ -574,10 +641,13 @@ impl Session {
 
     // ------------------------------------------------------------------ interactive input
 
-    /// True while a construction tool is on: clicks place or draw, and nothing is hovered,
-    /// box-selected or dragged by the gizmo.
+    /// True while a construction tool or a brush is on: clicks place, draw or brush, and nothing
+    /// is hovered, box-selected or dragged by the gizmo.
     fn building(&self) -> bool {
-        self.placing.is_some() || self.drawing.is_some() || self.routing.is_some()
+        self.placing.is_some()
+            || self.drawing.is_some()
+            || self.brush.is_some()
+            || self.routing.is_some()
     }
 
     /// Route pointer and key input: gizmo handles first, then selecting (a click, or a box
@@ -587,6 +657,9 @@ impl Session {
         self.track_pointer(event);
         if let InputEvent::PointerDown { .. } = event {
             self.set_hover(None, None);
+        }
+        if let Some(result) = self.brush_input(event) {
+            return result;
         }
         if !self.building()
             && let Some(result) = self.manipulate(event)
@@ -652,6 +725,8 @@ impl Session {
                     self.insert_at(x, y)?;
                 } else if self.drawing.is_some() {
                     self.draw_click(x, y)?;
+                } else if self.brush.is_some() {
+                    // A click off the ground: nothing to brush.
                 } else {
                     let hit = self.engine.pick_entity(x, y, ghosts);
                     match (hit, self.pointer.press_shift) {
@@ -679,6 +754,7 @@ impl Session {
         if self.pointer.buttons == 0 {
             self.update_placement();
             self.update_draw();
+            self.update_brush();
             if self.routing.is_some() {
                 self.engine.request_redraw();
             }
@@ -730,6 +806,7 @@ impl Session {
         self.pointer.at = None;
         self.update_placement();
         self.update_draw();
+        self.update_brush();
         if self.handle_hover.take().is_some() {
             self.outbox.changes.cursor = true;
             self.engine.request_redraw();
@@ -742,6 +819,7 @@ impl Session {
             self.navigate(&InputEvent::Tick { dt })?;
             self.update_placement();
             self.update_draw();
+            self.update_brush();
         }
         if self.playback.playing {
             let Some((_, end)) = self.schedule_range() else {
@@ -1583,9 +1661,26 @@ impl Session {
     }
 
     /// Background color, sRGB components in 0..1.
+    /// The theme the view is drawn in ([`Theme::Light`] at first).
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    /// Draw in `theme`'s colors (replacing any paper set with [`Session::set_background`]).
+    /// Hosts style their own UI from [`Theme::id`] to match.
+    pub fn set_theme(&mut self, theme: Theme) {
+        let palette = theme.palette();
+        if theme != self.theme || palette != self.view.palette {
+            self.theme = theme;
+            self.view.palette = palette;
+            self.view_changed();
+        }
+    }
+
+    /// Change the paper (sRGB) of the current theme.
     pub fn set_background(&mut self, rgb: [f32; 3]) {
-        if rgb != self.view.background {
-            self.view.background = rgb;
+        if rgb != self.view.palette.paper {
+            self.view.palette.paper = rgb;
             self.view_changed();
         }
     }
@@ -1697,7 +1792,7 @@ impl Session {
         // Its dimension strings, when they are shown (⌥ held over it).
         let measured = self.dimension_target() == Some(e.id);
         for d in self.dimensions().iter().filter(|_| measured) {
-            for stroke in d.strokes() {
+            for stroke in d.strokes(self.view.palette.annotation) {
                 points.extend(obs.project_to_screen(stroke.a, &vp));
                 points.extend(obs.project_to_screen(stroke.b, &vp));
             }
@@ -1739,6 +1834,8 @@ impl Session {
             Action::ToggleSystemColors => self.toggle_system_colors(),
             Action::SetColoring { coloring } => self.set_coloring(*coloring),
             Action::ToggleGrid => self.set_show_grid(!self.view.show_grid),
+            Action::SetTheme { theme } => self.set_theme(*theme),
+            Action::SetGroundStyle { style } => self.set_ground_style(*style)?,
             Action::NextTool => {
                 // Rotating and scaling are for one element at a time.
                 if self.selection().is_some() {
@@ -1764,6 +1861,13 @@ impl Session {
             Action::DeclineRepair { ticket } => self.decline_repair(*ticket)?,
             Action::RetryRepair { ticket } => self.retry_repair(*ticket)?,
             Action::ShowOption { index } => self.show_option(*index)?,
+            // With a brush on, [ and ] size it instead.
+            Action::NextOption if self.brush.is_some() => {
+                self.set_brush_radius(self.brush_radius * 1.25);
+            }
+            Action::PreviousOption if self.brush.is_some() => {
+                self.set_brush_radius(self.brush_radius * 0.8);
+            }
             Action::NextOption => self.step_option(true)?,
             Action::PreviousOption => self.step_option(false)?,
             Action::KeepOption => self.keep_option()?,
@@ -1774,6 +1878,8 @@ impl Session {
                     self.cancel_insert();
                 } else if self.drawing.is_some() {
                     self.cancel_draw();
+                } else if self.brush.is_some() {
+                    self.cancel_brush();
                 } else if self.designs().is_some_and(|r| r.options().is_some()) {
                     self.discard_options();
                 } else {
@@ -1809,8 +1915,39 @@ impl Session {
                     });
                 }
             }
+            Action::DrawTerrain { color } => {
+                let rgb = match color.as_deref() {
+                    None => None,
+                    Some(c) => Some(draw::terrain::parse_color(c).ok_or_else(|| {
+                        EngineError::InvalidEdit {
+                            reason: format!("no terrain color {c:?}: a name or \"#rrggbb\""),
+                        }
+                    })?),
+                };
+                self.begin_draw_terrain(rgb);
+            }
+            Action::CloseOutline => drop(self.close_outline()),
+            Action::Brush { brush } => self.toggle_brush(*brush),
+            Action::BrushSize { larger } => {
+                let k = if *larger { 1.25 } else { 0.8 };
+                self.set_brush_radius(self.brush_radius * k);
+            }
+            Action::BrushStrength { stronger } => self.step_brush_strength(*stronger),
+            Action::PadSides { sides } => self.set_pad_sides(*sides),
+            Action::TerrainColor { color } => {
+                let rgb =
+                    draw::terrain::parse_color(color).ok_or_else(|| EngineError::InvalidEdit {
+                        reason: format!("no terrain color {color:?}: a name or \"#rrggbb\""),
+                    })?;
+                self.set_terrain_color(rgb);
+            }
             Action::Nudge { direction, large } => self.nudge(*direction, *large)?,
-            Action::DeleteSelection => self.delete_selection()?,
+            // While drawing an outline, the last point goes instead.
+            Action::DeleteSelection => {
+                if !self.undo_outline_point() {
+                    self.delete_selection()?;
+                }
+            }
             Action::DuplicateSelection => drop(self.duplicate_selection()?),
             Action::Undo => drop(self.undo()?),
             Action::Redo => drop(self.redo()?),
@@ -1897,7 +2034,7 @@ impl Session {
         self.view.annotations = self
             .dimensions()
             .iter()
-            .flat_map(Dimension::strokes)
+            .flat_map(|d| d.strokes(self.view.palette.annotation))
             .collect();
         FrameData::from_engine(&self.engine, &self.view)
     }
@@ -1914,10 +2051,12 @@ impl Session {
             }
         };
         if let Some(pose) = self.placing.and_then(|p| p.preview) {
-            layer(&mut layers, &|s| preview_box(s, &pose));
+            let ink = self.view.palette.annotation;
+            layer(&mut layers, &|s| preview_box(s, &pose, ink));
         }
         layer(&mut layers, &|s| self.sketch_designs(s));
         layers.extend(self.draw_layers(&obs, &vp));
+        layers.extend(self.brush_layers(&obs, &vp));
         if self.routing.is_some() || (!self.building() && !self.broken_connections().is_empty()) {
             let mut pen = Inked::new(&obs, &vp);
             self.sketch_route(&mut pen);
@@ -1926,7 +2065,7 @@ impl Session {
         if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
-            let mut pen = Inked::new(&obs, &vp);
+            let mut pen = Inked::on(&obs, &vp, self.view.palette.paper);
             let focus = match (self.drag, self.handle_hover) {
                 (Some(d), _) => Focus::Drag(d.handle),
                 (None, Some(h)) => Focus::Hover(h),
@@ -1941,7 +2080,7 @@ impl Session {
         }
         if let Some(snap) = self.snap {
             // A paper halo under the marker so it reads over any drawing.
-            let paper = rgba(basil_render::PAPER_COLOR, 0.9);
+            let paper = rgba(self.view.palette.paper, 0.9);
             layer(&mut layers, &|s| snap_marker(s, &snap.target, paper, 4.5));
             layer(&mut layers, &|s| {
                 snap_marker(s, &snap.target, rgba(SNAP_COLOR, 1.0), 2.0);
@@ -1983,6 +2122,9 @@ impl Session {
     pub fn gizmo_readout(&self) -> Option<GizmoReadout> {
         if self.drawing.is_some() {
             return self.draw_readout();
+        }
+        if self.brush.is_some() {
+            return self.brush_readout();
         }
         let d = self.drag?;
         let now = self.selection_pose()?;
@@ -2155,6 +2297,7 @@ impl Session {
         self.last_asset = asset;
         self.cancel_route();
         self.cancel_draw();
+        self.cancel_brush();
         self.finish_drag();
         self.set_hover(None, None);
         self.handle_hover = None;
@@ -2235,7 +2378,7 @@ impl Session {
             .and_then(|(id, d)| Some((scene.get(id)?, d)));
         let terrain = scene
             .terrain()
-            .and_then(|g| g.raycast(&ray).map(|d| (g, d)));
+            .and_then(|g| g.raycast_ground(&ray).map(|d| (g, d)));
         // On the terrain, the highest ground under the element's footprint (for `contact`).
         let on_terrain = terrain.filter(|(_, d)| hit.is_none_or(|(_, e)| *d < e));
         let ground_under = |contact: Vec3| -> f64 {
@@ -2248,8 +2391,8 @@ impl Session {
             });
             // Off the edge of the grid, the point hit.
             corners
-                .filter_map(|c| g.height_at(contact.x + c.x, contact.y + c.y))
-                .chain(g.height_at(contact.x, contact.y))
+                .filter_map(|c| g.ground_at(contact.x + c.x, contact.y + c.y))
+                .chain(g.ground_at(contact.x, contact.y))
                 .reduce(f64::max)
                 .unwrap_or(contact.z)
         };
@@ -2611,9 +2754,9 @@ fn resized(e: &Entity, size: basil_core::Vec3) -> Pose {
     }
 }
 
-/// A new element about to be placed: a light wash with crisp drafting edges.
-fn preview_box(s: &mut Sketch<'_>, pose: &Pose) {
-    box_outline(s, pose, basil_render::ANNOTATION_COLOR, 0.12, 0.95);
+/// A new element about to be placed: a light wash with crisp drafting edges, in `ink`.
+fn preview_box(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3]) {
+    box_outline(s, pose, ink, 0.12, 0.95);
 }
 
 /// A box's edges in `ink`, with a wash over its faces.

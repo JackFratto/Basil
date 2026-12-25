@@ -39,6 +39,17 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   itself, proven with a benchmark (approved; implemented, awaiting review)
 - [Draw tool](active/draw-tool.md): shape floors, roofs and structure in three clicks on a
   snapping grid, Esc to cancel (implemented at the user's request; plan awaiting approval)
+- [Themes](active/themes.md): Light (pure white, the default), Dark and Paper, chosen in
+  Settings or following the system, for the drawing and the panels (draft; implemented)
+- [Drawn terrain and the card model](active/draw-terrain.md): draw ground in curves and colors,
+  the site drawn as stacked sheets of card instead of contours, narrow lines in the Draw tool
+  (draft; implemented, changes REN-019)
+- [Voxel terrain](active/voxel-terrain.md): the ground as 0.5 m voxels, drawn as card, shaped
+  with the lasso and the Paint, Raise, Lower and Smooth brushes (approved; implemented, superseded
+  in part by smooth terrain)
+- [Smooth terrain and site design tools](active/smooth-terrain.md): a smooth surface, drawn as a
+  card model with a hard step at every level (the default) or shaded, soft brushes, Flatten,
+  grading pads, slope and cut/fill, each gain measured (approved; implemented, awaiting review)
 
 ## Done
 

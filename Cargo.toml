@@ -132,6 +132,12 @@ opt-level = 2
 # crates keep full debug info. Backtraces still name dependency functions.
 debug = false
 
+# The terrain's mesh is built from up to a few hundred thousand voxel columns whenever a site
+# loads: about 0.7 s unoptimized for the sample site against 60 ms optimized. Debug builds (the
+# browser tests, `cargo xtask dev`) optimize this one crate too, keeping its debug info.
+[profile.dev.package.basil-render]
+opt-level = 2
+
 # Two records with one number stop ifc-lite's debug builds with an assertion. A release build reads
 # on, so our tests should too.
 [profile.dev.package.ifc-lite-core]

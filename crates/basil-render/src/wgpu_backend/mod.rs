@@ -68,6 +68,8 @@ struct Globals {
     terrain_a: [f32; 4],
     terrain_b: [f32; 4],
     terrain_c: [f32; 4],
+    ink: [f32; 4],
+    pigment_base: [f32; 4],
 }
 
 /// Unit cube centered on the origin: 24 vertices (flat normals) and 36 indices, CCW outward.
@@ -179,9 +181,9 @@ enum Inputs {
     Terrain,
 }
 
-/// The terrain mesh on the GPU, and the mesh it was uploaded from.
+/// A terrain chunk on the GPU, and the chunk it was uploaded from.
 struct TerrainBuffers {
-    mesh: std::sync::Arc<crate::TerrainMesh>,
+    chunk: std::sync::Arc<crate::TerrainChunk>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
@@ -244,7 +246,7 @@ pub struct WgpuRenderer {
     hull_capacity: usize,
     sketch_buf: wgpu::Buffer,
     sketch_capacity: usize,
-    terrain: Option<TerrainBuffers>,
+    terrain: Vec<TerrainBuffers>,
     shapes: Shapes,
     msaa_view: Option<wgpu::TextureView>,
     depth_view: wgpu::TextureView,
@@ -529,7 +531,7 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &sketch_attrs,
         })];
-        let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
         let terrain_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<crate::TerrainVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -887,7 +889,7 @@ impl WgpuRenderer {
             hull_capacity,
             sketch_buf,
             sketch_capacity,
-            terrain: None,
+            terrain: Vec::new(),
             shapes,
             msaa_view,
             depth_view,
@@ -1046,24 +1048,29 @@ impl WgpuRenderer {
                 if frame.wire_fill { 1.0 } else { 0.0 },
                 0.0,
             ],
-            paper: [
-                frame.background[0],
-                frame.background[1],
-                frame.background[2],
-                1.0,
-            ],
+            paper: {
+                let [r, g, b] = frame.palette.paper;
+                [r, g, b, frame.palette.grain]
+            },
             hull: frame.hull_color,
             hidden_pen: crate::frame::HIDDEN_PEN,
             terrain_a: frame
                 .terrain
                 .as_ref()
                 .map_or([0.0; 4], |t| [t.offset[0], t.offset[1], t.offset[2], 1.0]),
-            terrain_b: frame.terrain.as_ref().map_or([0.0; 4], |t| t.contours),
-            terrain_c: frame.terrain.as_ref().map_or([0.0; 4], |t| {
-                // The last twentieth of the site fades into the paper.
-                let fade = (t.size[0].min(t.size[1]) * 0.05).max(1e-3);
-                [t.size[0], t.size[1], fade, 0.0]
-            }),
+            terrain_b: frame.terrain.as_ref().map_or([0.0; 4], |t| t.levels),
+            terrain_c: frame
+                .terrain
+                .as_ref()
+                .map_or([0.0; 4], |t| [t.size[0], t.size[1], 0.0, 0.0]),
+            ink: {
+                let [r, g, b] = frame.palette.ink;
+                [r, g, b, 1.0]
+            },
+            pigment_base: frame
+                .palette
+                .pigment_base
+                .map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
         }
     }
 
@@ -1176,37 +1183,44 @@ impl WgpuRenderer {
             );
         }
 
-        // The terrain mesh, uploaded again only when it changes.
+        // The terrain, a chunk at a time: a chunk is uploaded again only when it changes.
         match &frame.terrain {
-            Some(t)
-                if self
-                    .terrain
-                    .as_ref()
-                    .is_none_or(|b| !std::sync::Arc::ptr_eq(&b.mesh, &t.mesh)) =>
-            {
-                let vertices = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("terrain vertices"),
-                        contents: bytemuck::cast_slice(&t.mesh.vertices),
-                        usage: wgpu::BufferUsages::VERTEX,
+            Some(t) => {
+                let mut old: Vec<TerrainBuffers> = std::mem::take(&mut self.terrain);
+                for chunk in &t.mesh.chunks {
+                    if chunk.indices.is_empty() {
+                        continue;
+                    }
+                    if let Some(i) = old
+                        .iter()
+                        .position(|b| std::sync::Arc::ptr_eq(&b.chunk, chunk))
+                    {
+                        self.terrain.push(old.swap_remove(i));
+                        continue;
+                    }
+                    let vertices =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("terrain vertices"),
+                                contents: bytemuck::cast_slice(&chunk.vertices),
+                                usage: wgpu::BufferUsages::VERTEX,
+                            });
+                    let indices =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("terrain indices"),
+                                contents: bytemuck::cast_slice(&chunk.indices),
+                                usage: wgpu::BufferUsages::INDEX,
+                            });
+                    self.terrain.push(TerrainBuffers {
+                        chunk: std::sync::Arc::clone(chunk),
+                        vertices,
+                        indices,
+                        count: chunk.indices.len() as u32,
                     });
-                let indices = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("terrain indices"),
-                        contents: bytemuck::cast_slice(&t.mesh.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    });
-                self.terrain = Some(TerrainBuffers {
-                    mesh: std::sync::Arc::clone(&t.mesh),
-                    vertices,
-                    indices,
-                    count: t.mesh.indices.len() as u32,
-                });
+                }
             }
-            Some(_) => {}
-            None => self.terrain = None,
+            None => self.terrain.clear(),
         }
 
         let mut encoder = self
@@ -1249,7 +1263,7 @@ impl WgpuRenderer {
                     depth_slice: None,
                     resolve_target,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear_color(frame.background)),
+                        load: wgpu::LoadOp::Clear(self.clear_color(frame.palette.paper)),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1296,13 +1310,17 @@ impl WgpuRenderer {
                 }
             };
             let terrain = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
-                let Some(t) = &self.terrain else {
+                let Some(ground) = &frame.terrain else {
                     return false;
                 };
+                let to_clip =
+                    frame.view_proj * glam::Mat4::from_translation(glam::Vec3::from(ground.offset));
                 pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, t.vertices.slice(..));
-                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..t.count, 0, 0..1);
+                for t in self.terrain.iter().filter(|t| t.chunk.may_show(to_clip)) {
+                    pass.set_vertex_buffer(0, t.vertices.slice(..));
+                    pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..t.count, 0, 0..1);
+                }
                 true
             };
 

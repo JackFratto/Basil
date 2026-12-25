@@ -4,6 +4,8 @@
 //! *after* subtracting the eye in f64, so geometry near the camera keeps full precision even
 //! at survey-scale coordinates (REN-003).
 
+use crate::terrain::TerrainMesh;
+use crate::theme::Palette;
 use basil_core::sketch::FlatTri;
 use basil_core::{
     CameraModel, CameraObservation, Engine, Entity, EntityId, Geometry, Mesh, Pose, Viewport, props,
@@ -164,7 +166,7 @@ pub struct BoxInstance {
     pub rotation: [f32; 4],
     /// `[seed, emphasis, opacity, mesh]`: a stable per-entity random seed in 0..1 (for hand-drawn
     /// variation that doesn't swim as the camera moves); an emphasis the shaders can wash
-    /// in (0: selection and hover are drawn in ink instead, see `HIGHLIGHT_COLOR`); 1 for
+    /// in (0: selection and hover are drawn in ink instead, see `Palette::highlight`); 1 for
     /// opaque, less for glass; and 1 for a mesh, whose vertices are in meters, not shares of `size`.
     pub extra: [f32; 4],
 }
@@ -358,86 +360,16 @@ pub struct ShadowParams {
 }
 
 /// Everything a backend needs to draw a frame. No f64, no world coordinates.
-/// Height between the terrain's contour lines (meters).
-pub const CONTOUR_INTERVAL: f64 = 0.5;
-/// Height between index contours, drawn heavier (meters; a multiple of [`CONTOUR_INTERVAL`]).
-pub const INDEX_CONTOUR_INTERVAL: f64 = 2.5;
-
-/// A vertex of the terrain mesh: position relative to [`TerrainMesh::origin`], and normal.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct TerrainVertex {
-    pub pos: [f32; 3],
-    pub normal: [f32; 3],
-}
-
-/// The terrain as triangles for the GPU, built once each time it changes and shared between
-/// frames. Positions are relative to [`TerrainMesh::origin`] in f32 (ADR 0003), so they stay
-/// exact at survey coordinates; the frame places the mesh relative to the eye.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TerrainMesh {
-    /// The world position of the vertices' zero: the grid's south-west corner, at its lowest
-    /// height.
-    pub origin: DVec3,
-    /// Extent east and north from the origin (meters).
-    pub size: [f32; 2],
-    pub vertices: Vec<TerrainVertex>,
-    /// Two triangles per cell, split from south-west to north-east like
-    /// [`basil_core::Terrain::height_at`], counter-clockwise seen from above.
-    pub indices: Vec<u32>,
-}
-
-impl TerrainMesh {
-    pub fn build(t: &basil_core::Terrain) -> TerrainMesh {
-        let base = t.bounds().min.z;
-        let (cols, rows) = (t.columns, t.rows);
-        // Smooth normals from the neighbors' heights (one-sided at the edges).
-        let slope = |c: u32, r: u32| {
-            let (c0, c1) = (c.saturating_sub(1), (c + 1).min(cols - 1));
-            let (r0, r1) = (r.saturating_sub(1), (r + 1).min(rows - 1));
-            let dx = (t.height(c1, r) - t.height(c0, r)) / (f64::from(c1 - c0) * t.cell);
-            let dy = (t.height(c, r1) - t.height(c, r0)) / (f64::from(r1 - r0) * t.cell);
-            DVec3::new(-dx, -dy, 1.0).normalize()
-        };
-        let vertices = (0..rows)
-            .flat_map(|r| (0..cols).map(move |c| (c, r)))
-            .map(|(c, r)| TerrainVertex {
-                pos: [
-                    (f64::from(c) * t.cell) as f32,
-                    (f64::from(r) * t.cell) as f32,
-                    (t.height(c, r) - base) as f32,
-                ],
-                normal: f32x3(slope(c, r)),
-            })
-            .collect();
-        let indices = (0..rows - 1)
-            .flat_map(|r| (0..cols - 1).map(move |c| (c, r)))
-            .flat_map(|(c, r)| {
-                let i00 = r * cols + c;
-                let (i10, i01) = (i00 + 1, i00 + cols);
-                let i11 = i01 + 1;
-                [i00, i10, i11, i00, i11, i01]
-            })
-            .collect();
-        let [x0, y0, x1, y1] = t.extent();
-        TerrainMesh {
-            origin: DVec3::new(t.origin[0], t.origin[1], base),
-            size: [(x1 - x0) as f32, (y1 - y0) as f32],
-            vertices,
-            indices,
-        }
-    }
-}
-
 /// The terrain in one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainDraw {
     pub mesh: Arc<TerrainMesh>,
     /// The mesh origin relative to the eye.
     pub offset: [f32; 3],
-    /// `[interval, index interval, phase, 0]` (meters): the phase is the mesh origin's height
-    /// modulo the index interval, so contours land on absolute elevations.
-    pub contours: [f32; 4],
+    /// `[interval, phase, 0, 0]` (meters): the height of a sheet of card, and the mesh
+    /// origin's height modulo it, so sheet edges land on absolute elevations. All zero for smooth
+    /// ground, which has no levels.
+    pub levels: [f32; 4],
     /// The mesh's extent east and north (meters), to fade its edges into the paper.
     pub size: [f32; 2],
 }
@@ -483,15 +415,15 @@ pub struct FrameData {
     /// [`ViewMode::Wireframe`] only: fill faces translucently in the box color.
     pub wire_fill: bool,
     pub grid: Option<GridParams>,
-    /// The site's ground, drawn topographically (see [`TerrainMesh`]).
+    /// The site's ground, smooth or as a card model (see [`TerrainMesh`]).
     pub terrain: Option<TerrainDraw>,
     pub marker: Option<MarkerParams>,
     /// [`ViewMode::Render`] only.
     pub shadow: Option<ShadowParams>,
     /// Eye height above the ground plane (render-mode ground).
     pub eye_height: f32,
-    /// sRGB paper color.
-    pub background: [f32; 3],
+    /// The colors to draw in (the theme's, see [`Theme`](crate::Theme)).
+    pub palette: Palette,
     /// Viewport size in logical pixels (the renderer derives the pixel ratio from it, so line
     /// widths are in logical pixels on any display).
     pub viewport: [f32; 2],
@@ -504,7 +436,8 @@ pub struct FrameOptions {
     /// view is a drawing on paper, and the site's terrain is its ground (see
     /// `docs/plans/active/terrain-and-survey.md`).
     pub show_grid: bool,
-    pub background: [f32; 3],
+    /// The colors to draw in: a [`Theme`](crate::Theme)'s, perhaps with its paper changed.
+    pub palette: Palette,
     /// Pivot marker radius in logical pixels.
     pub marker_px: f64,
     /// Entities marked as selected: each one's convex-hull outline is drawn on top.
@@ -526,18 +459,9 @@ pub struct FrameOptions {
     pub terrain: Option<Arc<TerrainMesh>>,
 }
 
-/// sRGB paper color: the background of every view mode.
-pub const PAPER_COLOR: [f32; 3] = [0.969, 0.969, 0.957];
-/// sRGB ink for outlines.
-pub const INK_COLOR: [f32; 3] = [0.16, 0.16, 0.19];
-/// sRGB ink for dimensions and other annotations.
-pub const ANNOTATION_COLOR: [f32; 3] = [0.10, 0.29, 0.62];
-/// sRGB ink of the selection: a crisp black outline (the element's own fill is untouched).
-pub const HIGHLIGHT_COLOR: [f32; 3] = [0.05, 0.05, 0.06];
-/// Width of a selected element's hull outline (logical pixels).
+/// Width of a selected element's hull outline (logical pixels), drawn crisply in the palette's
+/// [`highlight`](Palette::highlight) (the element's own fill is untouched).
 pub const HIGHLIGHT_PX: f32 = 2.0;
-/// sRGB graphite for plain wireframe.
-pub const WIRE_COLOR: [f32; 3] = [0.27, 0.27, 0.30];
 /// Surface used in lit rendering when an entity has no appearance.
 pub const DEFAULT_SURFACE: [f32; 2] = [0.8, 0.0];
 /// Direction toward the sun (from the south-west, about 50° up). Normalized before use.
@@ -548,7 +472,7 @@ impl Default for FrameOptions {
         FrameOptions {
             mode: ViewMode::Inspect,
             show_grid: false,
-            background: PAPER_COLOR,
+            palette: Palette::default(),
             marker_px: 9.0,
             highlight: Vec::new(),
             hover: None,
@@ -848,7 +772,7 @@ impl FrameData {
         let now = engine.time();
         let base_color = |e: &Entity| match (&options.color_by, mode) {
             (Some(c), _) => c.color_of(e, now),
-            (None, ViewMode::Wireframe) => WIRE_COLOR,
+            (None, ViewMode::Wireframe) => options.palette.wire,
             (None, ViewMode::Inspect) => e.color,
             (None, ViewMode::Render) => e.appearance.map_or(e.color, |a| a.color),
         };
@@ -880,7 +804,7 @@ impl FrameData {
             let hovered = options.hover == Some(e.id);
             let mut pen = match mode {
                 ViewMode::Inspect => Pen {
-                    color: INK_COLOR,
+                    color: options.palette.ink,
                     alpha: 0.92,
                     silhouette: 2.1,
                     crease: 1.2,
@@ -890,7 +814,7 @@ impl FrameData {
                     faint: 0.5,
                 },
                 ViewMode::Render => Pen {
-                    color: INK_COLOR,
+                    color: options.palette.ink,
                     alpha: 0.78,
                     silhouette: 1.7,
                     crease: 0.9,
@@ -902,7 +826,7 @@ impl FrameData {
                 ViewMode::Wireframe => Pen {
                     color: match &options.color_by {
                         Some(c) => darken(c.color_of(e, now), 0.72),
-                        None => WIRE_COLOR,
+                        None => options.palette.wire,
                     },
                     alpha: 0.9,
                     silhouette: 1.7,
@@ -918,7 +842,7 @@ impl FrameData {
                 },
             };
             if hovered {
-                pen.color = INK_COLOR;
+                pen.color = options.palette.ink;
                 pen.alpha = 1.0;
                 pen.silhouette *= 1.25;
             }
@@ -1049,7 +973,7 @@ impl FrameData {
                 continue;
             }
             for (a, b) in hull_outline(e, &obs) {
-                annotations.push(precise(a, b, HIGHLIGHT_COLOR, HIGHLIGHT_PX));
+                annotations.push(precise(a, b, options.palette.highlight, HIGHLIGHT_PX));
             }
         }
         annotations.extend(
@@ -1102,22 +1026,20 @@ impl FrameData {
             grid,
             terrain: options.terrain.as_ref().map(|mesh| TerrainDraw {
                 offset: f32x3(mesh.origin - eye),
-                contours: [
-                    CONTOUR_INTERVAL as f32,
-                    INDEX_CONTOUR_INTERVAL as f32,
-                    // Contours land on absolute elevations at any coordinates: the mesh's
-                    // heights are relative to its origin, whose own height is reduced modulo
-                    // the index interval here, in f64.
-                    mesh.origin.z.rem_euclid(INDEX_CONTOUR_INTERVAL) as f32,
-                    0.0,
-                ],
+                // Sheet edges land on absolute elevations at any coordinates: the mesh's
+                // heights are relative to its origin, whose own height is reduced modulo the
+                // interval here, in f64.
+                levels: mesh.style.interval().map_or([0.0; 4], |interval| {
+                    let phase = mesh.origin.z.rem_euclid(interval);
+                    [interval as f32, phase as f32, 0.0, 0.0]
+                }),
                 size: mesh.size,
                 mesh: Arc::clone(mesh),
             }),
             marker: marker.flatten(),
             shadow,
             eye_height: eye.z as f32,
-            background: options.background,
+            palette: options.palette,
             viewport: [viewport.width as f32, viewport.height as f32],
         }
     }

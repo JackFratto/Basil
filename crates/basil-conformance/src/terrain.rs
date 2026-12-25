@@ -19,6 +19,7 @@ pub fn terrains() -> impl Strategy<Value = Terrain> {
         proptest::collection::vec(-20.0..20.0f64, 144),
     )
         .prop_map(|(columns, rows, cell, ox, oy, h)| Terrain {
+            voxels: None,
             origin: [ox, oy],
             cell,
             columns,

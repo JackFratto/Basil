@@ -53,6 +53,7 @@ web-sys = { workspace = true, features = [
   "ResizeObserver",
   "ResizeObserverEntry",
   "KeyboardEvent",
+  "MediaQueryList",
   "Text",
   "ScrollIntoViewOptions",
   "ScrollLogicalPosition",
@@ -63,6 +64,7 @@ web-sys = { workspace = true, features = [
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 basil-core.workspace = true
+basil-render.workspace = true
 basil-ifc.workspace = true
 basil-session.workspace = true
 basil-sample.workspace = true

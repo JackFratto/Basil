@@ -23,7 +23,7 @@ mod dom;
 pub mod input;
 mod viewer;
 
-pub use basil_render::{ColorBy, ViewMode};
+pub use basil_render::{ColorBy, GroundStyle, Theme, ViewMode};
 pub use basil_session::{self as session, Action, Changes, Cursor, Session};
 pub use dom::Listener;
 pub use viewer::{ListenerId, ViewerError, ViewerOptions, WebViewer};

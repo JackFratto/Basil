@@ -7,10 +7,12 @@
 use basil_core::camera::{CameraError, CameraLimits, CameraObservation, Projection};
 use basil_core::input::{DragMode, KeyBindings};
 use basil_core::manipulator::Edit;
+use basil_core::voxels::{ColumnEdit, Edge, Material, Outlines, Rim, Run, Voxels};
 use basil_core::*;
-use basil_render::{ColorBy, ViewMode};
+use basil_render::{ColorBy, GroundStyle, Theme, ViewMode};
 use basil_session::{
-    Action, AxonometricPreset, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection, SelectMode,
+    Action, AxonometricPreset, BrushKind, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection,
+    PadSides, SelectMode,
 };
 use ts_rs::{Config, TS};
 
@@ -22,14 +24,17 @@ fn render() -> String {
         Appearance::decl(&cfg),
         Attachment::decl(&cfg),
         AxonometricPreset::decl(&cfg),
+        BrushKind::decl(&cfg),
         CameraCommand::decl(&cfg),
         CameraError::decl(&cfg),
         CameraLimits::decl(&cfg),
         CameraObservation::decl(&cfg),
         ColorBy::decl(&cfg),
         Coloring::decl(&cfg),
+        ColumnEdit::decl(&cfg),
         Command::decl(&cfg),
         DragMode::decl(&cfg),
+        Edge::decl(&cfg),
         Edit::decl(&cfg),
         EngineError::decl(&cfg),
         Entity::decl(&cfg),
@@ -38,6 +43,7 @@ fn render() -> String {
         EntityPose::decl(&cfg),
         Event::decl(&cfg),
         Geometry::decl(&cfg),
+        GroundStyle::decl(&cfg),
         Group::decl(&cfg),
         GroupId::decl(&cfg),
         InputBindings::decl(&cfg),
@@ -48,25 +54,32 @@ fn render() -> String {
         KeyChord::decl(&cfg),
         Keymap::decl(&cfg),
         Lifespan::decl(&cfg),
+        Material::decl(&cfg),
         MeshData::decl(&cfg),
         Modifiers::decl(&cfg),
+        Outlines::decl(&cfg),
         Pose::decl(&cfg),
         PropertyValue::decl(&cfg),
         MoveFrame::decl(&cfg),
         NudgeDirection::decl(&cfg),
+        PadSides::decl(&cfg),
         PointerButton::decl(&cfg),
         Predecessor::decl(&cfg),
         Projection::decl(&cfg),
         Ray::decl(&cfg),
+        Rim::decl(&cfg),
         Route::decl(&cfg),
         RouteEnd::decl(&cfg),
+        Run::decl(&cfg),
         SelectMode::decl(&cfg),
         System::decl(&cfg),
         Terrain::decl(&cfg),
+        Theme::decl(&cfg),
         Timestamp::decl(&cfg),
         Tool::decl(&cfg),
         ViewMode::decl(&cfg),
         Viewport::decl(&cfg),
+        Voxels::decl(&cfg),
     ];
     let mut out = String::from(
         "// Generated from the Rust types in basil-core, basil-render and basil-session by ts-rs. Do not edit by hand.\n\

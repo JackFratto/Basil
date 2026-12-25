@@ -16,8 +16,8 @@
 use basil_core::sketch::FlatTri;
 use basil_core::{CameraCommand, Command, Engine, Entity, EntityId, Lifespan, Terrain, Timestamp};
 use basil_render::{
-    ANNOTATION_COLOR, AnnotationLine, ColorBy, FrameData, FrameOptions, OverlayBox, PixelLayout,
-    Renderer, TerrainMesh, ViewMode, WgpuRenderer, hull_outline,
+    AnnotationLine, ColorBy, FrameData, FrameOptions, GroundStyle, OverlayBox, Palette,
+    PixelLayout, Renderer, TerrainMesh, Theme, ViewMode, WgpuRenderer, hull_outline,
 };
 use glam::DVec3;
 use std::cell::Cell;
@@ -29,7 +29,9 @@ mod meshes;
 
 const W: u32 = 320;
 const H: u32 = 200;
-const BG: [f32; 3] = basil_render::PAPER_COLOR;
+/// The invariants are checked on drawing paper, the theme with grain (the others are flat).
+const PAPER: Palette = Theme::Paper.palette();
+const BG: [f32; 3] = PAPER.paper;
 
 /// One test on the GPU at a time. Cargo runs tests on parallel threads, each with its own
 /// device, and the Vulkan loader in Ubuntu 26.04 (1.4.341, as on CI's runner) segfaults in
@@ -158,7 +160,7 @@ fn draw_mode(r: &mut WgpuRenderer, engine: &Engine, mode: ViewMode, grid: bool) 
     let opts = FrameOptions {
         mode,
         show_grid: grid,
-        background: BG,
+        palette: PAPER,
         ..FrameOptions::default()
     };
     draw_with(r, engine, &opts)
@@ -197,31 +199,98 @@ fn save(name: &str, img: &[u8], w: u32, h: u32) {
     enc.write_header().unwrap().write_image_data(img).unwrap();
 }
 
+fn rgb8(c: [f32; 3]) -> [u8; 3] {
+    c.map(|v| (v * 255.0).round() as u8)
+}
+
+/// Every theme's sheet: drawing paper within its grain, the flat themes exactly.
 #[test]
 fn ren_001_empty_frame_is_blank_paper() {
     let Some(mut r) = renderer(W, H) else { return };
-    for mode in ViewMode::ALL {
-        let img = draw_mode(&mut r, &engine(DVec3::ZERO, vec![]), mode, false);
-        save(&format!("ren_001_{mode:?}"), &img, W, H);
-        let mut sum = [0u64; 3];
-        for y in 0..H {
-            for x in 0..W {
-                let p = pixel(&img, W, x, y);
-                assert!(
-                    diff(p, bg8()) <= 12,
-                    "{mode:?}: pixel ({x},{y}) = {p:?} is not paper {:?}",
-                    bg8()
-                );
-                for i in 0..3 {
-                    sum[i] += p[i] as u64;
+    for theme in Theme::ALL {
+        let palette = theme.palette();
+        let paper = rgb8(palette.paper);
+        let tolerance = if palette.grain > 0.0 { 12 } else { 0 };
+        for mode in ViewMode::ALL {
+            let opts = FrameOptions {
+                mode,
+                palette,
+                ..FrameOptions::default()
+            };
+            let img = draw_with(&mut r, &engine(DVec3::ZERO, vec![]), &opts);
+            save(&format!("ren_001_{}_{mode:?}", theme.id()), &img, W, H);
+            let mut sum = [0u64; 3];
+            for y in 0..H {
+                for x in 0..W {
+                    let p = pixel(&img, W, x, y);
+                    assert!(
+                        diff(p, paper) <= tolerance,
+                        "{theme:?} {mode:?}: pixel ({x},{y}) = {p:?} is not paper {paper:?}"
+                    );
+                    for i in 0..3 {
+                        sum[i] += p[i] as u64;
+                    }
                 }
             }
+            let mean = sum.map(|v| (v / (W * H) as u64) as u8);
+            assert!(
+                diff(mean, paper) <= 2,
+                "{theme:?} {mode:?}: the grain averages to {mean:?}, not the paper color {paper:?}"
+            );
         }
-        let mean = sum.map(|v| (v / (W * H) as u64) as u8);
+    }
+}
+
+/// Each theme draws the reference scene on its own sheet, in ink that reads on it, with faces
+/// that keep their colors (on a dark sheet too).
+#[test]
+fn themes_draw_on_their_own_sheet() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = engine(DVec3::ZERO, scene(DVec3::ZERO));
+    for theme in Theme::ALL {
+        let palette = theme.palette();
+        let paper = rgb8(palette.paper);
+        for mode in ViewMode::ALL {
+            let opts = FrameOptions {
+                mode,
+                palette,
+                ..FrameOptions::default()
+            };
+            let img = draw_with(&mut r, &e, &opts);
+            save(&format!("theme_{}_{mode:?}", theme.id()), &img, W, H);
+            if palette.grain == 0.0 && mode != ViewMode::Render {
+                // Away from the model (render mode has a ground with shadows): the sheet itself.
+                assert_eq!(
+                    pixel(&img, W, 2, 2),
+                    paper,
+                    "{theme:?} {mode:?}: the corner"
+                );
+            }
+            // Ink: pixels far from the paper toward the ink's side.
+            let (lp, li) = (luminance(paper), luminance(rgb8(palette.ink)));
+            let inked = (0..H)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let l = luminance(pixel(&img, W, x, y));
+                    (l - lp).abs() > 60.0 && (l - lp).signum() == (li - lp).signum()
+                })
+                .count();
+            assert!(inked > 200, "{theme:?} {mode:?}: only {inked} inked pixels");
+        }
+        // Inspect mode: the red box at the center is still red, and clearly off the sheet.
+        let opts = FrameOptions {
+            palette,
+            ..FrameOptions::default()
+        };
+        let img = draw_with(&mut r, &e, &opts);
+        let c = pixel(&img, W, W / 2, H / 2);
         assert!(
-            diff(mean, bg8()) <= 2,
-            "{mode:?}: the grain averages to {mean:?}, not the paper color {:?}",
-            bg8()
+            diff(c, paper) > 40,
+            "{theme:?}: center {c:?} looks like paper"
+        );
+        assert!(
+            c[0] as f32 > c[1] as f32 * 1.3 && c[0] > c[2],
+            "{theme:?}: center {c:?} should be the red box"
         );
     }
 }
@@ -361,7 +430,7 @@ fn ren_006_highlight_changes_only_that_entity() {
     for ids in [vec![EntityId(1)], vec![EntityId(1), EntityId(2)]] {
         let opts = FrameOptions {
             show_grid: false,
-            background: BG,
+            palette: PAPER,
             highlight: ids.clone(), // the red box at the center (and the blue one)
             ..FrameOptions::default()
         };
@@ -472,7 +541,7 @@ fn ren_008_wireframe_fill_colors_by_property() {
     let opts = FrameOptions {
         mode: ViewMode::Wireframe,
         show_grid: false,
-        background: BG,
+        palette: PAPER,
         color_by: Some(ColorBy::systems()),
         ..FrameOptions::default()
     };
@@ -616,7 +685,7 @@ fn ren_012_overlay_draws_on_top() {
         let opts = FrameOptions {
             mode,
             show_grid: false,
-            background: BG,
+            palette: PAPER,
             overlay: vec![OverlayBox {
                 center: behind,
                 size: DVec3::splat(1.5),
@@ -655,7 +724,7 @@ fn ren_012_overlay_draws_on_top() {
         let opts = FrameOptions {
             mode,
             show_grid: false,
-            background: BG,
+            palette: PAPER,
             sketch: vec![layer],
             ..FrameOptions::default()
         };
@@ -722,10 +791,10 @@ fn ren_014_annotations_draw_on_top() {
     let line = AnnotationLine {
         a: o.pivot - o.right * 3.0,
         b: o.pivot + o.right * 3.0,
-        color: ANNOTATION_COLOR,
+        color: PAPER.annotation,
         width: 3.0,
     };
-    let ink = ANNOTATION_COLOR.map(|c| (c * 255.0).round() as u8);
+    let ink = PAPER.annotation.map(|c| (c * 255.0).round() as u8);
     for mode in ViewMode::ALL {
         let opts = FrameOptions {
             mode,
@@ -954,7 +1023,7 @@ fn ren_018_colorings_apply_in_every_mode() {
             let opts = FrameOptions {
                 mode,
                 show_grid: false,
-                background: BG,
+                palette: PAPER,
                 color_by,
                 ..FrameOptions::default()
             };
@@ -969,79 +1038,268 @@ fn ren_018_colorings_apply_in_every_mode() {
     }
 }
 
+/// `e`'s terrain, drawn on paper in `style`.
+fn draw_ground(r: &mut WgpuRenderer, e: &Engine, style: GroundStyle) -> Vec<u8> {
+    let opts = FrameOptions {
+        palette: PAPER,
+        terrain: e
+            .scene()
+            .terrain()
+            .map(|t| std::sync::Arc::new(TerrainMesh::build(t, style))),
+        ..FrameOptions::default()
+    };
+    draw_with(r, e, &opts)
+}
+
+/// `height` (over a plan point from the middle) as a site 60 m square at `at`, seen from
+/// `eye` from there.
+fn site(at: DVec3, eye: DVec3, height: impl Fn(f64, f64) -> f64) -> Engine {
+    let terrain = Terrain::from_fn([at.x - 30.0, at.y - 30.0], 0.5, 121, 121, |x, y| {
+        at.z + height(x - at.x, y - at.y)
+    });
+    let mut e = new_engine();
+    for c in [
+        Command::SetViewport {
+            width: W as f64,
+            height: H as f64,
+        },
+        Command::SetTerrain {
+            terrain: Some(terrain),
+        },
+        Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: at + eye,
+                target: at,
+            },
+        },
+    ] {
+        e.dispatch(&c).unwrap();
+    }
+    e
+}
+
 #[test]
-fn ren_019_terrain_draws_contours_at_their_elevations() {
+fn ren_019_terrain_is_drawn_smooth_or_as_card() {
     let Some(mut r) = renderer(W, H) else { return };
-    // A plane rising 1 m in 10 to the east, seen from (almost) straight above: contours every
-    // 0.5 m are north-south lines every 5 m, an index contour every 25 m.
-    let site = |at: DVec3| -> Engine {
-        let terrain = Terrain::from_fn([at.x - 30.0, at.y - 30.0], 2.0, 31, 31, |x, _| {
-            at.z + 0.1 * (x - at.x)
-        });
-        let mut e = new_engine();
-        for c in [
-            Command::SetViewport {
-                width: W as f64,
-                height: H as f64,
-            },
-            Command::SetTerrain {
-                terrain: Some(terrain),
-            },
-            Command::Camera {
-                command: CameraCommand::LookAt {
-                    eye: at + DVec3::new(0.0, -1.0, 40.0),
-                    target: at,
-                },
-            },
-        ] {
-            e.dispatch(&c).unwrap();
-        }
-        e
-    };
-    let drawn = |r: &mut WgpuRenderer, e: &Engine| {
-        let opts = FrameOptions {
-            background: BG,
-            terrain: e
-                .scene()
-                .terrain()
-                .map(|t| std::sync::Arc::new(TerrainMesh::build(t))),
-            ..FrameOptions::default()
-        };
-        draw_with(r, e, &opts)
-    };
-    let e = site(DVec3::ZERO);
-    let img = drawn(&mut r, &e);
-    save("ren_019_contours", &img, W, H);
+    let above = DVec3::new(0.0, -1.0, 40.0);
+    let far = DVec3::new(5.0e6, -5.0e6, 1000.0);
+
+    // Smooth: a round hill in shaded relief. Along a line over it the shade changes
+    // gently, with no line or step anywhere, and its sides toward and away from the light differ.
+    let hill = |x: f64, y: f64| 3.0 * (-(x * x + y * y) / 120.0).exp();
+    let e = site(DVec3::ZERO, above, hill);
+    let img = draw_ground(&mut r, &e, GroundStyle::Smooth);
+    save("ren_019_smooth", &img, W, H);
     let (o, vp) = (e.observe(), e.viewport());
-    // The darkest pixel within a pixel of where a world point lands.
-    let ink_at = |x: f64, z: f64| {
+    let shade = |img: &[u8], x: f64, y: f64| {
+        let (sx, sy) = o
+            .project_to_screen(DVec3::new(x, y, hill(x, y)), &vp)
+            .unwrap();
+        luminance(pixel(img, W, sx.round() as u32, sy.round() as u32))
+    };
+    let along: Vec<f32> = (0..160)
+        .map(|k| shade(&img, -20.0 + 0.25 * f64::from(k), 0.0))
+        .collect();
+    let steepest = along
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        steepest <= 8.0,
+        "a line or a step across smooth ground: {steepest}"
+    );
+    let (toward, away) = (shade(&img, -6.0, 6.0), shade(&img, 6.0, -6.0));
+    assert!(
+        toward > away + 20.0,
+        "the relief reads: {toward} toward the light, {away} away"
+    );
+    let smooth_far = draw_ground(&mut r, &site(far, above, hill), GroundStyle::Smooth);
+    assert_images_match(&img, &smooth_far, "smooth ground at a 5e6 m offset");
+
+    // Card: a plane rising 1 m in 10 to the east, seen from (almost) straight above: a sheet
+    // for every 0.5 m, so a step every 5 m along x, each where the ground reaches the next level.
+    let ramp = |x: f64, _: f64| 0.1 * x;
+    let card = GroundStyle::Card { step: 500 };
+    let e = site(DVec3::ZERO, above, ramp);
+    let img = draw_ground(&mut r, &e, card);
+    save("ren_019_card_model", &img, W, H);
+    // Brightness at a world point on a sheet (the darkest pixel within one of it).
+    let at = |img: &[u8], x: f64, z: f64| {
         let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
         let (sx, sy) = (sx.round() as i64, sy.round() as i64);
         (-1..=1)
             .flat_map(|dx| (-1..=1).map(move |dy| (sx + dx, sy + dy)))
-            .map(|(x, y)| luminance(pixel(&img, W, x as u32, y as u32)))
+            .map(|(x, y)| luminance(pixel(img, W, x as u32, y as u32)))
             .fold(f32::MAX, f32::min)
     };
-    let paper_at = |x: f64, z: f64| {
-        let (sx, sy) = o.project_to_screen(DVec3::new(x, 0.0, z), &vp).unwrap();
-        luminance(pixel(&img, W, sx.round() as u32, sy.round() as u32))
-    };
-    for k in -3..=3 {
-        let (x, z) = (5.0 * f64::from(k), 0.5 * f64::from(k));
-        let (line, between) = (ink_at(x, z), paper_at(x + 2.5, z + 0.25));
+    for k in -3..=2 {
+        // The sheet at level 0.5 k runs from x = 5 k to the step up at 5 (k + 1).
+        let (x0, z) = (5.0 * f64::from(k), 0.5 * f64::from(k));
+        let (open, near, foot) = (
+            at(&img, x0 + 1.5, z),
+            at(&img, x0 + 3.0, z),
+            at(&img, x0 + 4.85, z),
+        );
         assert!(
-            line + 8.0 < between,
-            "contour at {z} m: {line} vs {between} halfway to the next"
+            (open - near).abs() <= 2.0,
+            "sheet at {z} m is flat: {open} vs {near} (no lines across it)"
+        );
+        assert!(
+            foot + 8.0 < open,
+            "the step up from {z} m shades the sheet below: {foot} vs {open}"
+        );
+        // From up here the step's own edge is out of sight, and its rim is inked.
+        let rim = at(&img, x0 + 5.02, z + 0.5);
+        assert!(
+            rim + 25.0 < open,
+            "the rim of the sheet above {z} m: {rim} vs {open}"
         );
     }
+    // Sheets of another thickness: a step every 1 m of height is one every 10 m.
+    let thick = draw_ground(&mut r, &e, GroundStyle::Card { step: 1000 });
     assert!(
-        ink_at(0.0, 0.0) + 3.0 < ink_at(5.0, 0.5),
-        "the index contour (0 m) is heavier than a minor one (0.5 m)"
+        at(&thick, 4.85, 0.0) + 8.0 > at(&thick, 1.5, 0.0),
+        "no step at 0.5 m"
     );
-    // At survey coordinates, the same drawing: the contours stay on their elevations.
-    let far = drawn(&mut r, &site(DVec3::new(5.0e6, -5.0e6, 1000.0)));
-    save("ren_019_contours_far", &far, W, H);
-    assert_images_match(&img, &far, "terrain at a 5e6 m offset");
+    assert!(
+        at(&thick, 9.85, 0.0) + 8.0 < at(&thick, 1.5, 0.0),
+        "one at 1 m"
+    );
+    // At survey coordinates, the same drawing: the steps stay on their elevations.
+    let card_far = draw_ground(&mut r, &site(far, above, ramp), card);
+    save("ren_019_card_model_far", &card_far, W, H);
+    assert_images_match(&img, &card_far, "terrain at a 5e6 m offset");
+
+    // Cut along an outline, 1 m up from level ground: in either style one upright face, in shade
+    // from its foot to its rim, with the ground flat right up to it on both sides.
+    let level = |_: f64, _: f64| 0.0;
+    let mut e = site(DVec3::ZERO, DVec3::new(0.0, -16.0, 10.0), level);
+    let mut terrain = e.scene().terrain().cloned().unwrap();
+    let mut v = terrain.voxelized();
+    let square = [[-4.1, -4.1], [4.1, -4.1], [4.1, 4.1], [-4.1, 4.1]];
+    let edits: Vec<_> = (0..v.columns * v.rows)
+        .map(|index| {
+            let p = v.center(index % v.columns, index / v.columns);
+            let away = basil_core::outline::distance(&square, p);
+            let inside = basil_core::outline::contains(&square, p);
+            let runs = &v.runs[index as usize];
+            basil_core::ColumnEdit {
+                index,
+                runs: if inside {
+                    basil_core::voxels::moved_to(runs, v.mm(1.0))
+                } else {
+                    runs.clone()
+                },
+                edges: basil_core::Outlines {
+                    shape: basil_core::Edge::new(
+                        if inside { away } else { -away },
+                        basil_core::Rim::Cut,
+                    ),
+                    paint: None,
+                },
+            }
+        })
+        .collect();
+    assert!(v.edit(&edits));
+    terrain.voxels = Some(v);
+    e.dispatch(&Command::SetTerrain {
+        terrain: Some(terrain),
+    })
+    .unwrap();
+    let (o, vp) = (e.observe(), e.viewport());
+    for (name, style) in [("smooth", GroundStyle::Smooth), ("card", card)] {
+        let img = draw_ground(&mut r, &e, style);
+        save(&format!("ren_019_cut_{name}"), &img, W, H);
+        let px = |x: f64, y: f64, z: f64| {
+            let (sx, sy) = o.project_to_screen(DVec3::new(x, y, z), &vp).unwrap();
+            luminance(pixel(&img, W, sx.round() as u32, sy.round() as u32))
+        };
+        for x in [-3.0, -1.3, 0.4, 2.7] {
+            let (top, ground) = (px(x, 0.0, 1.0), px(x, -8.0, 0.0));
+            assert!((top - ground).abs() <= 2.0, "{name}: {top} vs {ground}");
+            for z in [0.25, 0.75] {
+                let face = px(x, -4.1, z);
+                assert!(face + 25.0 < top, "{name}: the face at {x}, {z}: {face}");
+            }
+            // Level right up to it: above its rim, and in front of its foot past its shadow.
+            let (above, before) = (px(x, -3.4, 1.0), px(x, -5.2, 0.0));
+            assert!((above - top).abs() <= 2.0, "{name}: {above} vs {top}");
+            assert!((before - top).abs() <= 2.0, "{name}: {before} vs {top}");
+        }
+    }
+}
+
+/// Ground raised and painted stands on the site in its material, its side in shade, in either
+/// style.
+#[test]
+fn raised_ground_stands_on_the_site_in_its_material() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let mut terrain = Terrain::from_fn([-30.0, -30.0], 2.0, 31, 31, |_, _| 0.0);
+    let mut v = terrain.voxelized();
+    let grass = 1;
+    let edits: Vec<_> = (0..v.rows)
+        .flat_map(|j| (0..v.columns).map(move |i| (i, j)))
+        .filter(|&(i, j)| {
+            let [x, y] = v.center(i, j);
+            x.hypot(y) < 6.0
+        })
+        .map(|(i, j)| basil_core::ColumnEdit {
+            index: v.index(i, j) as u32,
+            runs: basil_core::voxels::with_top(v.column(i, j), v.top(i, j).unwrap() + 2000, grass),
+            edges: basil_core::Outlines::default(),
+        })
+        .collect();
+    assert!(v.edit(&edits));
+    terrain.voxels = Some(v);
+    let mut e = new_engine();
+    for c in [
+        Command::SetViewport {
+            width: W as f64,
+            height: H as f64,
+        },
+        Command::SetTerrain {
+            terrain: Some(terrain),
+        },
+        Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: DVec3::new(16.0, -22.0, 16.0),
+                target: DVec3::ZERO,
+            },
+        },
+    ] {
+        e.dispatch(&c).unwrap();
+    }
+    let (o, vp) = (e.observe(), e.viewport());
+    for (name, style) in [
+        ("ground_raised_smooth", GroundStyle::Smooth),
+        ("ground_raised_card", GroundStyle::Card { step: 500 }),
+    ] {
+        let img = draw_ground(&mut r, &e, style);
+        save(name, &img, W, H);
+        let px = |p: DVec3| {
+            let (x, y) = o.project_to_screen(p, &vp).unwrap();
+            pixel(&img, W, x.round() as u32, y.round() as u32)
+        };
+        let top = px(DVec3::new(0.0, 0.0, 2.0));
+        assert!(
+            top[1] > top[0] + 30 && top[1] > top[2] + 30,
+            "{name}: the top is green: {top:?}"
+        );
+        // Its south side, facing the camera, just under the top: the same green, in shade.
+        let side = px(DVec3::new(0.0, -5.87, 1.45));
+        assert!(
+            side[1] > side[0] && side[1] > side[2],
+            "{name}: the side is green: {side:?}"
+        );
+        assert!(
+            luminance(side) + 15.0 < luminance(top),
+            "{name}: {side:?} vs {top:?}"
+        );
+        // The site around it is the board.
+        let board = px(DVec3::new(-20.0, -20.0, 0.0));
+        let site = rgb8(basil_render::SITE_COLOR);
+        assert!(diff(board, site) <= 6, "{name}: {board:?} vs {site:?}");
+    }
 }
 
 /// The render invariants again, in a parallel (axonometric) view. REN-003 checks its own
@@ -1075,10 +1333,7 @@ fn render_invariants_hold_in_a_parallel_view() {
             meshes::ren_018_colorings_apply_to_meshes_in_every_mode,
         ),
         ("REN-020", meshes::ren_020_meshes_are_translation_invariant),
-        (
-            "REN-019",
-            ren_019_terrain_draws_contours_at_their_elevations,
-        ),
+        ("REN-019", ren_019_terrain_is_drawn_smooth_or_as_card),
     ];
     let failed: Vec<&str> = invariants
         .into_iter()

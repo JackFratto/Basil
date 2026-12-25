@@ -202,6 +202,13 @@ async fn open_at(query: &str, size: &str) -> Page {
     ] {
         caps.add_arg(arg).unwrap();
     }
+    // More of Chrome's switches, such as `--use-angle=swiftshader` to draw in software as CI does.
+    for arg in std::env::var("BASIL_CHROME_ARGS")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        caps.add_arg(arg).unwrap();
+    }
     caps.add_arg(&format!("--user-data-dir={}", profile.display()))
         .unwrap();
     // Chrome's download folder can't have the verbatim prefix canonicalize adds on Windows.
@@ -387,31 +394,11 @@ struct Canvas {
 }
 
 impl Canvas {
-    /// Luminance (0..255) of the darkest device pixel within `reach` CSS pixels of a canvas
-    /// point given in CSS pixels.
-    fn darkest_near(&self, (x, y): (f64, f64), reach: f64) -> f64 {
-        let (lo, hi) = ((-reach * self.scale).round(), (reach * self.scale).round());
-        let (cx, cy) = ((x * self.scale).round(), (y * self.scale).round());
-        let mut darkest = f64::MAX;
-        let mut dy = lo;
-        while dy <= hi {
-            let mut dx = lo;
-            while dx <= hi {
-                let (px, py) = (cx + dx, cy + dy);
-                if px >= 0.0
-                    && py >= 0.0
-                    && px < f64::from(self.width)
-                    && py < f64::from(self.height)
-                {
-                    let i = ((py as u32 * self.width + px as u32) * 4) as usize;
-                    let [r, g, b] = [0, 1, 2].map(|k| f64::from(self.rgba[i + k]));
-                    darkest = darkest.min(0.2126 * r + 0.7152 * g + 0.0722 * b);
-                }
-                dx += 1.0;
-            }
-            dy += 1.0;
-        }
-        darkest
+    /// The color of the device pixel at a canvas point given in CSS pixels.
+    fn rgb_at(&self, (x, y): (f64, f64)) -> [u8; 3] {
+        let px = |v: f64, max: u32| ((v * self.scale).round().max(0.0) as u32).min(max - 1);
+        let i = ((px(y, self.height) * self.width + px(x, self.width)) * 4) as usize;
+        [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2]]
     }
 }
 
@@ -1700,6 +1687,88 @@ async fn render_mode_is_a_shaded_drawing_on_paper() {
         changed > (w * h / 50) as usize,
         "render mode should look different from inspect ({changed} pixels changed)"
     );
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn settings_switch_the_theme_and_remember_it() {
+    let page = open().await;
+    let data_theme = "return document.documentElement.dataset.theme";
+    // The stage fills the page behind the floating windows.
+    let page_bg = "return getComputedStyle(document.querySelector('.stage')).backgroundColor";
+    let menu_hidden = "return document.getElementById('settings-menu').hidden";
+    let checked = |id: &str| {
+        format!(
+            "return document.querySelector('[data-theme-choice={id}]').getAttribute('aria-checked')"
+        )
+    };
+    // The share of the uncovered view that is exactly `c`.
+    let share = |img: &[u8], c: [u8; 3]| {
+        let n = img.chunks(4).filter(|p| p[..3] == c).count();
+        n as f64 / (img.len() / 4) as f64
+    };
+
+    // Pure white at first: the drawing's paper and the page behind the windows.
+    assert_eq!(page.hook("theme()").await, json!("light"));
+    assert_eq!(page.js(data_theme).await, json!("light"));
+    assert_eq!(page.js(page_bg).await, json!("rgb(255, 255, 255)"));
+    let (_, _, img) = page.canvas_rgba().await;
+    let white = share(&img, [255, 255, 255]);
+    assert!(white > 0.2, "only {white:.2} of the view is pure white");
+
+    // File → Settings → Dark: the drawing and the panels both.
+    page.click_css("#file").await;
+    page.click_css("#settings").await;
+    assert_eq!(
+        page.js("return document.getElementById('file-menu').hidden")
+            .await,
+        json!(true),
+        "the File menu gives way to the settings"
+    );
+    assert_eq!(page.js(menu_hidden).await, json!(false));
+    assert_eq!(page.js(&checked("light")).await, json!("true"));
+    page.click_css("[data-theme-choice=dark]").await;
+    assert_eq!(page.hook("theme()").await, json!("dark"));
+    assert_eq!(page.js(data_theme).await, json!("dark"));
+    assert_eq!(page.js(page_bg).await, json!("rgb(22, 24, 28)"));
+    assert_eq!(page.js(&checked("dark")).await, json!("true"));
+    assert_eq!(page.js(&checked("light")).await, json!("false"));
+    page.frames(3).await;
+    let (_, _, img) = page.canvas_rgba().await;
+    let dark = share(&img, [22, 24, 28]);
+    // The sample site fills most of the view; around it is the sheet.
+    assert!(dark > 0.1, "only {dark:.2} of the view is the dark sheet");
+    assert!(
+        share(&img, [255, 255, 255]) < 0.01,
+        "white left on the dark sheet"
+    );
+    page.save_screenshot("theme-dark.png").await;
+
+    // Remembered across a reload.
+    page.driver.refresh().await.unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.hook("theme()").await, json!("dark"));
+    assert_eq!(page.hook("themePreference()").await, json!("dark"));
+    assert_eq!(page.js(data_theme).await, json!("dark"));
+
+    // Paper is the natural sheet; System follows the computer (light in headless Chrome).
+    page.click_css("#file").await;
+    page.click_css("#settings").await;
+    page.click_css("[data-theme-choice=paper]").await;
+    assert_eq!(page.hook("theme()").await, json!("paper"));
+    assert_eq!(page.js(page_bg).await, json!("rgb(247, 247, 244)"));
+    page.click_css("[data-theme-choice=system]").await;
+    assert_eq!(page.hook("themePreference()").await, json!("system"));
+    let system = page
+        .js("return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'")
+        .await;
+    assert_eq!(page.hook("theme()").await, system);
+    page.click_css("[data-theme-choice=light]").await;
+    assert_eq!(page.hook("theme()").await, json!("light"));
+    // Esc closes the menu.
+    page.press(ESCAPE).await;
+    assert_eq!(page.js(menu_hidden).await, json!(true));
     page.close().await;
 }
 
@@ -3574,101 +3643,421 @@ async fn axonometric_views_draw_vertical_edges_parallel() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
-async fn the_site_is_drawn_with_contours() {
-    // TER-001 and REN-019 end to end: the sample site loads with the project, and wherever the
-    // ground on screen crosses a contour elevation there is a line of ink: every 0.5 m a light
-    // one, every 2.5 m a heavier index line.
+async fn the_ground_is_smooth_or_a_card_model() {
+    // REN-019 end to end: the sample site loads with the project, drawn as sheets of card, shaded
+    // where they step down, and File → Settings → Ground makes it a smooth surface.
     let page = open().await;
-    let site = basil_sample::reference_terrain(DVec3::ZERO);
-    // Rows across the uncovered part of the view, each point picked in the page, with the row
-    // below it (the drawing measures its slope and line spacing in both screen directions).
-    let rows = page
-        .js("const [l, t, r, b] = window.__basil.freeArea(); const rows = [];
-             for (const f of [0.5, 0.6, 0.7, 0.8, 0.9]) {
-               const y = Math.round(t + (b - t) * f);
-               for (const dy of [0, 1]) {
-                 const row = [];
-                 for (let x = Math.ceil(l) + 3; x < r - 3; x++) row.push(window.__basil.pick(x, y + dy));
-                 rows.push([Math.ceil(l) + 3, y + dy, row]);
-               }
-             }
-             return rows;")
-        .await;
-    let [x0, y0, x1, y1] = site.extent();
-    let fade = (x1 - x0).min(y1 - y0) * 0.05;
-    // A point on the site's surface (not an element or the plane), clear of its faded edge.
-    let ground = |v: &Value| -> Option<DVec3> {
-        let p = DVec3::from(serde_json::from_value::<[f64; 3]>(v.clone()).ok()?);
-        let inset = (p.x - x0).min(p.y - y0).min(x1 - p.x).min(y1 - p.y);
-        ((p.z - site.height_at(p.x, p.y)?).abs() < 1e-6 && inset > fade).then_some(p)
+    page.frames(2).await;
+    let card = basil_render::SITE_COLOR.map(|c| (c * 255.0).round() as i32);
+    let pixels = |img: &[u8]| -> Vec<[i32; 3]> {
+        img.chunks(4)
+            .map(|p| [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])])
+            .collect()
     };
-    let canvas = page.canvas().await;
-    let lum = |x: f64, y: f64| canvas.darkest_near((x, y), 0.0);
-    let rows = rows.as_array().unwrap();
-    // (how much darker the line is than the paper around it, an index line?)
-    let mut lines: Vec<(f64, bool)> = Vec::new();
-    for pair in rows.chunks(2) {
-        let (left, y) = (pair[0][0].as_f64().unwrap(), pair[0][1].as_f64().unwrap());
-        let here: Vec<_> = pair[0][2].as_array().unwrap().iter().map(ground).collect();
-        let below: Vec<_> = pair[1][2].as_array().unwrap().iter().map(ground).collect();
-        for i in 0..here.len() - 1 {
-            let (Some(p), Some(right), Some(down)) = (here[i], here[i + 1], below[i]) else {
-                continue;
-            };
-            let level = |z: f64| (z / 0.5).floor();
-            if level(p.z) == level(right.z) {
-                continue;
-            }
-            // Where the drawing promises a full line: the slope and spacing as the shader
-            // measures them (screen derivatives), well past its fades.
-            let dz = (right.z - p.z).abs() + (down.z - p.z).abs();
-            let dsite = ((right - p).truncate().abs() + (down - p).truncate().abs()).length();
-            if dz / dsite < 0.012 || dz / 0.5 > 0.08 {
-                continue;
-            }
-            let x = left + i as f64;
-            let line = lum(x, y).min(lum(x + 1.0, y));
-            // The paper either side, beyond the line's reach: the brighter half of a few pixels
-            // (the paper has grain).
-            let mut paper: Vec<f64> = (4..=7)
-                .flat_map(|d| [lum(x - f64::from(d), y), lum(x + 1.0 + f64::from(d), y)])
-                .collect();
-            paper.sort_by(f64::total_cmp);
-            let paper = paper[paper.len() / 2];
-            let crossed = level(p.z).max(level(right.z)) * 0.5;
-            let index = (crossed / 2.5).round() * 2.5 == crossed;
-            lines.push((paper - line, index));
-        }
-    }
+    // How bright a pixel is next to flat card, if it is board-toned.
+    let tone = |p: &[i32; 3]| {
+        let k = f64::from(p[0] + p[1] + p[2]) / f64::from(card[0] + card[1] + card[2]);
+        (0..3)
+            .all(|i| (f64::from(p[i]) - f64::from(card[i]) * k).abs() < 10.0)
+            .then_some(k)
+    };
+    assert_eq!(page.hook("groundStyle()").await, json!(500));
+    let (_, _, img) = page.canvas_rgba().await;
+    let on_card = pixels(&img);
     page.save_screenshot("site.png").await;
-    // Measured: index lines 38 to 55 levels darker than the paper, minor ones 8 to 20 (median
-    // 17); with no contours drawn, both within 2 of the paper (its grain).
-    let median = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
-        v.get(v.len() / 2).copied().unwrap_or(0.0)
+
+    // Settings → Ground → Smooth, and card again, with sheets of 1 m.
+    let steps_hidden = "return document.getElementById('ground-steps').hidden";
+    page.click_css("#file").await;
+    page.click_css("#settings").await;
+    assert_eq!(page.js(steps_hidden).await, json!(false));
+    page.click_css("[data-ground=smooth]").await;
+    assert_eq!(page.hook("groundStyle()").await, json!("smooth"));
+    assert_eq!(page.js(steps_hidden).await, json!(true));
+    page.frames(3).await;
+    page.save_screenshot("site-smooth.png").await;
+    let (_, _, img) = page.canvas_rgba().await;
+    let on_smooth = pixels(&img);
+    page.click_css("[data-ground=card]").await;
+    assert_eq!(page.hook("groundStyle()").await, json!(500));
+    page.frames(3).await;
+    page.save_screenshot("settings.png").await;
+    // Much of the view is flat card, and the edges of sheets are dark where smooth ground isn't.
+    // (Compared pixel by pixel: the building has greys like theirs, but the same in both.)
+    assert_eq!(on_card.len(), on_smooth.len());
+    let n = on_card.len() as f64;
+    let is_flat = |p: &&[i32; 3]| (0..3).all(|i| (p[i] - card[i]).abs() <= 2);
+    let flat = on_card.iter().filter(is_flat).count() as f64 / n;
+    let is_edge = |(a, b): &(&[i32; 3], &[i32; 3])| {
+        tone(a).is_some_and(|a| (0.55..0.8).contains(&a) && tone(b).is_some_and(|b| b > a + 0.1))
     };
-    let (index, minor): (Vec<_>, Vec<_>) = lines.iter().partition(|(_, index)| *index);
-    let index: Vec<f64> = index.iter().map(|(d, _)| *d).collect();
-    let minor: Vec<f64> = minor.iter().map(|(d, _)| *d).collect();
+    let edges = on_card.iter().zip(&on_smooth).filter(is_edge).count() as f64 / n;
+    assert!(flat > 0.15, "only {flat:.3} of the view is flat card");
     assert!(
-        index.len() >= 2 && minor.len() >= 10,
-        "too few contour crossings in view: {} index, {} minor",
-        index.len(),
-        minor.len()
+        edges > 0.005,
+        "only {edges:.4} of the view is the edge of a sheet"
     );
+    page.click_css("[data-ground-step='1000']").await;
+    assert_eq!(page.hook("groundStyle()").await, json!(1000));
+
+    // Remembered across a reload, and smooth again.
+    page.driver.refresh().await.unwrap();
+    page.wait_ready().await;
+    assert_eq!(page.hook("groundStyle()").await, json!(1000));
+    page.frames(2).await;
+    page.save_screenshot("site-card.png").await;
+    page.click_css("#file").await;
+    page.click_css("#settings").await;
+    let checked =
+        "return document.querySelector('[data-ground-step=\"1000\"]').getAttribute('aria-checked')";
+    assert_eq!(page.js(checked).await, json!("true"));
+    page.click_css("[data-ground=smooth]").await;
+    assert_eq!(page.hook("groundStyle()").await, json!("smooth"));
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn draw_terrain_in_a_curve_and_raise_it() {
+    let page = open().await;
+    // Draw → a terrain color.
+    page.click_css("#draw").await;
+    let colors = page
+        .js("return [...document.querySelectorAll('#draw-menu [data-terrain-color]')].map(b => b.dataset.terrainColor)")
+        .await;
+    assert_eq!(
+        colors,
+        json!(["grass", "earth", "sand", "water", "paving", "card"])
+    );
+    // A color for the pad (the menu stays open for a tool), then the tool.
+    page.click_css("#draw-menu [data-terrain-color=grass]")
+        .await;
+    assert_eq!(
+        page.js("return document.getElementById('draw-menu').hidden")
+            .await,
+        json!(false)
+    );
+    page.click_css("#draw-menu [data-terrain-tool=pad]").await;
+    assert_eq!(page.hook("drawing()").await, json!(true));
+    assert_eq!(page.hook("drawState()").await["asset"], json!("terrain"));
+    assert_eq!(page.text("draw").await.trim(), "Pad");
+    let now = "return document.querySelector('#draw-hint li.now').textContent";
+    assert_eq!(page.js(now).await, json!("1Outline"));
+
+    // Four points on the level ground south of the building, then the first again to close.
+    let slab = page.pose("Roof slab").await;
+    let (cx, south) = (slab.origin.x, slab.origin.y - slab.size.y / 2.0);
+    let pts = [
+        DVec3::new(cx - 7.0, south - 5.0, 0.0),
+        DVec3::new(cx + 7.0, south - 5.0, 0.0),
+        DVec3::new(cx + 6.0, south - 14.0, 0.0),
+        DVec3::new(cx - 6.0, south - 13.0, 0.0),
+    ];
+    for p in pts {
+        let at = page.screen_of_point(p).await;
+        page.move_canvas(at).await;
+        page.click_canvas(at.0, at.1).await;
+    }
+    assert_eq!(page.hook("drawState()").await["points"].as_f64(), Some(4.0));
     assert!(
-        index.iter().all(|d| *d >= 20.0),
-        "index contours should be drawn: {index:?}"
+        page.text("gizmo-readout").await.contains("m\u{b2}"),
+        "its area"
     );
-    let drawn = minor.iter().filter(|d| **d >= 5.0).count();
+    let first = page.screen_of_point(pts[0]).await;
+    page.move_canvas(first).await;
+    page.click_canvas(first.0, first.1).await;
+    assert_eq!(page.js(now).await, json!("2Level"));
+    // Its sides: one in two at first; one in one, from the bar.
+    let sides =
+        "return document.querySelector('#draw-hint .sides [aria-checked=true]').textContent";
+    assert_eq!(page.js(sides).await, json!("1:2"));
+    page.click_css("#draw-hint [data-pad-sides=oneToOne]").await;
+    assert_eq!(page.js(sides).await, json!("1:1"));
+    assert_eq!(page.js(now).await, json!("2Level"), "still choosing it");
+    // Up the screen, then click: a pad in grass, its sides graded to the site.
+    let up = (first.0, first.1 - 9.0);
+    page.move_canvas(up).await;
+    page.frames(2).await;
+    let top = page.hook("drawState()").await["point"][2].as_f64().unwrap();
     assert!(
-        drawn * 10 >= minor.len() * 9 && median(minor.clone()) >= 10.0,
-        "minor contours should be drawn: {minor:?}"
+        top >= 0.5 && ((top * 2.0).round() - top * 2.0).abs() < 1e-6,
+        "whole sheets of card: {top}"
     );
+    page.save_screenshot("terrain-draw.png").await;
+    let middle = (pts[0] + pts[2]) * 0.5;
+    let ground = format!("groundAt({}, {})", middle.x, middle.y);
+    let before = page.hook(&ground).await.as_f64().unwrap();
+    page.click_canvas(up.0, up.1).await;
+    // The ground inside the outline is filled to the level, and the bar says with how much: at
+    // least the outline's area (about 100 m²) times the rise.
+    let after = page.hook(&ground).await.as_f64().unwrap();
+    assert!((after - top).abs() < 1e-6, "ground {after}, level {top}");
+    assert_eq!(
+        page.hook(&format!("groundColorAt({}, {})", middle.x, middle.y))
+            .await,
+        json!("#78a35c"),
+        "in grass"
+    );
+    let moved = page.hook("earthwork()").await;
+    assert!(moved[1].as_f64().unwrap() > 90.0 * top, "{moved}");
+    let said = page
+        .js("return document.querySelector('#draw-hint .earthwork').textContent")
+        .await;
+    assert!(said.as_str().unwrap().contains("fill"), "{said}");
+    // Beyond the outline it falls away one in one: a meter out, a meter down.
+    let out = DVec3::new(cx, south - 5.0 + 1.2, 0.0);
+    let side = page
+        .hook(&format!("groundAt({}, {})", out.x, out.y))
+        .await
+        .as_f64()
+        .unwrap();
+    assert!(side < top - 0.1, "{side} beside a pad at {top}");
+    assert_eq!(page.js(now).await, json!("1Outline"), "ready for the next");
+    page.press(ESCAPE).await;
+    assert_eq!(page.hook("drawing()").await, json!(false));
+    page.frames(3).await;
+    let at = page
+        .screen_of_point(DVec3::new(middle.x, middle.y, top))
+        .await;
+    let green = page.canvas().await.rgb_at(at);
     assert!(
-        median(index.clone()) > median(minor.clone()) + 15.0,
-        "index contours should be heavier than minor ones: {index:?} vs {minor:?}"
+        green[1] > green[0] + 20 && green[1] > green[2] + 20,
+        "the top is grass green: {green:?}"
     );
+    page.save_screenshot("terrain.png").await;
+    // Closer, for the look of its edges.
+    let (ox, oy) = page.canvas_origin().await;
+    page.actions(json!([{
+        "type": "wheel", "id": "wheel",
+        "actions": [{ "type": "scroll", "x": (ox + at.0).round() as i64,
+            "y": (oy + at.1).round() as i64, "deltaX": 0, "deltaY": -900, "origin": "viewport" }]
+    }]))
+    .await;
+    page.frames(3).await;
+    page.save_screenshot("pad.png").await;
+    // One undo step takes it away.
+    page.chord(&[CONTROL, "z"]).await;
+    let undone = page.hook(&ground).await.as_f64().unwrap();
+    assert!((undone - before).abs() < 1e-6, "undo: {undone} vs {before}");
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn on_card_raise_lays_a_sheet_a_stroke() {
+    let page = open().await;
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-tool=raise]").await;
+    let has = async |class: &str| {
+        let q = format!("return !!document.querySelector('#draw-hint .{class}')");
+        page.js(&q).await == json!(true)
+    };
+    assert!(!has("strength").await, "a sheet is a sheet");
+    let slab = page.pose("Roof slab").await;
+    let (cx, south) = (slab.origin.x, slab.origin.y - slab.size.y / 2.0);
+    let (a, b) = (
+        DVec3::new(cx - 5.0, south - 8.0, 0.0),
+        DVec3::new(cx + 5.0, south - 8.0, 0.0),
+    );
+    let ground = async |p: DVec3| {
+        let hook = format!("groundAt({}, {})", p.x, p.y);
+        page.hook(&hook).await.as_f64().unwrap()
+    };
+    let beside = a + DVec3::Y * 2.5;
+    let before = (ground(a).await, ground(b).await, ground(beside).await);
+    // Two strokes: two sheets. (The site's own heights are finer than the millimetre that ground
+    // is kept to once it is edited.)
+    let same = |a: f64, b: f64| (a - b).abs() < 0.001;
+    for sheets in [1.0, 2.0] {
+        let (sa, sb) = (page.screen_of_point(a).await, page.screen_of_point(b).await);
+        page.drag_canvas(sa, sb, false).await;
+        for (p, was) in [(a, before.0), (b, before.1)] {
+            let up = ground(p).await - was;
+            assert!(same(up, 0.5 * sheets), "{up} m, {sheets} sheets");
+        }
+        let up = ground(beside).await - before.2;
+        assert!(same(up, 0.0), "{up} m beyond the ring");
+    }
+    let moved = page.hook("earthwork()").await;
+    assert!(moved[1].as_f64().unwrap() > 20.0, "{moved}");
+    assert!(has("earthwork").await && has("slope").await);
+    page.press(ESCAPE).await;
+    page.frames(3).await;
+    page.save_screenshot("card-raise.png").await;
+    page.chord(&[CONTROL, "z"]).await;
+    page.chord(&[CONTROL, "z"]).await;
+    assert!(same(ground(a).await, before.0), "undone");
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
+    let page = open().await;
+    // On smooth ground, where every brush is a soft one.
+    page.click_css("#file").await;
+    page.click_css("#settings").await;
+    page.click_css("[data-ground=smooth]").await;
+    page.press(ESCAPE).await;
+    // Sand, then the Paint brush.
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-color=sand]").await;
+    page.click_css("#draw-menu [data-terrain-tool=paint]").await;
+    assert_eq!(page.hook("brushState()").await["kind"], json!("paint"));
+    assert_eq!(page.text("draw").await.trim(), "Paint");
+    assert_eq!(
+        page.js("return document.getElementById('draw-hint').dataset.step")
+            .await,
+        json!("brush")
+    );
+    // A stroke over the level ground south of the building.
+    let slab = page.pose("Roof slab").await;
+    let (cx, south) = (slab.origin.x, slab.origin.y - slab.size.y / 2.0);
+    let (a, b) = (
+        DVec3::new(cx - 4.0, south - 8.0, 0.0),
+        DVec3::new(cx + 4.0, south - 8.0, 0.0),
+    );
+    let (sa, sb) = (page.screen_of_point(a).await, page.screen_of_point(b).await);
+    page.drag_canvas(sa, sb, false).await;
+    let color = |p: DVec3| format!("groundColorAt({}, {})", p.x, p.y);
+    assert_eq!(page.hook(&color(a)).await, json!("#e0cf9e"), "sand");
+    assert_eq!(page.hook(&color((a + b) * 0.5)).await, json!("#e0cf9e"));
+    let undo_title = "return document.getElementById('undo').title";
+    assert_eq!(page.js(undo_title).await, json!("Undo Paint terrain"));
+    // Raise: a soft ridge, a few centimeters a dab.
+    let pick = async |tool: &str| {
+        page.click_css("#draw").await;
+        page.click_css(&format!("#draw-menu [data-terrain-tool={tool}]"))
+            .await;
+        assert_eq!(page.hook("brushState()").await["kind"], json!(tool));
+    };
+    let bar = async |class: &str| {
+        let text = format!("return document.querySelector('#draw-hint .{class}').textContent");
+        page.js(&text).await.as_str().unwrap().to_string()
+    };
+    pick("raise").await;
+    let mid = (a + b) * 0.5;
+    let ground = async |p: DVec3| {
+        let hook = format!("groundAt({}, {})", p.x, p.y);
+        page.hook(&hook).await.as_f64().unwrap()
+    };
+    let before = ground(mid).await;
+    let at = page.screen_of_point(mid).await;
+    page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+    let raised = ground(mid).await - before;
+    assert!((0.03..0.5).contains(&raised), "{raised} m");
+    assert_eq!(bar("strength").await, "50 mm");
+    page.frames(2).await;
+    assert!(bar("earthwork").await.starts_with("fill "), "what it moved");
+    assert!(bar("slope").await.starts_with("Slope "));
+    // ] makes the brush larger, Shift+] stronger: the same stroke moves more.
+    let brush = page.hook("brushState()").await;
+    page.press("]").await;
+    page.chord(&[SHIFT, "]"]).await;
+    let now = page.hook("brushState()").await;
+    assert!(now["radius"].as_f64() > brush["radius"].as_f64());
+    assert_eq!(
+        (&brush["strength"], &now["strength"]),
+        (&json!(50), &json!(100))
+    );
+    for _ in 0..3 {
+        page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+    }
+    let mound = ground(mid).await;
+    assert!(mound - before > raised + 0.3, "{before} -> {mound}");
+    // Smooth over it takes the top off.
+    pick("smooth").await;
+    let top = page.screen_of_point(DVec3::new(mid.x, mid.y, mound)).await;
+    page.drag_canvas((top.0 - 20.0, top.1), (top.0 + 40.0, top.1), false)
+        .await;
+    assert_eq!(page.js(undo_title).await, json!("Undo Smooth terrain"));
+    let smoothed = ground(mid).await;
+    assert!(smoothed < mound - 0.005, "{mound} -> {smoothed}");
+    page.frames(3).await;
+    page.save_screenshot("brush.png").await;
+    // Lower digs, and Flatten from the ground beside it fills it back to there.
+    pick("lower").await;
+    page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+    assert!(ground(mid).await < smoothed);
+    pick("flatten").await;
+    let level = ground(a).await;
+    for _ in 0..3 {
+        page.drag_canvas(sa, sb, false).await;
+    }
+    let flat = ground(mid).await;
+    assert!(
+        (flat - level).abs() < 0.05,
+        "{flat} m, flattened to {level}"
+    );
+    assert_eq!(page.js(undo_title).await, json!("Undo Flatten terrain"));
+    // Esc stops the brush.
+    page.press(ESCAPE).await;
+    assert_eq!(page.hook("brushState()").await, json!(null));
+    page.close().await;
+}
+
+/// M5 of docs/plans/active/smooth-terrain.md: the drawing keeps up with a one-second stroke of
+/// Raise across the slope. Without a GPU (on CI) no frame rate can be promised, so there it is a
+/// short stroke that must be drawn as it goes; what a frame costs there is its triangles, which
+/// `m5_a_dab_is_drawn_in_time` counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn the_drawing_keeps_up_with_a_brush() {
+    let page = open().await;
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-tool=raise]").await;
+    // Press with the mouse, then move once every animation frame for a second, as fast as a
+    // hand's moves can be drawn (the driver itself sends only about 30 a second), in an arc
+    // over the open ground south of the building.
+    let (cx, cy) = page.center().await;
+    let gpu = page
+        .js("const gl = document.createElement('canvas').getContext('webgl2'); return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)")
+        .await;
+    let gpu = gpu.as_str().unwrap();
+    let software = gpu.contains("SwiftShader") || gpu.contains("llvmpipe");
+    let moves = if software { 8 } else { 60 };
+    page.actions(json!([{
+        "type": "pointer", "id": "mouse", "parameters": { "pointerType": "mouse" },
+        "actions": [
+            { "type": "pointerMove", "x": cx - 220, "y": cy + 90, "origin": "viewport" },
+            { "type": "pointerDown", "button": 0 }
+        ]
+    }]))
+    .await;
+    let script = format!(
+        "const done = arguments[0], c = document.getElementById('viewport'), log = [];
+         const f = (t) => {{
+           const k = log.length;
+           log.push([t, window.__basil.framesDrawn()]);
+           if (k > {moves}) return done(log);
+           c.dispatchEvent(new PointerEvent('pointermove', {{
+             bubbles: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1,
+             clientX: {cx} - 220 + 440 * k / {moves},
+             clientY: {cy} + 90 + 40 * Math.sin(Math.PI * k / {moves}) }}));
+           requestAnimationFrame(f);
+         }};
+         requestAnimationFrame(f);"
+    );
+    let log = page.driver.execute_async(script, vec![]).await.unwrap();
+    page.release().await;
+    let log: Vec<(f64, f64)> = serde_json::from_value(log.json().clone()).unwrap();
+    let (first, last) = (log[0], log[log.len() - 1]);
+    let seconds = (last.0 - first.0) / 1000.0;
+    let rate = (last.1 - first.1) / seconds;
+    let slowest = log.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
+    println!(
+        "M5 stroke: {rate:.0} frames a second over {seconds:.2} s, longest gap {slowest:.0} ms ({gpu})"
+    );
+    let drawn = last.1 - first.1;
+    assert!(
+        drawn >= f64::from(moves) / 2.0,
+        "{drawn} frames for {moves} moves"
+    );
+    assert!(software || rate >= 50.0, "only {rate:.0} frames a second");
+    let undo = "return document.getElementById('undo').title";
+    assert_eq!(page.js(undo).await, json!("Undo Raise terrain"));
+    page.frames(3).await;
+    page.save_screenshot("stroke.png").await;
     page.close().await;
 }
 

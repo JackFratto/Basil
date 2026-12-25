@@ -727,12 +727,13 @@ impl Session {
 
     /// The option on screen: ghosts where parts would be, and a faint outline where they are.
     pub(super) fn sketch_designs(&self, s: &mut Sketch<'_>) {
+        let palette = &self.view.palette;
         if let Some(design) = self.designs().and_then(Round::shown_design) {
             for pose in &design.before {
-                crate::box_outline(s, pose, basil_render::INK_COLOR, 0.0, 0.35);
+                crate::box_outline(s, pose, palette.ink, 0.0, 0.35);
             }
             for (_, pose) in &design.after {
-                crate::preview_box(s, pose);
+                crate::preview_box(s, pose, palette.annotation);
             }
         }
     }

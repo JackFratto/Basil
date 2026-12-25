@@ -309,6 +309,7 @@ impl Session {
     fn start_route_tool(&mut self, step: RouteTool) {
         self.finish_drag();
         self.cancel_draw();
+        self.cancel_brush();
         self.cancel_insert();
         self.set_hover(None, None);
         self.handle_hover = None;

@@ -4,21 +4,25 @@
 //!   that must pass the REN invariants in `tests/render_invariants.rs`.
 //! - [`FrameData`]: camera-relative f32 frame description built from the engine. This is the
 //!   only place where f64 world coordinates become f32.
+//! - [`Theme`]: the named [`Palette`]s a frame is drawn in (light, dark, paper).
 //! - [`WgpuRenderer`]: the wgpu backend (WebGL2 in browsers today; WebGPU, Metal, Vulkan, and
 //!   DX12 available through the same code).
 
 mod edges;
 mod frame;
 mod mesh;
+mod terrain;
+mod theme;
 mod wgpu_backend;
 
 pub use frame::{
-    ANNOTATION_COLOR, AnnotationLine, BoxInstance, CONTOUR_INTERVAL, ColorBy, DEFAULT_SURFACE,
-    FrameData, FrameOptions, GROUP_COLOR, GridParams, HIGHLIGHT_COLOR, HIGHLIGHT_PX, HullOverlay,
-    INDEX_CONTOUR_INTERVAL, INK_COLOR, LineInstance, MarkerParams, MeshPen, OverlayBox,
-    PAPER_COLOR, SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw,
-    TerrainMesh, TerrainVertex, ViewMode, WIRE_COLOR, hull_outline,
+    AnnotationLine, BoxInstance, ColorBy, DEFAULT_SURFACE, FrameData, FrameOptions, GROUP_COLOR,
+    GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkerParams, MeshPen, OverlayBox,
+    SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw, ViewMode,
+    hull_outline,
 };
+pub use terrain::{CHUNK, GroundStyle, SITE_COLOR, TerrainChunk, TerrainMesh, TerrainVertex};
+pub use theme::{Palette, Theme};
 pub use wgpu_backend::{PixelLayout, RenderError, WgpuRenderer};
 
 /// The wgpu version this crate is built against, re-exported so hosts create surfaces with it.

@@ -251,30 +251,53 @@ one-metre move, repair the waste connection alone, then restore both runs.
 | Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
-| [ / ] | With options from your agent: show the previous / next one |
+| [ / ] | With options from your agent: show the previous / next one. With a terrain brush on: make it smaller / larger (with Shift: gentler / stronger) |
 | K | Keep the option shown |
-| Esc | Close the menu of panels, else cancel Insert or Draw, else discard your agent's options, else clear the selection |
+| Esc | Close the menu of panels, else cancel Insert, Draw or a terrain brush, else discard your agent's options, else clear the selection |
 | L | Collapse / open the slot showing the Sequence |
 | ⌘/Ctrl + wheel over the sequence | Zoom its time axis |
 | ⌘G / Ctrl+G | New group, inside the selected one (opens the Entities slot to name it) |
 | H / Shift+H | Hide the selection (element or group) / show everything |
 
-**The viewport is a drawing on paper** in every mode: natural white paper (no drafting grid by
-default; the site's terrain is the ground, see the [terrain plan](docs/plans/active/terrain-and-survey.md);
-hosts can still turn the grid on with `FrameOptions::show_grid` or `Action::ToggleGrid`),
-ink outlines that are heavier on the silhouette, vary slightly in weight and overshoot the
-corners, and washes of color like marker or watercolor. All hand-drawn variation is seeded per
-element and lives in object space, so nothing shimmers as the camera moves.
+**The viewport is a drawing** in every mode: a sheet with no drafting grid by default (the site's
+terrain is the ground, see the [terrain plan](docs/plans/active/terrain-and-survey.md); hosts can
+still turn the grid on with `FrameOptions::show_grid` or `Action::ToggleGrid`), ink outlines
+that are heavier on the silhouette, vary slightly in weight and overshoot the corners, and
+washes of color like marker or watercolor. All hand-drawn variation is seeded per element and
+lives in object space, so nothing shimmers as the camera moves.
+
+**Themes.** The sheet, the ink and the panels follow one theme: **Light**, pure white (the
+default); **Dark**, light ink on a dark sheet with colors laid on a light base so they still
+read; or **Paper**, natural drawing paper with its tooth and tone. **File → Settings…**
+picks one, or **System** to follow the computer's light or dark setting as it changes, and the
+choice is remembered in the browser. A theme is a `basil_render::Theme`,
+whose `Palette` (paper, grain, ink, wireframe, selection and annotation colors) is the only
+source of color for a frame; set it with `Session::set_theme` or
+`{ type: "setTheme", theme: "dark" }`. Hosts style their own UI from `Theme::id`: the viewer
+sets it as `data-theme` on the page, and `style.css` takes every color from that theme's
+variables.
 
 **The site comes first** (contextualism, [vision](docs/vision.md)). The project stands on its
-terrain, drawn the way a site plan draws it: the paper in a faint neutral tone with a little
-hillshade, a contour every 0.5 m and a heavier index contour every 2.5 m, fading into the paper
-at the site's edges and on level ground (a building pad has no contours across it). Clicking,
-zooming, orbiting and inserting land on the ground you see, inserted elements stand upright at
-grade on a slope, and in Render mode the buildings' shadows fall on it as hatching. The terrain
-is a height field in the scene (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003 and
-REN-019). The sample site is neutral on purpose: a gentle rise to the north-east, a soft swale
-to the south and a level pad under the building. **Local/UTM** moves it with the project.
+terrain, which is drawn as an architect's **card model**, a flat sheet for every level so that
+each change of level is a clear step, or **smooth**, in shaded relief lit from the north-west as
+maps are (REN-019): **File → Settings… → Ground**, with a sheet every 0.25, 0.5 (at first), 1 or
+2 m, remembered in the browser (`Session::set_ground_style`, or
+`{ type: "setGroundStyle", style: { type: "card", step: 500 } }`). Both are cut from one surface,
+so every edge of a sheet is a contour line of the ground. Each step's edge is in shade, its rim is
+inked and it casts a soft shadow on the sheet below, so levels read from any angle: from uphill,
+and from straight above.
+
+The survey's height field (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003) becomes
+columns 0.5 m square at the first edit, their heights kept to the millimetre
+(`basil_core::Voxels`: runs of solid ground per column, each in one material, so overhangs are
+possible), with a 4 m base under them to dig into. Columns beside something drawn also keep their
+distance to its outline, so a cut is one upright face along the curve drawn, and paint ends on it,
+not on the columns' square sides. Every terrain tool edits those columns
+(`Command::EditVoxels`, one undo step per edit), and an edit rebuilds only the chunks of the mesh
+it reaches. Clicking, zooming, orbiting and inserting land on the surface as drawn, and in Render
+mode the buildings' shadows fall on it as hatching. The sample site is neutral on purpose: a
+gentle rise to the north-east, a soft swale to the south and a level pad under the building.
+**Local/UTM** moves it with the project.
 
 **Axonometric views** draw the building in its context the way architects present it: a
 parallel projection, with no vanishing points, so parallel lines stay parallel and lengths along
@@ -438,11 +461,33 @@ corners, edge midpoints and face centers; the cell grows as you zoom out so it s
 comfortable size on screen (0.1 m to 10 m), and is fixed, lined up with the first corner, once
 you click. The outline always shows what the next click makes, and a readout beside the pointer
 gives the grid, then the footprint ("6.00 m × 4.50 m"), then the height. A footprint drawn as a
-line takes the element's standard thickness about it (a wall along its centerline), one drawn as
-a point its standard footprint (a column), and a third click without lifting the height its
-standard height (a slab's thickness). The new element is priced like an inserted one, selected,
-and one undo step; the tool stays on for the next. **Esc** cancels at any step; Alt draws freely
-(`basil_session::draw`, or `{ type: "drawAsset", asset: "wall" }` from scripts).
+line is as narrow as the element goes, its thinnest standard side, centered on the line (a wall's
+200 mm, a floor's 250 mm), and one drawn as a point is that wide both ways (a 400 × 400 column);
+a third click without lifting the height gives its standard height (a slab's thickness). The new
+element is priced like an inserted one, selected, and one undo step; the tool stays on for the
+next. **Esc** cancels at any step; Alt draws freely (`basil_session::draw`, or
+`{ type: "drawAsset", asset: "wall" }` from scripts).
+
+**Terrain tools** are in the same menu: pick a color (grass, earth, sand, water, paving, card, or
+any), then a tool.
+
+- **Pad:** level ground, its sides graded to meet the site. Click points for an outline, a smooth
+  curve through them (Shift+click for a sharp corner, Backspace to take a point back), then click
+  the first point again or press **Enter** to close it. Its level starts flush with the ground
+  where you began; move up to fill or down to cut, in whole sheets of card (0.1 m on smooth
+  ground; Alt: freely), and click. The bar sets the slope of its **sides**, from 1:1 to 1:4 or
+  vertical (cut straight up and down), and a line on the ground shows where they will end (`{ type: "drawTerrain" }`,
+  `{ type: "padSides", sides: "oneToThree" }`; with no site yet it makes one).
+- **Brushes:** drag over the ground. On the card model, **Raise** lays one more sheet over all a
+  stroke passes, **Lower** takes one away and **Flatten** cuts it level with the sheet where the
+  stroke started, each with a clean edge. On smooth ground they are soft, fading to nothing at the
+  ring: Raise and Lower move it 50 mm a dab at first. **Smooth** evens out bumps and sharp edges,
+  and **Paint** recolors the ground. `[` and `]` change a brush's size, and with Shift the strength
+  of a soft one (`{ type: "brush", brush: "flatten" }`).
+
+The bar says how steep the ground is under the brush, and what the last edit moved: its **cut**
+and **fill** in cubic meters (`Session::earthwork`). Each pad or stroke is one undo step, and
+whatever one tool makes the others can rework.
 
 **Scaling stretches one face** (SCL-001): the Scale tool has a grip on each of the six faces,
 along the element's own axes. Dragging one moves that face only; the opposite face stays exactly

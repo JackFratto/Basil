@@ -8,8 +8,9 @@
 )]
 
 use basil_core::{
-    Appearance, Attachment, Command, Entity, EntityId, Geometry, Group, GroupId, Lifespan, Mesh,
-    Predecessor, PropertyValue, Route, RouteEnd, System, Terrain, Timestamp, props,
+    Appearance, Attachment, Command, Edge, Entity, EntityId, Geometry, Group, GroupId, Lifespan,
+    Mesh, Outlines, Predecessor, PropertyValue, Rim, Route, RouteEnd, System, Terrain, Timestamp,
+    props,
 };
 use basil_session::Session;
 use basil_session::project::{load, save};
@@ -248,8 +249,9 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
         offset,
         0.0..1.0,
         proptest::collection::vec(-100.0..100.0, 4),
+        any::<bool>(),
     )
-        .prop_map(|(shapes, elements, offset, tolerance, heights)| {
+        .prop_map(|(shapes, elements, offset, tolerance, heights, edited)| {
             let mut entities: Vec<Entity> = Vec::new();
             for (i, (mut entity, shape, after)) in elements.into_iter().enumerate() {
                 entity.id = EntityId(i as u32 * 3 + 1);
@@ -270,6 +272,23 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
                 }
                 entities.push(entity);
             }
+            let mut terrain = Terrain {
+                origin: [offset.x, offset.y],
+                cell: 0.3,
+                columns: 2,
+                rows: 2,
+                heights,
+                voxels: None,
+            };
+            if edited {
+                // As once it has been cut and painted along outlines.
+                let mut voxels = terrain.voxelized();
+                let outlines = Outlines::default()
+                    .with(Edge::new(0.2, Rim::Cut).unwrap())
+                    .with(Edge::new(-0.35, Rim::Paint).unwrap());
+                voxels.edges.insert(0, outlines);
+                terrain.voxels = Some(voxels);
+            }
             let group = |id, parent| Group {
                 id: GroupId(id),
                 name: format!("Group {id}"),
@@ -287,13 +306,7 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
                     systems: vec![System::new("Air", [0.1, 0.2, 0.3])],
                 },
                 Command::SetTerrain {
-                    terrain: Some(Terrain {
-                        origin: [offset.x, offset.y],
-                        cell: 0.3,
-                        columns: 2,
-                        rows: 2,
-                        heights,
-                    }),
+                    terrain: Some(terrain),
                 },
                 Command::SetConnectionTolerance { metres: tolerance },
                 Command::UpsertEntities { entities },

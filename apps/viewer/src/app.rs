@@ -474,6 +474,7 @@ pub async fn run() -> Result<(), String> {
             sync_dimensions(&v);
             sync_snap(&v);
             sync_readout(&v);
+            crate::draw::sync_live(&v.session());
             sync_details(&v);
             crate::wheel::sync_projection(&v);
         });
@@ -630,6 +631,8 @@ pub async fn run() -> Result<(), String> {
     }
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
+    listeners.extend(crate::theme::install(&viewer));
+    listeners.extend(crate::ground::install(&viewer));
     listeners.push(crate::routes::install(&viewer));
     {
         // The legend: recolor a system from its swatch, or type a name to add one.
@@ -837,6 +840,11 @@ fn hotkeys(
                     }
                     if crate::draw::is_open() {
                         crate::draw::set_open(false);
+                        e.prevent_default();
+                        return;
+                    }
+                    if crate::theme::is_open() {
+                        crate::theme::set_open(false);
                         e.prevent_default();
                         return;
                     }
@@ -1250,8 +1258,85 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
     );
     let v = viewer.clone();
     set(
+        "theme",
+        Closure::<dyn Fn() -> String>::new(move || v.session().theme().id().to_string())
+            .into_js_value(),
+    );
+    set(
+        "themePreference",
+        Closure::<dyn Fn() -> String>::new(|| crate::theme::preference().id().to_string())
+            .into_js_value(),
+    );
+    // The ground's height at a plan point (null off the site), and the color of its surface.
+    let v = viewer.clone();
+    set(
+        "groundAt",
+        Closure::<dyn Fn(f64, f64) -> JsValue>::new(move |x: f64, y: f64| {
+            v.engine()
+                .scene()
+                .terrain()
+                .and_then(|t| t.ground_at(x, y))
+                .map_or(JsValue::NULL, JsValue::from)
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "groundColorAt",
+        Closure::<dyn Fn(f64, f64) -> JsValue>::new(move |x: f64, y: f64| {
+            let e = v.engine();
+            let Some(vox) = e.scene().terrain().and_then(|t| t.voxels.as_ref()) else {
+                return JsValue::NULL;
+            };
+            vox.cell_at(x, y)
+                .and_then(|(i, j)| vox.column(i, j).last())
+                .and_then(|r| vox.materials.get(usize::from(r.material)))
+                .map_or(JsValue::NULL, |m| crate::ui::hex(m.color).into())
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "brushState",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.session().brush_state().map_or(JsValue::NULL, |b| {
+                let o = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&o, &"kind".into(), &b.kind.id().into());
+                let _ = js_sys::Reflect::set(&o, &"radius".into(), &b.radius.into());
+                let _ = js_sys::Reflect::set(&o, &"strength".into(), &b.strength.0.into());
+                let slope = b.slope.map_or(JsValue::NULL, JsValue::from);
+                let _ = js_sys::Reflect::set(&o, &"slope".into(), &slope);
+                let _ = js_sys::Reflect::set(&o, &"stroking".into(), &b.stroking.into());
+                o.into()
+            })
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
         "drawing",
         Closure::<dyn Fn() -> bool>::new(move || v.session().is_drawing()).into_js_value(),
+    );
+    // How the ground is drawn: "smooth", or the height of a sheet of card (mm).
+    let v = viewer.clone();
+    set(
+        "groundStyle",
+        Closure::<dyn Fn() -> JsValue>::new(move || match v.session().ground_style() {
+            basil_web::GroundStyle::Smooth => "smooth".into(),
+            basil_web::GroundStyle::Card { step } => step.into(),
+        })
+        .into_js_value(),
+    );
+    // What the last edit to the ground moved: [cut, fill] in cubic meters, or null.
+    let v = viewer.clone();
+    set(
+        "earthwork",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.session().earthwork().map_or(JsValue::NULL, |e| {
+                js_sys::Array::of2(&e.cut.into(), &e.fill.into()).into()
+            })
+        })
+        .into_js_value(),
     );
     // The Draw tool: { asset, step (1–3), grid, point, min, max } or null.
     let v = viewer.clone();
@@ -1266,7 +1351,9 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 let xyz = |p: DVec3| -> JsValue {
                     js_sys::Array::of3(&p.x.into(), &p.y.into(), &p.z.into()).into()
                 };
-                put("asset", d.asset.id.into());
+                put("asset", d.asset().map_or("terrain", |a| a.id).into());
+                put("points", (d.points as f64).into());
+                put("outline", (d.outline.len() as f64).into());
                 put("step", (d.step.number() as f64).into());
                 put("grid", d.grid.into());
                 put("point", d.point.map_or(JsValue::NULL, xyz));

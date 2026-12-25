@@ -21,6 +21,7 @@ pub mod import;
 pub mod input;
 pub mod manipulator;
 pub mod mesh;
+pub mod outline;
 pub mod scene;
 pub mod schedule;
 pub mod shapes;
@@ -28,6 +29,7 @@ pub mod sketch;
 pub mod snap;
 pub mod terrain;
 pub mod time;
+pub mod voxels;
 
 pub use camera::{
     CameraCommand, CameraError, CameraLimits, CameraModel, CameraObservation, MoveFrame,
@@ -48,3 +50,4 @@ pub use scene::{
 pub use shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};
+pub use voxels::{ColumnEdit, Edge, Material, Outlines, Rim, Run, Voxels};
