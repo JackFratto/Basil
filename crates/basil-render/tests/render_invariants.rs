@@ -24,6 +24,9 @@ use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard};
 
+#[path = "render_invariants/meshes.rs"]
+mod meshes;
+
 const W: u32 = 320;
 const H: u32 = 200;
 const BG: [f32; 3] = basil_render::PAPER_COLOR;
@@ -1041,7 +1044,7 @@ fn ren_019_terrain_draws_contours_at_their_elevations() {
 #[test]
 fn render_invariants_hold_in_a_parallel_view() {
     PARALLEL.set(true);
-    let invariants: [(&str, fn()); 18] = [
+    let invariants: [(&str, fn()); 21] = [
         ("REN-001", ren_001_empty_frame_is_blank_paper),
         ("REN-002", ren_002_entity_at_pivot_covers_center),
         ("REN-004", ren_004_lifespan_respected),
@@ -1059,6 +1062,12 @@ fn render_invariants_hold_in_a_parallel_view() {
         ("REN-016", ren_016_hidden_entities_leave_no_trace),
         ("REN-017", ren_017_glass_hides_nothing_behind_it),
         ("REN-018", ren_018_colorings_apply_in_every_mode),
+        ("REN-016", meshes::ren_016_hidden_meshes_leave_no_trace),
+        (
+            "REN-018",
+            meshes::ren_018_colorings_apply_to_meshes_in_every_mode,
+        ),
+        ("REN-020", meshes::ren_020_meshes_are_translation_invariant),
         (
             "REN-019",
             ren_019_terrain_draws_contours_at_their_elevations,

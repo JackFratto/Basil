@@ -195,7 +195,7 @@ fn hatch(frag: vec2<f32>, darkness: f32) -> f32 {
     return ink * pressure * smoothstep(0.02, 0.2, darkness);
 }
 
-// ------------------------------------------------------------------ boxes (instanced)
+// ------------------------------------------------------------------ boxes and meshes (instanced)
 
 struct BoxIn {
     @location(0) pos: vec3<f32>,
@@ -205,7 +205,8 @@ struct BoxIn {
     @location(4) color: vec3<f32>,
     @location(5) surface: vec2<f32>,
     @location(6) rotation: vec4<f32>,
-    // x: per-entity seed; y: emphasis (0 normal, 1 hovered, 2 selected); z: opacity
+    // x: per-entity seed; y: emphasis (0 normal, 1 hovered, 2 selected); z: opacity; w: 1 for
+    // a mesh, whose vertices are in meters (a box's are shares of its size)
     @location(7) extra: vec4<f32>,
 };
 
@@ -222,15 +223,27 @@ struct BoxOut {
     @location(7) @interpolate(flat) extra: vec4<f32>,
 };
 
+/// The vertex in meters from the element's center, along its own axes.
+fn own_position(in: BoxIn) -> vec3<f32> {
+    return select(in.pos * in.size, in.pos, in.extra.w > 0.5);
+}
+
+/// The surface's normal on the side the viewer sees: a mesh may be seen from behind.
+fn facing_normal(in: BoxOut, front: bool) -> vec3<f32> {
+    return normalize(select(-in.normal, in.normal, front));
+}
+
 @vertex
 fn vs_box(in: BoxIn) -> BoxOut {
     var out: BoxOut;
-    let rel = in.offset + rotate(in.rotation, in.pos * in.size);
+    let own = own_position(in);
+    let rel = in.offset + rotate(in.rotation, own);
     out.clip = g.view_proj * vec4(rel, 1.0);
     out.normal = rotate(in.rotation, in.normal);
     out.lnormal = in.normal;
     out.color = in.color;
-    out.local = in.pos;
+    // (A flat mesh has no size along one of its axes.)
+    out.local = select(in.pos, own / max(in.size, vec3(1e-9)), in.extra.w > 0.5);
     out.size = in.size;
     out.rel = rel;
     out.surface = in.surface;
@@ -240,8 +253,8 @@ fn vs_box(in: BoxIn) -> BoxOut {
 
 // Inspect mode: a wash of each entity's display color, shaded like a marker drawing.
 @fragment
-fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+fn fs_box(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = facing_normal(in, front);
     let strength = emphasis_strength(in.extra.y, 0.5);
     let c = wash(in.clip.xy, in.local, in.size, in.lnormal, in.color, strength, in.extra.x);
     return emit(c * marker_tone(n), 1.0);
@@ -258,8 +271,8 @@ fn fs_ghost(in: BoxOut) -> @location(0) vec4<f32> {
 // Wireframe mode: a translucent wash colored by component on the nearest faces (with a
 // coloring; plain wireframe is lines only).
 @fragment
-fn fs_fill(in: BoxOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+fn fs_fill(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = facing_normal(in, front);
     let p = (in.local + vec3(0.5)) * in.size;
     let blot = noise3(p * 0.45 + vec3(in.extra.x * 91.0));
     let base = select(0.0, 0.42, g.scene.z > 0.5);
@@ -316,8 +329,8 @@ fn sun_visibility(rel: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // Render mode: material washes shaded by the sun, with shade and cast shadow hatched.
 @fragment
-fn fs_box_lit(in: BoxOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
+fn fs_box_lit(in: BoxOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = facing_normal(in, front);
     let visibility = sun_visibility(in.rel, n);
     let light = max(dot(n, g.sun.xyz), 0.0) * visibility;
     let strength = emphasis_strength(in.extra.y, 0.62);
@@ -332,7 +345,7 @@ fn fs_box_lit(in: BoxOut) -> @location(0) vec4<f32> {
 // Shadow map pass: depth only, from the sun.
 @vertex
 fn vs_shadow(in: BoxIn) -> @builtin(position) vec4<f32> {
-    return g.light_view_proj * vec4(in.offset + rotate(in.rotation, in.pos * in.size), 1.0);
+    return g.light_view_proj * vec4(in.offset + rotate(in.rotation, own_position(in)), 1.0);
 }
 
 // Overlay (tool handles): flat colors with a hint of shape, always on top.

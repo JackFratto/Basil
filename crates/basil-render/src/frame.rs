@@ -5,11 +5,13 @@
 //! at survey-scale coordinates (REN-003).
 
 use basil_core::sketch::FlatTri;
-use basil_core::{CameraModel, CameraObservation, Engine, Entity, EntityId, Pose, Viewport, props};
+use basil_core::{
+    CameraModel, CameraObservation, Engine, Entity, EntityId, Geometry, Mesh, Pose, Viewport, props,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DQuat, DVec3, Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use ts_rs::TS;
 
@@ -147,11 +149,11 @@ impl ColorBy {
     }
 }
 
-/// Per-box instance data (matches the vertex layout in `shaders.wgsl`).
+/// Per-element instance data for boxes and meshes (matches the vertex layout in `shaders.wgsl`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct BoxInstance {
-    /// Box center relative to the eye (meters).
+    /// Center relative to the eye (meters).
     pub offset: [f32; 3],
     pub size: [f32; 3],
     /// sRGB color.
@@ -160,11 +162,83 @@ pub struct BoxInstance {
     pub surface: [f32; 2],
     /// Orientation, unit quaternion `[x, y, z, w]`.
     pub rotation: [f32; 4],
-    /// `[seed, emphasis, opacity, 0]`: a stable per-entity random seed in 0..1 (for hand-drawn
+    /// `[seed, emphasis, opacity, mesh]`: a stable per-entity random seed in 0..1 (for hand-drawn
     /// variation that doesn't swim as the camera moves); an emphasis the shaders can wash
-    /// in (0: selection and hover are drawn in ink instead, see `HIGHLIGHT_COLOR`); and 1 for
-    /// opaque, less for glass.
+    /// in (0: selection and hover are drawn in ink instead, see `HIGHLIGHT_COLOR`); 1 for
+    /// opaque, less for glass; and 1 for a mesh, whose vertices are in meters, not shares of `size`.
     pub extra: [f32; 4],
+}
+
+/// Boxes and meshes, in drawing order. It reads as a slice of its instances.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Solids {
+    /// One per element. A mesh's `offset` and `size` are its bounds'.
+    pub instances: Vec<BoxInstance>,
+    /// The instances' shapes: each run takes the next `count` of them.
+    pub runs: Vec<ShapeRun>,
+}
+
+/// Consecutive instances of one shape, drawn together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeRun {
+    /// `None` for boxes.
+    pub mesh: Option<Mesh>,
+    pub count: u32,
+}
+
+impl std::ops::Deref for Solids {
+    type Target = [BoxInstance];
+    fn deref(&self) -> &[BoxInstance] {
+        &self.instances
+    }
+}
+
+/// The different shapes in a frame, numbered in the order they come up.
+#[derive(Default)]
+struct Shapes<'a> {
+    shapes: Vec<Option<&'a Mesh>>,
+    numbers: HashMap<Option<usize>, usize>,
+}
+
+impl<'a> Shapes<'a> {
+    fn number(&mut self, geometry: &'a Geometry) -> usize {
+        let mesh = match geometry {
+            Geometry::Mesh(mesh) => Some(mesh),
+            Geometry::Box { .. } => None,
+        };
+        let next = self.shapes.len();
+        let number = *self.numbers.entry(mesh.map(Mesh::data_id)).or_insert(next);
+        if number == next {
+            self.shapes.push(mesh);
+        }
+        number
+    }
+
+    /// Solids in the given order, each with its shape's number.
+    fn solids(&self, items: Vec<(usize, BoxInstance)>) -> Solids {
+        let mut runs: Vec<ShapeRun> = Vec::new();
+        let mut last = None;
+        for (number, _) in &items {
+            match runs.last_mut() {
+                Some(run) if last == Some(*number) => run.count += 1,
+                _ => runs.push(ShapeRun {
+                    mesh: self.shapes[*number].cloned(),
+                    count: 1,
+                }),
+            }
+            last = Some(*number);
+        }
+        Solids {
+            instances: items.into_iter().map(|(_, instance)| instance).collect(),
+            runs,
+        }
+    }
+
+    /// Solids with every element of a shape in one run.
+    fn grouped(&self, mut items: Vec<(usize, BoxInstance)>) -> Solids {
+        items.sort_by_key(|(number, _)| *number);
+        self.solids(items)
+    }
 }
 
 /// A vertex of the flat overlay ("sketch"): camera-relative position and sRGB + opacity.
@@ -350,15 +424,15 @@ pub struct FrameData {
     pub forward: Vec3,
     pub right: Vec3,
     pub up: Vec3,
-    /// Entities that exist now: solid boxes, or wireframe boxes in [`ViewMode::Wireframe`].
-    pub boxes: Vec<BoxInstance>,
+    /// Entities that exist now, solid or (in [`ViewMode::Wireframe`]) as lines.
+    pub boxes: Solids,
     /// Entities that exist now and are see-through ([`Appearance::opacity`] below 1), farthest
     /// first: drawn translucent after everything opaque, hiding nothing behind them.
     ///
     /// [`Appearance::opacity`]: basil_core::Appearance::opacity
-    pub glass: Vec<BoxInstance>,
+    pub glass: Solids,
     /// [`ViewMode::Inspect`] only: entities that don't exist now, drawn translucent.
-    pub ghosts: Vec<BoxInstance>,
+    pub ghosts: Solids,
     /// Drawn last, always on top (tool handles).
     pub overlay: Vec<BoxInstance>,
     /// Ink outlines of `boxes`, depth-tested (hidden lines removed).
@@ -686,7 +760,12 @@ impl FrameData {
                 color,
                 surface,
                 rotation: f32q(pose.rotation),
-                extra: [hash01(e.id.0, 0x5eed), emphasis(e), opacity(e), 0.0],
+                extra: [
+                    hash01(e.id.0, 0x5eed),
+                    emphasis(e),
+                    opacity(e),
+                    f32::from(u8::from(matches!(e.geometry, Geometry::Mesh(_)))),
+                ],
             }
         };
         // Outline pens per mode; the hovered element gets a touch more ink than the rest. (The
@@ -741,6 +820,7 @@ impl FrameData {
         };
 
         let t = engine.time();
+        let mut shapes = Shapes::default();
         let mut glass = Vec::new();
         let mut boxes = Vec::new();
         let mut ghosts = Vec::new();
@@ -754,12 +834,13 @@ impl FrameData {
             .filter(|e| !engine.is_hidden(e.id))
             .flat_map(|e| e.solids().map(move |pose| (e, pose)))
         {
+            let shape = shapes.number(&e.geometry);
             if e.lifespan.contains(t) {
                 let see_through = opacity(e) < 1.0;
                 if see_through {
-                    glass.push(instance(e, pose));
+                    glass.push((shape, instance(e, pose)));
                 } else {
-                    boxes.push(instance(e, pose));
+                    boxes.push((shape, instance(e, pose)));
                 }
                 let mut pen = pen_for(e);
                 // Glass shows its far edges too.
@@ -777,7 +858,7 @@ impl FrameData {
                     box_edges(e.id, pose, &obs, &viewport, hidden, &mut hidden_edges);
                 }
             } else if mode == ViewMode::Inspect {
-                ghosts.push(instance(e, pose));
+                ghosts.push((shape, instance(e, pose)));
                 let pen = Pen {
                     color: [0.42, 0.42, 0.46],
                     alpha: 0.6,
@@ -823,7 +904,9 @@ impl FrameData {
 
         // Glass: farthest first, so panes blend in order.
         let depth = |b: &BoxInstance| Vec3::from(b.offset).dot(obs.forward.as_vec3());
-        glass.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
+        glass.sort_by(|(_, a), (_, b)| depth(b).total_cmp(&depth(a)));
+        let glass = shapes.solids(glass);
+        let (boxes, ghosts) = (shapes.grouped(boxes), shapes.grouped(ghosts));
 
         let shadow = if mode == ViewMode::Render {
             shadow_params(&boxes)
@@ -1122,6 +1205,65 @@ mod tests {
             }
         }
         assert_eq!(a.boxes[0].extra, b.boxes[0].extra);
+    }
+
+    #[test]
+    fn elements_of_one_shape_are_drawn_together() {
+        use basil_core::{Appearance, Geometry, Mesh};
+        let shape = |height: f32| {
+            let corners = vec![
+                [-1.0, 0.0, -height],
+                [1.0, 0.0, -height],
+                [0.0, 0.0, height],
+            ];
+            Geometry::Mesh(Mesh::new(corners, vec![[0, 1, 2]]).unwrap())
+        };
+        let (gable, tall) = (shape(1.0), shape(2.0));
+        let glass = Some(Appearance::glass([0.5; 3], 0.2));
+        // North of the origin by `y`, away from the viewer.
+        let at = |id: u32, y: f64, geometry: Option<&Geometry>, appearance| {
+            let e = Entity::boxed(id, "e", DVec3::new(0.0, y, 0.0), DVec3::ONE, [1.0; 3]);
+            Entity {
+                geometry: geometry.unwrap_or(&e.geometry).clone(),
+                appearance,
+                ..e
+            }
+        };
+        let e = engine_with(
+            vec![
+                at(1, 0.0, Some(&gable), None),
+                at(2, 1.0, None, None),
+                at(3, 2.0, Some(&tall), None),
+                at(4, 3.0, Some(&gable), None),
+                at(5, 4.0, Some(&gable), glass),
+                at(6, 5.0, None, glass),
+                at(7, 6.0, Some(&gable), glass),
+                at(8, 7.0, Some(&gable), glass),
+            ],
+            DVec3::new(0.0, -20.0, 0.0),
+        );
+        let f = FrameData::from_engine(&e, &FrameOptions::default());
+        let runs = |s: &Solids| -> Vec<(Option<f64>, u32)> {
+            s.runs
+                .iter()
+                .map(|r| (r.mesh.as_ref().map(|m| m.size().z), r.count))
+                .collect()
+        };
+        assert_eq!(
+            runs(&f.boxes),
+            [(Some(2.0), 2), (None, 1), (Some(4.0), 1)],
+            "one run for each shape"
+        );
+        let north: Vec<f32> = f.boxes.iter().map(|b| b.offset[1] - 20.0).collect();
+        assert_eq!(
+            north,
+            [0.0, 3.0, 1.0, 2.0],
+            "each run holds its own elements"
+        );
+        // Glass is blended, so it stays in order, farthest first, whatever the shapes.
+        let north: Vec<f32> = f.glass.iter().map(|b| b.offset[1] - 20.0).collect();
+        assert_eq!(north, [7.0, 6.0, 5.0, 4.0]);
+        assert_eq!(runs(&f.glass), [(Some(2.0), 2), (None, 1), (Some(2.0), 1)]);
     }
 
     #[test]

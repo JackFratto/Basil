@@ -111,6 +111,18 @@ impl Mesh {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Tells shapes apart without looking at a vertex: the same for copies that share their data,
+    /// and different from every other mesh for as long as one of them lives.
+    pub fn data_id(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    /// How many copies share this data, counting this one. A cache that holds the only copy can
+    /// let go of it.
+    pub fn copies(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// The nearest triangle hit by `ray`, given in the mesh's own axes. Triangles are hit from
     /// either side: exported meshes are often open or wound inconsistently.
     pub(crate) fn intersect_ray(&self, ray: &Ray) -> Option<MeshHit> {
@@ -266,5 +278,10 @@ mod tests {
         assert!(wall.clone().shares_data_with(&wall));
         assert_eq!(l_wall(), wall);
         assert!(!l_wall().shares_data_with(&wall));
+        assert_eq!(wall.clone().data_id(), wall.data_id());
+        assert_ne!(l_wall().data_id(), wall.data_id());
+        assert_eq!(wall.copies(), 1);
+        let copy = wall.clone();
+        assert_eq!((wall.copies(), copy.copies()), (2, 2));
     }
 }

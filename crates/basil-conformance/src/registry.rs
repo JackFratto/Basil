@@ -513,6 +513,13 @@ pub const INVARIANTS: &[Invariant] = &[
         "Contextualism: the land is read before the building on it, as a site plan reads, and its contours must be the surveyed heights wherever the site is."
     ),
     inv!(
+        "REN-020",
+        Render,
+        "ren_020_meshes_are_translation_invariant",
+        "In every view mode, meshes and their camera rendered at a 5×10^6 m offset are pixel-identical (within tolerance) to rendering at the origin.",
+        "An imported building is often at survey coordinates, and must look as it does anywhere else."
+    ),
+    inv!(
         "DIM-001",
         Session,
         "dim_001_dimensions_measure_the_entity",

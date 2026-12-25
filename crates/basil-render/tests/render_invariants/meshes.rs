@@ -1,0 +1,312 @@
+//! How meshes are drawn: where their triangles are, and otherwise as boxes are.
+
+use super::*;
+use basil_core::{Geometry, Mesh};
+
+/// A wall 8 m wide, 0.5 m thick and 6 m high with a doorway 4 m wide and 4 m high in its middle:
+/// a closed mesh with shared corners, centered on the origin.
+fn portal() -> Mesh {
+    let (xs, zs) = ([-4.0f32, -2.0, 2.0, 4.0], [-3.0f32, 1.0, 3.0]);
+    let filled = |c: i32, r: i32| (0..3).contains(&c) && (0..2).contains(&r) && (c, r) != (1, 0);
+    // Front corners first (toward -Y), then back corners.
+    let positions = [-0.25, 0.25]
+        .iter()
+        .flat_map(|y| zs.into_iter().flat_map(move |z| xs.map(|x| [x, *y, z])))
+        .collect();
+    let mut triangles = Vec::new();
+    let mut quad = |[a, b, c, d]: [i32; 4]| {
+        triangles.extend([[a, b, c], [a, c, d]].map(|t| t.map(|i| i as u32)));
+    };
+    for (c, r) in (0..2).flat_map(|r| (0..3).map(move |c| (c, r))) {
+        if !filled(c, r) {
+            continue;
+        }
+        let at = |c: i32, r: i32| r * 4 + c;
+        let corners = [at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r + 1)];
+        quad(corners);
+        let [a, b, d, e] = corners.map(|i| i + 12);
+        quad([e, d, b, a]);
+        for (i, (dc, dr)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
+            if !filled(c + dc, r + dr) {
+                let (p, q) = (corners[i], corners[(i + 1) % 4]);
+                quad([p, p + 12, q + 12, q]);
+            }
+        }
+    }
+    Mesh::new(positions, triangles).unwrap()
+}
+
+fn mesh_entity(id: u32, origin: DVec3, mesh: &Mesh, color: [f32; 3]) -> Entity {
+    Entity {
+        geometry: Geometry::Mesh(mesh.clone()),
+        ..entity(id, origin, DVec3::ONE, color, Lifespan::ALWAYS)
+    }
+}
+
+/// `e`'s box as a mesh of the same size.
+fn as_mesh(e: &Entity) -> Entity {
+    let h = (e.size() * 0.5).as_vec3();
+    let positions = (0..8)
+        .map(|i| [(1, h.x), (2, h.y), (4, h.z)].map(|(bit, h)| if i & bit == 0 { -h } else { h }))
+        .collect();
+    let quads: [[u32; 4]; 6] = [
+        [0, 1, 5, 4],
+        [3, 2, 6, 7],
+        [2, 0, 4, 6],
+        [1, 3, 7, 5],
+        [2, 3, 1, 0],
+        [4, 5, 7, 6],
+    ];
+    let triangles = quads
+        .iter()
+        .flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]])
+        .collect();
+    Entity {
+        geometry: Geometry::Mesh(Mesh::new(positions, triangles).unwrap()),
+        ..e.clone()
+    }
+}
+
+/// The mean luminance of the 9 by 9 pixels around the world point `p` (washes are blotchy and
+/// shade is hatched, so one pixel says little).
+fn patch_at(img: &[u8], e: &Engine, p: DVec3) -> f32 {
+    let (x, y) = e.observe().project_to_screen(p, &e.viewport()).unwrap();
+    let (x, y) = (x.round() as u32, y.round() as u32);
+    let sum: f32 = (y - 4..=y + 4)
+        .flat_map(|y| (x - 4..=x + 4).map(move |x| (x, y)))
+        .map(|(x, y)| luminance(pixel(img, W, x, y)))
+        .sum();
+    sum / 81.0
+}
+
+const WALL: [f32; 3] = [0.8, 0.3, 0.2];
+/// Where [`portal`] stands: its doorway is on the ground, around the look-at target.
+const DOOR: DVec3 = DVec3::new(0.0, 0.0, 3.0);
+
+/// Everything in one color, so Wireframe washes faces too.
+fn colored(mode: ViewMode, color: [f32; 3]) -> FrameOptions {
+    FrameOptions {
+        mode,
+        color_by: Some(ColorBy {
+            key: "none".into(),
+            colors: [].into(),
+            fallback: color,
+        }),
+        ..FrameOptions::default()
+    }
+}
+
+/// [`engine`] with the camera at half the distance.
+fn close_up(entities: Vec<Entity>) -> Engine {
+    let mut e = engine(DVec3::ZERO, entities);
+    e.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(9.0, -12.0, 7.0),
+            target: DVec3::new(0.0, 0.0, 2.0),
+        },
+    })
+    .unwrap();
+    e
+}
+
+#[test]
+fn meshes_draw_only_where_their_triangles_are() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = close_up(vec![mesh_entity(1, DOOR, &portal(), WALL)]);
+    let empty = close_up(vec![]);
+    for mode in ViewMode::ALL {
+        let img = draw_with(&mut r, &e, &colored(mode, WALL));
+        let bare = draw_with(&mut r, &empty, &colored(mode, WALL));
+        save(&format!("mesh_portal_{mode:?}"), &img, W, H);
+        let change = |p: DVec3| patch_at(&bare, &e, p) - patch_at(&img, &e, p);
+        // Through the doorway: what is behind the wall, untouched.
+        let through = change(DVec3::new(0.0, 0.0, 2.0));
+        assert!(
+            through.abs() < 1.0,
+            "{mode:?}: the doorway is filled ({through})"
+        );
+        for on in [
+            DVec3::new(-3.0, -0.25, 2.0),
+            DVec3::new(3.0, -0.25, 2.0),
+            DVec3::new(0.0, -0.25, 5.0),
+        ] {
+            let wall = change(on);
+            assert!(wall > 15.0, "{mode:?}: no wall at {on} ({wall})");
+        }
+    }
+}
+
+#[test]
+fn a_mesh_of_a_box_is_filled_like_the_box() {
+    let Some(mut r) = renderer(W, H) else { return };
+    // Solid, not built yet, and glass, one of them turned.
+    let mut boxes = scene(DVec3::ZERO);
+    boxes[0].rotation = glam::DQuat::from_rotation_z(0.4);
+    boxes[1].lifespan = Lifespan::between(Timestamp(100), Timestamp(200));
+    boxes[2].appearance = Some(basil_core::Appearance::glass([0.5, 0.7, 0.8], 0.3));
+    let meshes: Vec<Entity> = boxes.iter().map(as_mesh).collect();
+    for mode in ViewMode::ALL {
+        let mut fills = |entities: &[Entity]| {
+            let e = engine(DVec3::ZERO, entities.to_vec());
+            let mut frame = FrameData::from_engine(&e, &colored(mode, WALL));
+            frame.edges.clear();
+            frame.hidden_edges.clear();
+            frame.ghost_edges.clear();
+            r.render(&frame).unwrap();
+            r.read_pixels().unwrap()
+        };
+        let (a, b) = (fills(&boxes), fills(&meshes));
+        save(&format!("mesh_boxes_{mode:?}"), &b, W, H);
+        assert_images_match(&a, &b, &format!("{mode:?}: boxes drawn as meshes"));
+    }
+}
+
+#[test]
+fn an_open_sheet_is_drawn_from_either_side() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let corners = vec![
+        [-3.0, 0.0, -2.0],
+        [3.0, 0.0, -2.0],
+        [3.0, 0.0, 2.0],
+        [-3.0, 0.0, 2.0],
+    ];
+    let toward = Mesh::new(corners.clone(), vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+    let away = Mesh::new(corners, vec![[2, 1, 0], [3, 2, 0]]).unwrap();
+    for mode in ViewMode::ALL {
+        let mut sheet = |mesh: &Mesh| {
+            let entities = vec![mesh_entity(1, DOOR, mesh, WALL)];
+            draw_with(&mut r, &engine(DVec3::ZERO, entities), &colored(mode, WALL))
+        };
+        let (a, b) = (sheet(&toward), sheet(&away));
+        assert_images_match(&a, &b, &format!("{mode:?}: a sheet wound the other way"));
+    }
+}
+
+#[test]
+fn meshes_cast_and_receive_shadows() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let wall = mesh_entity(1, DOOR, &portal(), [0.8; 3]);
+    let sun = basil_render::SUN_DIRECTION.as_dvec3().normalize();
+    let lit = close_up(vec![wall.clone()]);
+    let img = draw_mode(&mut r, &lit, ViewMode::Render, false);
+    save("mesh_shadow", &img, W, H);
+    // On the ground behind the wall: where the sun comes through the doorway, and where the
+    // lintel blocks it.
+    let ground = |on_wall: DVec3| on_wall - sun * (on_wall.z / sun.z);
+    let sunny = patch_at(&img, &lit, ground(DVec3::new(0.0, 0.0, 2.0)));
+    let shaded = patch_at(&img, &lit, ground(DVec3::new(-1.0, 0.0, 5.0)));
+    assert!(
+        shaded + 20.0 < sunny,
+        "the lintel's shadow ({shaded:.0}) is darker than the sun through the doorway ({sunny:.0})"
+    );
+    // A box between the sun and the left pier darkens the pier.
+    let pier = DVec3::new(-3.0, -0.25, 3.0);
+    let blocker = entity(
+        2,
+        pier + sun * 5.0,
+        DVec3::splat(1.5),
+        [0.8; 3],
+        Lifespan::ALWAYS,
+    );
+    let blocked = close_up(vec![wall, blocker]);
+    let dark = draw_mode(&mut r, &blocked, ViewMode::Render, false);
+    let (sunny, shaded) = (patch_at(&img, &lit, pier), patch_at(&dark, &blocked, pier));
+    assert!(
+        shaded + 15.0 < sunny,
+        "the pier in shadow ({shaded:.0}) is darker than in the sun ({sunny:.0})"
+    );
+}
+
+#[test]
+fn a_new_mesh_is_never_drawn_as_one_that_is_gone() {
+    let Some(mut r) = renderer(W, H) else { return };
+    // Each mesh is dropped before the next is made, so the next may take its place in memory.
+    let sheet = |width: f32| {
+        let corners = vec![[-width, 0.0, -2.0], [width, 0.0, -2.0], [0.0, 0.0, 2.0]];
+        Mesh::new(corners, vec![[0, 1, 2]]).unwrap()
+    };
+    let mut fresh = Vec::new();
+    for width in [1.0, 2.0, 3.0, 4.0] {
+        let e = close_up(vec![mesh_entity(1, DOOR, &sheet(width), WALL)]);
+        let img = draw_with(&mut r, &e, &colored(ViewMode::Inspect, WALL));
+        let red = img
+            .chunks(4)
+            .filter(|p| p[0] > p[1].saturating_add(30))
+            .count();
+        fresh.push(red);
+    }
+    assert!(
+        fresh.is_sorted_by(|a, b| a + 50 < *b),
+        "each sheet is wider than the last: {fresh:?} red pixels"
+    );
+}
+
+#[test]
+pub fn ren_016_hidden_meshes_leave_no_trace() {
+    let Some(mut r) = renderer(W, H) else { return };
+    // Two walls share one mesh: hiding one must not take the other with it.
+    let shape = portal();
+    let shown = mesh_entity(2, DVec3::new(0.0, 6.0, 3.0), &shape, WALL);
+    let both = vec![mesh_entity(1, DOOR, &shape, WALL), shown.clone()];
+    let mut hidden = engine(DVec3::ZERO, both);
+    hidden
+        .dispatch(&Command::SetHidden {
+            ids: vec![EntityId(1)],
+            hidden: true,
+        })
+        .unwrap();
+    let without = engine(DVec3::ZERO, vec![shown]);
+    let empty = engine(DVec3::ZERO, vec![]);
+    for mode in ViewMode::ALL {
+        let options = colored(mode, WALL);
+        let a = draw_with(&mut r, &hidden, &options);
+        let b = draw_with(&mut r, &without, &options);
+        assert_images_match(&a, &b, &format!("{mode:?}: hidden mesh vs. no mesh"));
+        let bare = draw_with(&mut r, &empty, &options);
+        assert!(a != bare, "{mode:?}: the other wall is still drawn");
+    }
+}
+
+#[test]
+pub fn ren_018_colorings_apply_to_meshes_in_every_mode() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = engine(DVec3::ZERO, vec![mesh_entity(1, DOOR, &portal(), WALL)]);
+    let (x, y) = e
+        .observe()
+        .project_to_screen(DVec3::new(-3.0, -0.25, 2.0), &e.viewport())
+        .unwrap();
+    for mode in ViewMode::ALL {
+        let img = draw_with(&mut r, &e, &colored(mode, [0.15, 0.75, 0.25]));
+        let c = pixel(&img, W, x as u32, y as u32);
+        assert!(
+            c[1] as i32 > c[0] as i32 + 15 && c[1] as i32 > c[2] as i32 + 15,
+            "{mode:?}: the coloring shows ({c:?})"
+        );
+    }
+}
+
+#[test]
+pub fn ren_020_meshes_are_translation_invariant() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let shape = portal();
+    let meshes = |offset: DVec3| {
+        let behind = offset + DVec3::new(-6.0, 7.0, 3.0);
+        let turned = Entity {
+            rotation: glam::DQuat::from_rotation_z(1.1),
+            ..mesh_entity(2, behind, &shape, WALL)
+        };
+        engine(
+            offset,
+            vec![mesh_entity(1, offset + DOOR, &shape, WALL), turned],
+        )
+    };
+    for mode in ViewMode::ALL {
+        // The ground in Render mode is at z = 0, so its offset stays in the plane.
+        let height = if mode == ViewMode::Render { 0.0 } else { 1.0e3 };
+        let far = DVec3::new(5.0e6, -5.0e6, height);
+        let a = draw_with(&mut r, &meshes(DVec3::ZERO), &colored(mode, WALL));
+        let b = draw_with(&mut r, &meshes(far), &colored(mode, WALL));
+        save(&format!("ren_020_far_{mode:?}"), &b, W, H);
+        assert_images_match(&a, &b, &format!("{mode:?}: meshes at 5e6 m offset"));
+    }
+}
