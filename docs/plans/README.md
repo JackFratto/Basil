@@ -16,6 +16,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Active
 
+- [Open a real building](active/open-a-real-building.md): open and import IFC files with real
+  geometry, and keep your work when the design changes (approved)
 - [Mesh geometry](active/mesh-geometry.md): real shapes as well as boxes, so an architect's own
   building can open, draw and be edited (draft)
 - [Café coordination](active/cafe-coordination.md) follows a counter move through

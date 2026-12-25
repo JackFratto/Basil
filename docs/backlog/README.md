@@ -104,7 +104,7 @@ are met. A demonstration needs evidence from the whole workflow.
 
 **Keep the IFC demonstration small.** Use the file picker, imported storeys, existing
 timeline and local files. Defer drag-and-drop, autosave, phase palettes and saved views.
-Use IFC-07's measurements to decide on a worker (IFC-09). Keep [MESH-10](mesh.md#mesh-10-hold-30-fps-on-a-20000-element-mesh-model)
+IFC-07 reads files in a worker (IFC-09). Keep [MESH-10](mesh.md#mesh-10-hold-30-fps-on-a-20000-element-mesh-model)
 as a separate performance check. A small test model cannot establish large-model performance.
 
 ## Labels
@@ -163,16 +163,16 @@ sets it to `Done`.
 | [MESH-01](mesh.md) | Plan mesh geometry | needs-plan, spec-change | S | none | Done (#23) |
 | [MESH-02](mesh.md) | Add a mesh geometry type with bounds | spec-change | S | MESH-01 | Done (#23) |
 | [MESH-03](mesh.md) | Pick meshes by their triangles | spec-change | S | MESH-02 | Done (#23) |
-| [MESH-04](mesh.md) | Render meshes in every view mode | spec-change | M | MESH-02 | Todo |
-| [MESH-05](mesh.md) | Draw mesh outlines in the paper style | agent-ready | M | MESH-04 | Todo |
+| [MESH-04](mesh.md) | Render meshes in every view mode | spec-change | M | MESH-02 | Done (#26) |
+| [MESH-05](mesh.md) | Draw mesh outlines in the paper style | agent-ready | M | MESH-04 | Done (#26) |
 | [MESH-06](mesh.md) | Show mesh dimensions with Alt | agent-ready | S | MESH-02 | Done (#23) |
 | [MESH-07](mesh.md) | Snap to mesh bounds while moving | agent-ready | S | MESH-02 | Done (#23) |
 | [MESH-08](mesh.md) | Keep one-face scaling to boxes | agent-ready | S | MESH-02 | Done (#23) |
 | [MESH-09](mesh.md) | Draw meshes on blackprints | agent-ready | M | MESH-05 | Todo |
-| [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Todo |
+| [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Done (#26) |
 | [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |
 | [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Done (#19) |
-| [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Todo |
+| [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Done (#26) |
 | [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Done (#21) |
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-06](save.md) | Open a file by dropping it on the viewport | agent-ready | S | SAVE-04 | Todo |
@@ -182,10 +182,10 @@ sets it to `Done`.
 | [IFC-03](ifc.md) | Map IFC classes to element types | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
 | [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Done (#24) |
-| [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Todo |
-| [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
+| [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Done (#26) |
+| [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Done (#26) |
 | [IFC-08](ifc.md) | Place the model at its georeferenced coordinates | agent-ready | S | IFC-06, SITE-02 | Todo |
-| [IFC-09](ifc.md) | Parse IFC off the main thread | agent-ready | M | IFC-07 | Todo |
+| [IFC-09](ifc.md) | Parse IFC off the main thread | agent-ready | M | IFC-07 | Done (#26) |
 | [IFC-10](ifc.md) | Report what changed between two IFC exports | agent-ready | S | IFC-06, IFC-14 | Todo |
 | [IFC-11](ifc.md) | Plan merging a revised IFC into a project | needs-plan | S | IFC-10, SAVE-03 | Todo |
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |

@@ -75,7 +75,8 @@ simply share one instanced draw. Terrain already shows the pattern to follow: an
    edges), and drop edges inside flat faces. Each keeps its two face normals, and the vertex
    shader decides what shows. No per-edge CPU work each frame.
 6. **Drag-select and the selection outline use bounds at first.** Clicking and hovering use
-   triangles. MESH-05 replaces the selection outline with the mesh's own silhouette.
+   triangles. Since MESH-05 the selection outline is the convex hull of the mesh's own points,
+   which is what REN-006 says for every element. A mesh partly behind the viewer keeps its bounds.
 
 **Budget at 20,000 elements,** in Chrome at 1920 × 1080: 33.34 ms for the whole frame, of which
 at most 8 ms is building `FrameData`. MESH-10 records the hardware. A model that mixes in many
@@ -117,10 +118,11 @@ whoever is changing the viewer.
 
 ## Risks and open questions
 
-- **20,000 separate WebGL2 draws may be too slow.** MESH-04 measures it early. The fallback is
-  merging meshes into large buffers, with each element's pose looked up by index.
+- **20,000 separate WebGL2 draws are too slow:** 52 ms in Inspect and 102 ms in Render
+  ([measured](open-a-real-building.md#research)). MESH-10 merges meshes into large buffers, with each
+  element's pose looked up by index.
 - **Open or inside-out meshes.** Picking and drawing treat triangles as two-sided, and an edge
   with one face counts as a boundary.
-- **ifc-lite may return vertices already placed in the world.** IFC-06 has to keep the product's
-  rotation, or dimensions would follow the world's axes instead of the wall's.
+- **ifc-lite returns vertices already placed in the world.** IFC-06 divides out the product's
+  placement, so dimensions follow the wall's axes instead of the world's.
 - **For Nick or Jack:** approve decisions 1 to 6. Decision 1 is the costliest to change later.

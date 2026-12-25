@@ -32,6 +32,7 @@ pub mod catalog;
 pub mod describe;
 pub mod design;
 pub mod draw;
+pub mod import;
 pub mod kind;
 pub mod project;
 pub mod routes;
@@ -58,6 +59,7 @@ use basil_core::{
 };
 use basil_render::{ColorBy, FrameData, FrameOptions, ViewMode};
 use catalog::Asset;
+use std::collections::HashMap;
 
 /// Pointer travel (CSS px) under which a press and release counts as a click, not a drag.
 pub const CLICK_SLOP: f64 = 4.0;
@@ -259,26 +261,29 @@ impl Change {
                 groups: after.groups().to_vec(),
             });
         }
-        let ids = |scene: &Scene, other: &Scene| -> Vec<EntityId> {
-            scene
-                .entities()
-                .iter()
-                .filter(|e| other.get(e.id).is_none())
-                .map(|e| e.id)
-                .collect()
+        // An import adds thousands of elements in one step, too many to look for one by one.
+        type ById<'a> = HashMap<EntityId, &'a Entity>;
+        let by_id = |scene| -> ById<'_> {
+            let entities = Scene::entities(scene).iter();
+            entities.map(|e| (e.id, e)).collect()
         };
-        let (added, removed) = (ids(after, before), ids(before, after));
+        let (old, new) = (by_id(before), by_id(after));
+        let ids = |scene: &Scene, other: &ById<'_>| -> Vec<EntityId> {
+            let ids = scene.entities().iter().map(|e| e.id);
+            ids.filter(|id| !other.contains_key(id)).collect()
+        };
+        let (added, removed) = (ids(after, &old), ids(before, &new));
         let changed: Vec<EntityId> = before
             .entities()
             .iter()
-            .filter(|e| after.get(e.id).is_some_and(|a| a != *e))
+            .filter(|e| new.get(&e.id).is_some_and(|a| a != e))
             .map(|e| e.id)
             .collect();
-        let restore = |scene: &Scene, ids: &[&[EntityId]]| {
+        let restore = |scene: &Scene, by_id: &ById<'_>, ids: &[&[EntityId]]| {
             let entities: Vec<_> = ids
                 .iter()
                 .flat_map(|ids| ids.iter())
-                .filter_map(|id| scene.get(*id).cloned())
+                .filter_map(|id| by_id.get(id).map(|e| Entity::clone(e)))
                 .collect();
             let missing = scene.missing_route_targets(&entities);
             if missing.is_empty() {
@@ -297,10 +302,10 @@ impl Change {
             });
         }
         if !changed.is_empty() || !removed.is_empty() {
-            undo.push(restore(before, &[&removed, &changed]));
+            undo.push(restore(before, &old, &[&removed, &changed]));
         }
         if !changed.is_empty() || !added.is_empty() {
-            redo.push(restore(after, &[&added, &changed]));
+            redo.push(restore(after, &new, &[&added, &changed]));
         }
         (!undo.is_empty()).then(|| Change {
             label: label.into(),

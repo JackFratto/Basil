@@ -24,6 +24,9 @@ use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, MutexGuard};
 
+#[path = "render_invariants/meshes.rs"]
+mod meshes;
+
 const W: u32 = 320;
 const H: u32 = 200;
 const BG: [f32; 3] = basil_render::PAPER_COLOR;
@@ -753,6 +756,11 @@ fn ink_at(img: &[u8], base: &[u8], x: f64, y: f64, across: (i32, i32)) -> f32 {
 
 #[test]
 fn ren_015_hidden_lines() {
+    hidden_lines("ren_015", Entity::clone);
+}
+
+/// Checks REN-015 with each element drawn as `shape` makes it.
+fn hidden_lines(name: &str, shape: fn(&Entity) -> Entity) {
     let Some(mut r) = renderer(W, H) else { return };
     // A wall facing the camera, and a block entirely hidden behind it.
     let wall = entity(
@@ -769,6 +777,7 @@ fn ren_015_hidden_lines() {
         [0.25, 0.55, 0.85],
         Lifespan::ALWAYS,
     );
+    let (wall, block) = (shape(&wall), shape(&block));
     let view = |entities: Vec<Entity>| {
         let mut e = engine(DVec3::ZERO, entities);
         e.dispatch(&Command::Camera {
@@ -800,7 +809,7 @@ fn ren_015_hidden_lines() {
     for mode in [ViewMode::Inspect, ViewMode::Render] {
         let a = draw_mode(&mut r, &both, mode, false);
         let b = draw_mode(&mut r, &front, mode, false);
-        save(&format!("ren_015_{mode:?}"), &a, W, H);
+        save(&format!("{name}_{mode:?}"), &a, W, H);
         assert_images_match(
             &a,
             &b,
@@ -809,7 +818,7 @@ fn ren_015_hidden_lines() {
     }
     let a = draw_mode(&mut r, &both, ViewMode::Wireframe, false);
     let b = draw_mode(&mut r, &front, ViewMode::Wireframe, false);
-    save("ren_015_Wireframe", &a, W, H);
+    save(&format!("{name}_Wireframe"), &a, W, H);
     let hidden_ink: Vec<f32> = hidden
         .iter()
         .map(|&(x, y)| ink_at(&a, &b, x, y, vertical))
@@ -1041,7 +1050,7 @@ fn ren_019_terrain_draws_contours_at_their_elevations() {
 #[test]
 fn render_invariants_hold_in_a_parallel_view() {
     PARALLEL.set(true);
-    let invariants: [(&str, fn()); 18] = [
+    let invariants: [(&str, fn()); 22] = [
         ("REN-001", ren_001_empty_frame_is_blank_paper),
         ("REN-002", ren_002_entity_at_pivot_covers_center),
         ("REN-004", ren_004_lifespan_respected),
@@ -1059,6 +1068,13 @@ fn render_invariants_hold_in_a_parallel_view() {
         ("REN-016", ren_016_hidden_entities_leave_no_trace),
         ("REN-017", ren_017_glass_hides_nothing_behind_it),
         ("REN-018", ren_018_colorings_apply_in_every_mode),
+        ("REN-015", meshes::ren_015_hidden_lines_of_meshes),
+        ("REN-016", meshes::ren_016_hidden_meshes_leave_no_trace),
+        (
+            "REN-018",
+            meshes::ren_018_colorings_apply_to_meshes_in_every_mode,
+        ),
+        ("REN-020", meshes::ren_020_meshes_are_translation_invariant),
         (
             "REN-019",
             ren_019_terrain_draws_contours_at_their_elevations,

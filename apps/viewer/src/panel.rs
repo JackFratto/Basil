@@ -7,7 +7,7 @@ use crate::ui::{
     report, set_pressed, set_text, target_closest, with,
 };
 use basil_core::props;
-use basil_core::schedule::creates_cycle;
+use basil_core::schedule::dependents;
 use basil_core::{EngineError, EntityId, EntityPatch, GroupId, Lifespan, PropertyValue, Tool};
 use basil_web::session::SelectMode;
 use basil_web::session::describe::{self, OutlineRow, Status};
@@ -154,11 +154,11 @@ impl Panel {
 
     // ------------------------------------------------------------------ tree
 
-    /// Another project is open, whose groups may reuse the ids of ones collapsed here.
+    /// Another project is open, whose groups may reuse the ids of ones collapsed here. The tree
+    /// follows with the next frame, as after any change to the scene.
     pub fn forget_project(&self) {
         self.collapsed.borrow_mut().clear();
         self.new_system.set(false);
-        self.rebuild();
     }
 
     /// Rebuild the tree from the scene (after entities or groups change).
@@ -567,11 +567,10 @@ impl Panel {
         }
         let add = with(create("select", "", ""), &[("data-field", "add-pred")]);
         let _ = add.append_child(&option("", "+ Installs after…", true));
+        // A link from something that installs after this one would close a cycle.
+        let later = dependents(scene.entities(), id);
         for other in scene.installation_order() {
-            if other.id == id
-                || e.predecessor(other.id).is_some()
-                || creates_cycle(scene.entities(), other.id, id)
-            {
+            if other.id == id || e.predecessor(other.id).is_some() || later.contains(&other.id) {
                 continue;
             }
             let group = other
