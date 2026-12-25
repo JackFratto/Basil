@@ -634,7 +634,9 @@ name = "basil-viewer"
 version = "0.1.0"
 dependencies = [
  "basil-core",
+ "basil-ifc",
  "basil-sample",
+ "basil-session",
  "basil-web",
  "console_error_panic_hook",
  "glam 0.34.3",

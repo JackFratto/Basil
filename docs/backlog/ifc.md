@@ -25,7 +25,7 @@ graph TD
   MESH03["MESH-03 Pick meshes"]:::ext --> IFC07
   IFC06 --> IFC08["IFC-08 Georeference"]
   SITE02["SITE-02 Project location"]:::ext --> IFC08
-  IFC07 --> IFC09["IFC-09 Worker (if slow)"]
+  IFC07 --> IFC09["IFC-09 Worker"]
   IFC02 --> IFC14["IFC-14 Compare IDs"]
   IFC14 --> IFC10["IFC-10 Revision report"]
   IFC06 --> IFC10
@@ -287,7 +287,8 @@ pass and the pull request shows the point error.
 - Labels: agent-ready
 - Size: M
 - Depends on: IFC-07
-- Why: only if IFC-07 measures more than 2 s of main-thread blocking on a real model.
+- Why: real files take up to 3 s, and a page that is busy reading can't be used or cancelled
+  ([ADR 0014](../decisions/0014-read-files-in-a-worker.md)).
 
 **Outcome.** The page stays responsive while a large IFC parses.
 

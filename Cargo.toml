@@ -11,6 +11,7 @@ rust-version = "1.90"
 
 [workspace.dependencies]
 basil-core = { path = "crates/basil-core" }
+basil-ifc = { path = "crates/basil-ifc" }
 basil-render = { path = "crates/basil-render" }
 basil-conformance = { path = "crates/basil-conformance", default-features = false }
 basil-web = { path = "crates/basil-web" }

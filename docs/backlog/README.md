@@ -104,7 +104,7 @@ are met. A demonstration needs evidence from the whole workflow.
 
 **Keep the IFC demonstration small.** Use the file picker, imported storeys, existing
 timeline and local files. Defer drag-and-drop, autosave, phase palettes and saved views.
-Use IFC-07's measurements to decide on a worker (IFC-09). Keep [MESH-10](mesh.md#mesh-10-hold-30-fps-on-a-20000-element-mesh-model)
+IFC-07 reads files in a worker (IFC-09). Keep [MESH-10](mesh.md#mesh-10-hold-30-fps-on-a-20000-element-mesh-model)
 as a separate performance check. A small test model cannot establish large-model performance.
 
 ## Labels
@@ -183,9 +183,9 @@ sets it to `Done`.
 | [IFC-04](ifc.md) | Build groups from the spatial structure | agent-ready | S | IFC-15 | Done (#10) |
 | [IFC-05](ifc.md) | Carry property sets and materials across | agent-ready | S | IFC-02 | Done (#24) |
 | [IFC-06](ifc.md) | Turn IFC products into mesh entities | agent-ready | M | IFC-03, IFC-04, IFC-05, MESH-02 | Done (#26) |
-| [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Todo |
+| [IFC-07](ifc.md) | Open an IFC file in the viewer | agent-ready | M | IFC-06, MESH-03, MESH-04 | Done (#26) |
 | [IFC-08](ifc.md) | Place the model at its georeferenced coordinates | agent-ready | S | IFC-06, SITE-02 | Todo |
-| [IFC-09](ifc.md) | Parse IFC off the main thread | agent-ready | M | IFC-07 | Todo |
+| [IFC-09](ifc.md) | Parse IFC off the main thread | agent-ready | M | IFC-07 | Done (#26) |
 | [IFC-10](ifc.md) | Report what changed between two IFC exports | agent-ready | S | IFC-06, IFC-14 | Todo |
 | [IFC-11](ifc.md) | Plan merging a revised IFC into a project | needs-plan | S | IFC-10, SAVE-03 | Todo |
 | [IFC-12](ifc.md) | Show the revision report in the viewer | agent-ready | S | IFC-10, IFC-07 | Todo |

@@ -15,8 +15,9 @@ else in Basil. They can also import a file into the project they already have, s
 engineer's model or a stair. When the design changes, they open the new export, review what
 changed, and keep their moves, dates and links.
 
-This is one pull request for every open IFC task (IFC-06 to IFC-13) and what they need: MESH-04,
-MESH-05, MESH-10, SAVE-03 and SITE-02.
+It covers every open IFC task (IFC-06 to IFC-13) and what they need: MESH-04, MESH-05, MESH-10,
+SAVE-03 and SITE-02. Steps 1 to 6 are pull request #26, which opens and imports files. Steps 7 to 9
+follow in their own (Nick, 2026-12-24).
 
 Done when, in Chrome:
 
@@ -111,13 +112,14 @@ tree already uses, on a Ryzen 7 9700X.
   [Community Sample Test Files](https://github.com/buildingsmart-community/Community-Sample-Test-Files)
   (IFC2X3, CC BY 4.0) and aren't in this repository: `1807_EP_AR_v18` (© Esplan), the Medical-Dental
   Clinic (BSI, 2020) and `Molio_with_URIs`. A new reader can be compared with an old one on them.
-- **What the real files showed.** Every product is accounted for. Three things to handle in step 6:
-  - The house has 91 walls with a centre line and no body. They count as failed, and should count as
-    without a shape.
-  - Two parts are reported as incomplete in the geometry library's own words, which mean nothing to
-    an architect.
-  - Revit winds some faces of ceilings, roofs and joists backwards. Basil draws both sides of a
-    solid mesh, but only one of a ghost.
+- **What the real files showed.** Every product is accounted for. Step 6 handled these:
+  - The house has 91 walls with a centre line and no body. They now count as without a shape, not
+    as failed.
+  - Two parts were reported as incomplete in the geometry library's own words. Their shapes are
+    right, so they aren't reported.
+  - Revit winds some faces of ceilings and other solids backwards. They now face out, except on
+    461 steel joists whose pieces touch along their edges. Basil draws both sides of a solid mesh,
+    so this only shows on a ghost.
 
 ### Approaches to reading a large file
 
@@ -207,7 +209,8 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
 6. **Open and import (IFC-07, IFC-09).** The worker, and **Open…** and **Import…** in the File
    menu, with progress, Cancel, and a summary such as "214 elements · 3 without a shape · 1
    couldn't be read". Spaces start hidden. Fix what the real files showed (Research). Test: "done
-   when" 1 to 5 in Chrome.
+   when" 1 to 5 in Chrome. Done, with the measurements in
+   [ADR 0014](../../decisions/0014-read-files-in-a-worker.md).
 7. **Keep the location (SITE-02, IFC-08).** `Command::SetLocation`, saved and undoable, with its
    fields in the panel. Test: a known point of the sample house converts to its survey
    coordinates within 1 mm.
@@ -224,11 +227,10 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
 The mesh and backlog docs, the README guide and the `AGENTS.md` map change with the step they
 describe.
 
-**Size.** About 5,500 to 6,500 lines with tests and docs, an estimate. #25 added 2,516. Part 1 is
-useful alone, so if review gets heavy, it can merge first and part 2 can follow as its own pull
-request.
+**Size.** About 5,500 to 6,500 lines with tests and docs, an estimate. #25 added 2,516. Steps 1
+to 6 are useful alone, so they merge first.
 
-## Not in this pull request
+## Not in this plan
 
 - Phase plans as 2D drawings, and meshes on blackprints (MESH-09). Imported groups show as their
   bounds on a blackprint until then.

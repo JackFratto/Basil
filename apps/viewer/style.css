@@ -195,6 +195,21 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .file-dialog-actions button { padding: 6px 12px; }
 .file-dialog-actions .primary { background: #164d58; border-color: #123e47; color: white; }
 .file-dialog-actions [hidden] { display: none; }
+/* A file from another tool: how far it is read, then what became of its elements. */
+.reading {
+  /* Clear of the button on the edge that opens the left slot. */
+  z-index: 5; left: calc(var(--view-left) + 18px); bottom: calc(var(--h-bottom) + 2 * var(--gap));
+  width: min(320px, calc(100% - var(--view-left) - var(--view-right) - 18px)); max-height: 40vh; overflow-y: auto;
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; font-size: 12px;
+}
+.layout:has(> #dock-bottom:is(.collapsed, .collapsing)) .reading { bottom: 28px; }
+.reading > progress, .reading > span, .reading > details { grid-column: 1 / -1; }
+.reading p { margin: 0; overflow-wrap: anywhere; }
+.reading progress { width: 100%; height: 6px; accent-color: #164d58; }
+.reading > span { font-variant-numeric: tabular-nums; }
+.reading > span:empty { display: none; }
+.reading summary { cursor: pointer; }
+.reading ul { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 /* The Draw menu (styled like the catalog, one column) and the step bar shown while drawing. */
 .draw-menu { width: 260px; }
 .draw-menu .asset { width: 100%; }

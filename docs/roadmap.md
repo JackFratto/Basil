@@ -76,7 +76,7 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | [FAC](backlog/factory.md) Factory groundwork | Agents can work faster and more safely | All | Require CI before merging (FAC-01). Architecture and license checks landed in #5 |
 | [MESH](backlog/mesh.md) Mesh geometry | Meshes are drawn and outlined, picked, moved, snapped and saved. It is the long pole: IFC and terrain draw through it | 1, 3 | Draw meshes on blackprints |
 | [SAVE](backlog/save.md) Projects that persist | Work that survives a reload | 2 | Autosave to browser storage |
-| [IFC](backlog/ifc.md) Open the project model | Their own building | 1, 6 | A file's building parts become elements, with their shapes, storeys and properties. Next, open one in the viewer |
+| [IFC](backlog/ifc.md) Open the project model | Their own building | 1, 6 | A file's building parts become elements, with their shapes, storeys and properties. The viewer opens or imports one. Next, keep where it is on the map, and take in a revision |
 | [SITE](backlog/site.md) Put it on its site | The building on its land | 3 | Store the project's location, then light it with the real sun. Terrain waits on the first input (the [terrain plan](plans/active/terrain-and-survey.md)) |
 | [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Decide how to link storeys, then test the action on the sample |
 | [AGENT](backlog/agent.md) Let a model do the work | Describe it; a model does it | 5 | Approve the [agent command surface plan](plans/active/agent-command-surface.md) |
