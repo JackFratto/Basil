@@ -14,6 +14,7 @@ pub use properties::{ProductProperties, product_properties};
 
 use basil_core::props::types;
 use file::File;
+use ifc_lite_core::EntityDecoder;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One product in an IFC file: a physical element such as a wall or a slab, a space, or a part of
@@ -175,6 +176,8 @@ pub fn spatial_structure(bytes: &[u8]) -> Result<SpatialStructure, IfcError> {
 
 fn structure_of(file: &File<'_>) -> Result<SpatialStructure, IfcError> {
     let mut nodes = BTreeMap::new();
+    // One for all storeys: it looks through the file for the unit of length once.
+    let mut decoder = file.decoder();
     for (id, product) in &file.products {
         let kind = match product.class.as_str() {
             "IFCSITE" => Some(SpatialKind::Site),
@@ -183,7 +186,7 @@ fn structure_of(file: &File<'_>) -> Result<SpatialStructure, IfcError> {
             _ => None,
         };
         let elevation_m = match kind {
-            Some(SpatialKind::Storey) => elevation(file, *id)?,
+            Some(SpatialKind::Storey) => elevation(file, &mut decoder, *id)?,
             _ => None,
         };
         let node = Node {
@@ -199,9 +202,13 @@ fn structure_of(file: &File<'_>) -> Result<SpatialStructure, IfcError> {
 }
 
 /// How high a storey is, in metres, when the file says.
-fn elevation(file: &File<'_>, storey: u32) -> Result<Option<f64>, IfcError> {
+fn elevation(
+    file: &File<'_>,
+    decoder: &mut EntityDecoder<'_>,
+    storey: u32,
+) -> Result<Option<f64>, IfcError> {
     let height = file.record(storey).and_then(|storey| storey.get_float(9));
-    let metres = height.map(|z| z * file.decoder().length_unit_scale());
+    let metres = height.map(|z| z * decoder.length_unit_scale());
     if metres.is_some_and(|z| !z.is_finite()) {
         return Err(IfcError::InvalidStructure("non-finite storey elevation"));
     }
