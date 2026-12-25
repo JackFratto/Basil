@@ -140,6 +140,21 @@ stay smooth curves; every change of level is now a hard, visible step.
 | M1 to M4 | as above | the same | `terrain_quality.rs` |
 | M5, one dab's mesh | 0.46 ms smooth, 0.63 ms card | 0.46 ms smooth, 0.83 ms card | `terrain_quality.rs` |
 
+**Drawing it without a GPU.** The first CI run of the pull request timed out: its machines draw in
+software, where a frame took 2.8 times as long as on main. Two triangles for every 0.5 m square were
+most of that. Level ground is now drawn in large pieces that meet corner to corner, and chunks out of
+view are skipped, with no change to the picture
+(`level_ground_is_few_triangles_that_meet_corner_to_corner`, `only_ground_out_of_view_is_skipped`).
+
+| Turning the camera, in software | Main | At first | Now |
+|---|---|---|---|
+| A frame, card model | 75 ms | 216 ms | 114 ms |
+| A frame, smooth | none | 206 ms | 175 ms |
+| Triangles, card model | | 536,000 | 182,000 |
+
+To measure like that, set `BASIL_CHROME_ARGS=--use-angle=swiftshader` for `cargo xtask test --browser`.
+Smooth ground still draws every square: it is the slower style without a GPU.
+
 `cargo test -p basil-session --test terrain_gallery` draws pads, a basin, strokes and paint in both
 styles into `target/gallery/`.
 

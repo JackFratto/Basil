@@ -264,13 +264,20 @@ fn m5_a_dab_is_drawn_in_time() {
             .collect();
         ms.sort_by(f64::total_cmp);
         let median = ms[ms.len() / 2];
+        let triangles = m.chunks.iter().map(|c| c.indices.len()).sum::<usize>() / 3;
         println!(
             "M5 one dab's mesh, {name}: median {median:.2} ms, worst {:.2} ms; the whole site: \
-             {whole:.0} ms, {} vertices",
+             {whole:.0} ms, {} vertices, {triangles} triangles",
             ms[ms.len() - 1],
             m.vertex_count()
         );
         // (Well under a frame even on a machine several times slower.)
         assert!(median < 4.0, "{name}: {median} ms");
+        // Without a GPU, a frame takes as long as its triangles: a card model, mostly level, needs
+        // far fewer than the two a square it had at first (536,000).
+        assert!(
+            name == "smooth" || triangles < 200_000,
+            "{triangles} triangles"
+        );
     }
 }

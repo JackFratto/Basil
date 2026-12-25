@@ -1144,11 +1144,13 @@ impl WgpuRenderer {
                 }
             };
             let terrain = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
-                if self.terrain.is_empty() {
+                let Some(ground) = &frame.terrain else {
                     return false;
-                }
+                };
+                let to_clip =
+                    frame.view_proj * glam::Mat4::from_translation(glam::Vec3::from(ground.offset));
                 pass.set_pipeline(pipeline);
-                for t in &self.terrain {
+                for t in self.terrain.iter().filter(|t| t.chunk.may_show(to_clip)) {
                     pass.set_vertex_buffer(0, t.vertices.slice(..));
                     pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..t.count, 0, 0..1);

@@ -29,7 +29,7 @@ use basil_core::voxels::{
     shape_between, spans,
 };
 use bytemuck::{Pod, Zeroable};
-use glam::DVec3;
+use glam::{DVec3, Mat4, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use ts_rs::TS;
@@ -114,6 +114,28 @@ pub struct TerrainVertex {
 pub struct TerrainChunk {
     pub vertices: Vec<TerrainVertex>,
     pub indices: Vec<u32>,
+    /// The least and the greatest corner of the box its vertices are in.
+    pub bounds: [Vec3; 2],
+}
+
+impl TerrainChunk {
+    /// Whether any of it may be in view, with `to_clip` from the mesh's positions to clip space:
+    /// not if the whole box around it is off one side of the screen, or behind the eye.
+    pub fn may_show(&self, to_clip: Mat4) -> bool {
+        let [lo, hi] = self.bounds;
+        let corners: [Vec4; 8] = std::array::from_fn(|k| {
+            let pick = |bit: usize, axis: usize| if k & bit == 0 { lo[axis] } else { hi[axis] };
+            to_clip * Vec4::new(pick(1, 0), pick(2, 1), pick(4, 2), 1.0)
+        });
+        let all_off = |off: fn(&Vec4) -> bool| corners.iter().all(off);
+        !(self.indices.is_empty()
+            || all_off(|c| c.x < -c.w)
+            || all_off(|c| c.x > c.w)
+            || all_off(|c| c.y < -c.w)
+            || all_off(|c| c.y > c.w)
+            || all_off(|c| c.z < 0.0)
+            || all_off(|c| c.z > c.w))
+    }
 }
 
 /// The terrain as triangles for the GPU (see the [module docs](self)), built once and then
@@ -215,6 +237,12 @@ fn chunk(v: &Voxels, style: GroundStyle, cx: u32, cy: u32) -> TerrainChunk {
     m.surface([a0, b0, a1, b1]);
     m.border([a0, b0, a1, b1]);
     m.overhangs([a0, b0, a1, b1]);
+    m.out.bounds = m
+        .out
+        .vertices
+        .iter()
+        .map(|v| Vec3::from(v.pos))
+        .fold([Vec3::MAX, Vec3::MIN], |[lo, hi], p| [lo.min(p), hi.max(p)]);
     m.out
 }
 
@@ -648,8 +676,12 @@ impl Builder<'_> {
                 }
             };
         }
+        let joined = self.level_pieces([a0, b0, a1, b1]);
         for b in b0..b1 {
             for a in a0..a1 {
+                if joined[((b - b0) * (a1 - a0) + a - a0) as usize] {
+                    continue;
+                }
                 for tri in self.v.triangles(a, b) {
                     let index = tri.map(|n| self.nodes.index(n));
                     if self.nodes.is_split(index) && self.split(tri, index) {
@@ -667,6 +699,93 @@ impl Builder<'_> {
                 }
             }
         }
+    }
+
+    /// Draws the level parts of the surface over squares `[a0, b0]` up to `[a1, b1]` (exclusive) in
+    /// few triangles, and tells which squares that was, row by row. Most of a card model is level,
+    /// and two triangles a square there would be most of the work of drawing it without a GPU.
+    ///
+    /// A piece is a rectangle of squares whose corners are all alike, as a fan around a node in it.
+    /// Along its sides it keeps every node that anything beside it has a corner at, so they meet
+    /// corner to corner, with no cracks.
+    fn level_pieces(&mut self, [a0, b0, a1, b1]: [i64; 4]) -> Vec<bool> {
+        let (wide, high) = ((a1 - a0) as usize, (b1 - b0) as usize);
+        let across = self.nodes.across;
+        let mut level: Vec<bool> = (0..wide * high)
+            .map(|k| {
+                let first = k / wide * across + k % wide;
+                let index = [first, first + 1, first + across, first + across + 1];
+                let [a, b, c, d] = index.map(|i| self.out.vertices[i]);
+                let alike = |o: &TerrainVertex| {
+                    (o.pos[2], o.normal, o.color, o.near) == (a.pos[2], a.normal, a.color, a.near)
+                };
+                [b, c, d].iter().all(alike)
+                    && !self.nodes.is_split([index[0], index[1], index[2]])
+                    && !self.nodes.is_split([index[1], index[2], index[3]])
+            })
+            .collect();
+        let mut joined = vec![false; wide * high];
+        let mut pieces: Vec<[usize; 4]> = Vec::new();
+        for k in 0..wide * high {
+            let (i, j) = (k % wide, k / wide);
+            // The rectangle from this square on that saves the most triangles.
+            let mut most = wide - i;
+            let (mut saved, mut best) = (0, None);
+            for h in 1..=high - j {
+                let row = (j + h - 1) * wide + i;
+                most = level[row..row + most].iter().take_while(|l| **l).count();
+                let saves = (most * h).saturating_sub(most + h);
+                if most > 1 && h > 1 && saves > saved {
+                    (saved, best) = (saves, Some([i, j, i + most, j + h]));
+                }
+                if most == 0 {
+                    break;
+                }
+            }
+            if let Some([west, south, east, north]) = best {
+                for row in south..north {
+                    level[row * wide + west..row * wide + east].fill(false);
+                    joined[row * wide + west..row * wide + east].fill(true);
+                }
+                pieces.push([west, south, east, north]);
+            }
+        }
+        // The nodes something has a corner at: a square drawn by itself, a piece, or (as far as
+        // can be told from here) the next chunk.
+        let mut corner = vec![false; self.nodes.list.len()];
+        for (k, _) in joined.iter().enumerate().filter(|(_, joined)| !**joined) {
+            let first = k / wide * across + k % wide;
+            for i in [first, first + 1, first + across, first + across + 1] {
+                corner[i] = true;
+            }
+        }
+        for [west, south, east, north] in &pieces {
+            for (i, j) in [(west, south), (east, south), (east, north), (west, north)] {
+                corner[j * across + i] = true;
+            }
+        }
+        for (k, corner) in corner.iter_mut().enumerate() {
+            let (i, j) = (k % across, k / across);
+            *corner |= i == 0 || i == wide || j == 0 || j == high;
+        }
+        for [west, south, east, north] in pieces {
+            let around: Vec<usize> = (west..east)
+                .map(|i| (i, south))
+                .chain((south..north).map(|j| (east, j)))
+                .chain((west + 1..=east).rev().map(|i| (i, north)))
+                .chain((south + 1..=north).rev().map(|j| (west, j)))
+                .map(|(i, j)| j * across + i)
+                .filter(|k| corner[*k])
+                .collect();
+            let middle = usize::midpoint(south, north) * across + usize::midpoint(west, east);
+            for (n, &from) in around.iter().enumerate() {
+                let to = around[(n + 1) % around.len()];
+                self.out
+                    .indices
+                    .extend([middle, from, to].map(|k| k as u32));
+            }
+        }
+        joined
     }
 
     /// The triangle between `nodes` (at `index`), in a piece for each material it has and each side
@@ -1619,5 +1738,95 @@ mod tests {
             }
             assert!(beside.iter().all(|n| *n > 60), "{style:?}: {beside:?}");
         }
+    }
+
+    #[test]
+    fn level_ground_is_few_triangles_that_meet_corner_to_corner() {
+        // Dead level: a chunk is little more than what its sides need.
+        let t = Terrain::from_fn([0.0, 0.0], 2.0, 33, 33, |_, _| 1.0);
+        let level = Voxels::from_height_field(&t, 0.5, default_materials(), 0);
+        for style in [GroundStyle::Smooth, CARD] {
+            for c in &TerrainMesh::from_voxels(&level, style).chunks {
+                let up = |t: &&[u32]| c.vertices[t[0] as usize].normal[2] > 0.5;
+                let faces = c.indices.chunks(3).filter(up).count() as u32;
+                assert!(faces <= 5 * CHUNK, "{style:?}: {faces} for a level chunk");
+            }
+        }
+        // With steps, cuts and paint all around: no corner lies partway along another face's side,
+        // where a crack could show. (On card, squares that drawn cuts run through leave a few, both
+        // sides flat on one sheet, so there only the longer sides of joined pieces count.)
+        let square = 0.5 * std::f32::consts::SQRT_2 + 1e-3;
+        for (style, v, least) in [
+            (GroundStyle::Smooth, cut_ground(3.0), 0.0),
+            (CARD, grid(3.0), 0.0),
+            (CARD, cut_ground(3.0), square),
+        ] {
+            let m = TerrainMesh::from_voxels(&v, style);
+            let mut sides: Vec<[Vec3; 2]> = Vec::new();
+            for c in &m.chunks {
+                for t in c.indices.chunks(3) {
+                    let v = [0, 1, 2].map(|k| c.vertices[t[k] as usize]);
+                    if v[0].normal[2] > 1e-3 {
+                        let p = v.map(|v| Vec3::from(v.pos));
+                        sides.extend([[p[0], p[1]], [p[1], p[2]], [p[2], p[0]]]);
+                    }
+                }
+            }
+            let mut corners: Vec<Vec3> = sides.iter().map(|[p, _]| *p).collect();
+            corners.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert!(
+                style == GroundStyle::Smooth || sides.iter().any(|[p, q]| p.distance(*q) > square)
+            );
+            for [p, q] in sides.iter().filter(|[p, q]| p.distance(*q) > least) {
+                let (along, long) = (*q - *p, p.distance(*q));
+                let first = corners.partition_point(|c| c.x < p.x.min(q.x) - 1e-4);
+                for c in corners[first..]
+                    .iter()
+                    .take_while(|c| c.x < p.x.max(q.x) + 1e-4)
+                {
+                    let t = (*c - *p).dot(along) / (long * long).max(1e-12);
+                    let partway = t * long > 2e-3 && (1.0 - t) * long > 2e-3;
+                    let off = c.distance(*p + along * t);
+                    assert!(!partway || off > 1e-5, "{style:?}: {c} is on {p} to {q}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_ground_out_of_view_is_skipped() {
+        let t = Terrain::from_fn([0.0, 0.0], 4.0, 41, 41, |x, y| (x * 0.1).sin() + 0.02 * y);
+        let m = TerrainMesh::build(&t, CARD);
+        let perspective = glam::camera::rh::proj::directx::perspective(0.8, 1.6, 0.1, 500.0);
+        let parallel =
+            glam::camera::rh::proj::directx::orthographic(-30.0, 30.0, -20.0, 20.0, 0.1, 500.0);
+        let (mut skipped, mut drawn) = (0, 0);
+        for (project, eye, at) in [
+            (perspective, [80.0, -60.0, 40.0], [80.0, 80.0, 0.0]),
+            // Close to the ground in the middle, with most of it behind the eye.
+            (perspective, [80.0, 80.0, 4.0], [130.0, 95.0, 2.0]),
+            (perspective, [80.0, 80.0, 30.0], [80.5, 80.0, 0.0]),
+            (parallel, [150.0, -20.0, 120.0], [80.0, 80.0, 0.0]),
+        ] {
+            let to_clip =
+                project * glam::camera::rh::view::look_at_mat4(eye.into(), at.into(), Vec3::Z);
+            for c in &m.chunks {
+                let in_view = c.vertices.iter().any(|v| {
+                    let p = to_clip * Vec3::from(v.pos).extend(1.0);
+                    p.w > 0.0 && p.x.abs() <= p.w && p.y.abs() <= p.w && (0.0..=p.w).contains(&p.z)
+                });
+                assert!(
+                    !in_view || c.may_show(to_clip),
+                    "from {eye:?}: {:?}",
+                    c.bounds
+                );
+                *(if c.may_show(to_clip) {
+                    &mut drawn
+                } else {
+                    &mut skipped
+                }) += 1;
+            }
+        }
+        assert!(skipped > drawn, "{drawn} drawn, {skipped} skipped");
     }
 }

@@ -6,9 +6,9 @@
 - Epic: SITE (put it on its site). Editable ground is how a building is put on its land.
 - Links: [drawn terrain and the card model](draw-terrain.md), [terrain and survey](terrain-and-survey.md)
 - Superseded in part by [smooth terrain](smooth-terrain.md): the ground is still columns of solid
-  runs 0.5 m square, but heights are in millimetres instead of whole voxels, it is drawn smooth
-  by default with the card model as a style, and the tools below became a graded pad and soft
-  brushes. What is written here is the first version.
+  runs 0.5 m square, but heights are in millimetres instead of whole voxels, it is drawn as
+  a card model cut from a smooth surface, or as that surface, and the tools below became a graded
+  pad and new brushes. What is written here is the first version.
 
 ## Goal
 

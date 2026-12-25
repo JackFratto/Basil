@@ -200,6 +200,13 @@ async fn open_at(query: &str, size: &str) -> Page {
     ] {
         caps.add_arg(arg).unwrap();
     }
+    // More of Chrome's switches, such as `--use-angle=swiftshader` to draw in software as CI does.
+    for arg in std::env::var("BASIL_CHROME_ARGS")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        caps.add_arg(arg).unwrap();
+    }
     caps.add_arg(&format!("--user-data-dir={}", profile.display()))
         .unwrap();
     // Chrome's download folder can't have the verbatim prefix canonicalize adds on Windows.
@@ -3983,7 +3990,9 @@ async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
 }
 
 /// M5 of docs/plans/active/smooth-terrain.md: the drawing keeps up with a one-second stroke of
-/// Raise across the slope.
+/// Raise across the slope. Without a GPU (on CI) no frame rate can be promised, so there it is a
+/// short stroke that must be drawn as it goes; what a frame costs there is its triangles, which
+/// `m5_a_dab_is_drawn_in_time` counts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn the_drawing_keeps_up_with_a_brush() {
@@ -3994,6 +4003,12 @@ async fn the_drawing_keeps_up_with_a_brush() {
     // hand's moves can be drawn (the driver itself sends only about 30 a second), in an arc
     // over the open ground south of the building.
     let (cx, cy) = page.center().await;
+    let gpu = page
+        .js("const gl = document.createElement('canvas').getContext('webgl2'); return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)")
+        .await;
+    let gpu = gpu.as_str().unwrap();
+    let software = gpu.contains("SwiftShader") || gpu.contains("llvmpipe");
+    let moves = if software { 8 } else { 60 };
     page.actions(json!([{
         "type": "pointer", "id": "mouse", "parameters": { "pointerType": "mouse" },
         "actions": [
@@ -4007,11 +4022,11 @@ async fn the_drawing_keeps_up_with_a_brush() {
          const f = (t) => {{
            const k = log.length;
            log.push([t, window.__basil.framesDrawn()]);
-           if (k > 60) return done(log);
+           if (k > {moves}) return done(log);
            c.dispatchEvent(new PointerEvent('pointermove', {{
              bubbles: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1,
-             clientX: {cx} - 220 + 440 * k / 60,
-             clientY: {cy} + 90 + 40 * Math.sin(Math.PI * k / 60) }}));
+             clientX: {cx} - 220 + 440 * k / {moves},
+             clientY: {cy} + 90 + 40 * Math.sin(Math.PI * k / {moves}) }}));
            requestAnimationFrame(f);
          }};
          requestAnimationFrame(f);"
@@ -4024,9 +4039,16 @@ async fn the_drawing_keeps_up_with_a_brush() {
     let rate = (last.1 - first.1) / seconds;
     let slowest = log.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
     println!(
-        "M5 stroke: {rate:.0} frames a second over {seconds:.2} s, longest gap {slowest:.0} ms"
+        "M5 stroke: {rate:.0} frames a second over {seconds:.2} s, longest gap {slowest:.0} ms ({gpu})"
     );
-    assert!(rate >= 50.0, "only {rate:.0} frames a second");
+    let drawn = last.1 - first.1;
+    assert!(
+        drawn >= f64::from(moves) / 2.0,
+        "{drawn} frames for {moves} moves"
+    );
+    assert!(software || rate >= 50.0, "only {rate:.0} frames a second");
+    let undo = "return document.getElementById('undo').title";
+    assert_eq!(page.js(undo).await, json!("Undo Raise terrain"));
     page.frames(3).await;
     page.save_screenshot("stroke.png").await;
     page.close().await;
