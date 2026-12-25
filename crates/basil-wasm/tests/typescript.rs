@@ -7,10 +7,12 @@
 use basil_core::camera::{CameraError, CameraLimits, CameraObservation, Projection};
 use basil_core::input::{DragMode, KeyBindings};
 use basil_core::manipulator::Edit;
+use basil_core::voxels::{ColumnEdit, Material, Run, Voxels};
 use basil_core::*;
 use basil_render::{ColorBy, Theme, ViewMode};
 use basil_session::{
-    Action, AxonometricPreset, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection, SelectMode,
+    Action, AxonometricPreset, BrushKind, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection,
+    SelectMode,
 };
 use ts_rs::{Config, TS};
 
@@ -21,12 +23,14 @@ fn render() -> String {
         Action::decl(&cfg),
         Appearance::decl(&cfg),
         AxonometricPreset::decl(&cfg),
+        BrushKind::decl(&cfg),
         CameraCommand::decl(&cfg),
         CameraError::decl(&cfg),
         CameraLimits::decl(&cfg),
         CameraObservation::decl(&cfg),
         ColorBy::decl(&cfg),
         Coloring::decl(&cfg),
+        ColumnEdit::decl(&cfg),
         Command::decl(&cfg),
         DragMode::decl(&cfg),
         Edit::decl(&cfg),
@@ -46,8 +50,8 @@ fn render() -> String {
         KeyBindings::decl(&cfg),
         KeyChord::decl(&cfg),
         Keymap::decl(&cfg),
-        Landform::decl(&cfg),
         Lifespan::decl(&cfg),
+        Material::decl(&cfg),
         Modifiers::decl(&cfg),
         Pose::decl(&cfg),
         PropertyValue::decl(&cfg),
@@ -57,6 +61,7 @@ fn render() -> String {
         Predecessor::decl(&cfg),
         Projection::decl(&cfg),
         Ray::decl(&cfg),
+        Run::decl(&cfg),
         SelectMode::decl(&cfg),
         System::decl(&cfg),
         Terrain::decl(&cfg),
@@ -65,6 +70,7 @@ fn render() -> String {
         Tool::decl(&cfg),
         ViewMode::decl(&cfg),
         Viewport::decl(&cfg),
+        Voxels::decl(&cfg),
     ];
     let mut out = String::from(
         "// Generated from the Rust types in basil-core, basil-render and basil-session by ts-rs. Do not edit by hand.\n\

@@ -4,7 +4,7 @@
 //! *after* subtracting the eye in f64, so geometry near the camera keeps full precision even
 //! at survey-scale coordinates (REN-003).
 
-use crate::terrain::{LEVEL_INTERVAL, TerrainMesh};
+use crate::terrain::TerrainMesh;
 use crate::theme::Palette;
 use basil_core::sketch::FlatTri;
 use basil_core::{
@@ -831,11 +831,11 @@ impl FrameData {
             terrain: options.terrain.as_ref().map(|mesh| TerrainDraw {
                 offset: f32x3(mesh.origin - eye),
                 levels: [
-                    LEVEL_INTERVAL as f32,
+                    mesh.level as f32,
                     // Sheet edges land on absolute elevations at any coordinates: the mesh's
                     // heights are relative to its origin, whose own height is reduced modulo
                     // the interval here, in f64.
-                    mesh.origin.z.rem_euclid(LEVEL_INTERVAL) as f32,
+                    mesh.origin.z.rem_euclid(mesh.level) as f32,
                     0.0,
                     0.0,
                 ],

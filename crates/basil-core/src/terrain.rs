@@ -6,64 +6,15 @@
 //! north-east diagonal. [`Terrain::height_at`] and [`Terrain::raycast`] describe that surface,
 //! and the renderer draws it as a model of card sheets, one per level.
 //!
-//! On top of it, [`Landform`]s: ground drawn by hand (the Draw tool's Terrain), each a curved
-//! outline at a level, like a cut sheet of card stacked on the site. [`Terrain::ground_at`] and
-//! [`Terrain::raycast_ground`] include them.
+//! Once it is edited, the ground is [`Voxels`]: the height field voxelized, then reshaped and
+//! painted by the terrain tools. [`Terrain::ground_at`] and [`Terrain::raycast_ground`] answer
+//! for whichever is the ground: the voxels when there are some, else the surface.
 
 use crate::coords::Vec3;
 use crate::geom::{Aabb, Ray};
-use crate::outline::{self, Point};
+use crate::voxels::{VoxelHit, Voxels};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
-
-/// A piece of ground drawn on the site: everything inside a closed outline raised to one level,
-/// like a sheet of card cut to the outline and stacked there (a pad, a mound, a lawn, a terrace).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct Landform {
-    /// The outline's points in order, `[x, y]` (meters). The outline is a smooth closed curve
-    /// through them ([`outline::closed_curve`]), sharp at each corner.
-    pub points: Vec<Point>,
-    /// Which points are sharp corners; missing ones are smooth.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(as = "Option<Vec<bool>>", optional)]
-    pub corners: Vec<bool>,
-    /// The height of its top (absolute z, meters).
-    pub top: f64,
-    /// sRGB, 0..1.
-    pub color: [f32; 3],
-}
-
-impl Landform {
-    /// At least three finite points, no more corner flags than points, a finite top and a
-    /// color within 0..1.
-    pub fn is_valid(&self) -> bool {
-        self.points.len() >= 3
-            && self.corners.len() <= self.points.len()
-            && self.points.iter().flatten().all(|v| v.is_finite())
-            && self.top.is_finite()
-            && self.color.iter().all(|c| (0.0..=1.0).contains(c))
-    }
-
-    /// The outline as a polygon (the curve through [`Landform::points`]).
-    pub fn outline(&self) -> Vec<Point> {
-        outline::closed_curve(&self.points, &self.corners)
-    }
-
-    /// This landform moved by `offset` (its top included).
-    #[must_use]
-    pub fn translated(&self, offset: Vec3) -> Landform {
-        Landform {
-            points: self
-                .points
-                .iter()
-                .map(|p| [p[0] + offset.x, p[1] + offset.y])
-                .collect(),
-            top: self.top + offset.z,
-            ..self.clone()
-        }
-    }
-}
 
 /// A height field: one absolute height per node of a regular grid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -79,10 +30,10 @@ pub struct Terrain {
     /// The height (absolute z, meters) of each node, row by row from the south and west:
     /// `heights[row * columns + column]`.
     pub heights: Vec<f64>,
-    /// Ground drawn on top, in the order drawn.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(as = "Option<Vec<Landform>>", optional)]
-    pub landforms: Vec<Landform>,
+    /// The ground as voxels, once it has been edited (see [`Voxels`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub voxels: Option<Voxels>,
 }
 
 impl Terrain {
@@ -110,7 +61,7 @@ impl Terrain {
             columns,
             rows,
             heights,
-            landforms: Vec::new(),
+            voxels: None,
         }
     }
 
@@ -123,7 +74,7 @@ impl Terrain {
             && self.rows >= 2
             && self.heights.len() == self.columns as usize * self.rows as usize
             && self.heights.iter().all(|h| h.is_finite())
-            && self.landforms.iter().all(Landform::is_valid)
+            && self.voxels.as_ref().is_none_or(Voxels::is_valid)
     }
 
     /// The height of node (`column`, `row`).
@@ -161,116 +112,50 @@ impl Terrain {
         Aabb::new(Vec3::new(x0, y0, lo), Vec3::new(x1, y1, hi))
     }
 
-    /// This terrain moved by `offset` (heights and landforms included).
+    /// This terrain moved by `offset` (heights and voxels included).
     #[must_use]
     pub fn translated(&self, offset: Vec3) -> Terrain {
         Terrain {
             origin: [self.origin[0] + offset.x, self.origin[1] + offset.y],
             heights: self.heights.iter().map(|h| h + offset.z).collect(),
-            landforms: self
-                .landforms
-                .iter()
-                .map(|l| l.translated(offset))
-                .collect(),
+            voxels: self.voxels.as_ref().map(|v| v.translated(offset)),
             ..self.clone()
         }
     }
 
-    /// The landform that owns (`x`, `y`): the last drawn whose outline holds it. Each place has
-    /// one ground: there, that landform's top; anywhere else, the surface.
-    pub fn landform_at(&self, x: f64, y: f64) -> Option<&Landform> {
-        self.landforms
-            .iter()
-            .rev()
-            .find(|l| outline::contains(&l.outline(), [x, y]))
-    }
-
-    /// The ground's height at (`x`, `y`): the top of the landform that owns it
-    /// ([`Terrain::landform_at`]), raised or cut to that level, else the surface
-    /// ([`Terrain::height_at`]); `None` off the grid and every landform.
+    /// The ground's height at (`x`, `y`): the top of the voxels there, if the ground is voxels,
+    /// else the surface ([`Terrain::height_at`]).
     pub fn ground_at(&self, x: f64, y: f64) -> Option<f64> {
-        match self.landform_at(x, y) {
-            Some(l) => Some(l.top),
+        match &self.voxels {
+            Some(v) => v.surface_at(x, y),
             None => self.height_at(x, y),
         }
     }
 
-    /// Distance along `ray` to the ground ([`Terrain::ground_at`]): the surface where no
-    /// landform owns it, a landform's top where it does, or the face where two meet at
-    /// different heights, whichever comes first.
+    /// Distance along `ray` to the ground: the first solid voxel's face, if the ground is voxels,
+    /// else the surface ([`Terrain::raycast`]).
     pub fn raycast_ground(&self, ray: &Ray) -> Option<f64> {
-        if self.landforms.is_empty() {
-            return self.raycast(ray);
+        match &self.voxels {
+            Some(v) => v.raycast(ray).map(|h| h.t),
+            None => self.raycast(ray),
         }
-        let outlines: Vec<Vec<Point>> = self.landforms.iter().map(Landform::outline).collect();
-        let owner = |x: f64, y: f64| {
-            (0..outlines.len())
-                .rev()
-                .find(|&i| outline::contains(&outlines[i], [x, y]))
-        };
-        let ground = |x: f64, y: f64| match owner(x, y) {
-            Some(i) => Some(self.landforms[i].top),
-            None => self.height_at(x, y),
-        };
-        let mut best: Option<f64> = None;
-        let mut keep = |t: f64| {
-            if t >= 0.0 && best.is_none_or(|b| t < b) {
-                best = Some(t);
-            }
-        };
-        // The surface, where no landform owns it: past any stretch a landform owns.
-        let mut from = 0.0;
-        for _ in 0..32 {
-            let shifted = Ray::new(ray.at(from), ray.dir);
-            let Some(t) = self.raycast(&shifted) else {
-                break;
-            };
-            let p = shifted.at(t);
-            if owner(p.x, p.y).is_none() {
-                keep(from + t);
-                break;
-            }
-            from += t + 1e-6;
-        }
-        for (i, l) in self.landforms.iter().enumerate() {
-            let poly = &outlines[i];
-            // Its top, where it owns the ground.
-            if let Some(t) = ray.intersect_plane_z(l.top) {
-                let p = ray.at(t);
-                if owner(p.x, p.y) == Some(i) {
-                    keep(t);
-                }
-            }
-            // Its edge, where the ground either side of it differs.
-            let (o, d) = (ray.origin, ray.dir);
-            for k in 0..poly.len() {
-                let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
-                let e = [b[0] - a[0], b[1] - a[1]];
-                let den = d.x * e[1] - d.y * e[0];
-                let len = e[0].hypot(e[1]);
-                if den.abs() < 1e-12 || len < 1e-12 {
-                    continue;
-                }
-                let w = [a[0] - o.x, a[1] - o.y];
-                let t = (w[0] * e[1] - w[1] * e[0]) / den;
-                let s = (w[0] * d.y - w[1] * d.x) / den;
-                if !(0.0..=1.0).contains(&s) {
-                    continue;
-                }
-                let p = ray.at(t);
-                let n = [e[1] / len * 1e-6, -e[0] / len * 1e-6];
-                let (Some(z0), Some(z1)) = (
-                    ground(p.x + n[0], p.y + n[1]),
-                    ground(p.x - n[0], p.y - n[1]),
-                ) else {
-                    continue;
-                };
-                if p.z >= z0.min(z1) && p.z <= z0.max(z1) {
-                    keep(t);
-                }
-            }
-        }
-        best
+    }
+
+    /// The height field as voxels: [`VOXEL_SIZE`](crate::voxels::VOXEL_SIZE) cubes of the site's
+    /// board (the first of the [default materials](crate::voxels::default_materials)). How the
+    /// ground is first drawn, and what the terrain tools start from.
+    pub fn voxelized(&self) -> Voxels {
+        Voxels::from_height_field(
+            self,
+            crate::voxels::VOXEL_SIZE,
+            crate::voxels::default_materials(),
+            0,
+        )
+    }
+
+    /// Where `ray` meets the voxels, if the ground is voxels.
+    pub fn raycast_voxels(&self, ray: &Ray) -> Option<VoxelHit> {
+        self.voxels.as_ref()?.raycast(ray)
     }
 
     /// The cell holding (`x`, `y`) and where in it (0..=1 east and north), or `None` outside
@@ -513,83 +398,27 @@ mod tests {
         assert!((far - near).abs() < 1e-9, "{far} vs {near}");
     }
 
-    /// Level ground at z = 1 with a 4 × 4 m pad at z = 3 drawn on it, corners sharp.
-    fn with_pad() -> Terrain {
-        let mut t = Terrain::from_fn([0.0, 0.0], 1.0, 11, 11, |_, _| 1.0);
-        t.landforms.push(Landform {
-            points: vec![[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]],
-            corners: vec![true; 4],
-            top: 3.0,
-            color: [0.4, 0.6, 0.3],
-        });
-        t
-    }
-
     #[test]
-    fn landforms_are_ground() {
-        let t = with_pad();
+    fn voxels_are_the_ground_once_there_are_some() {
+        let mut t = Terrain::from_fn([0.0, 0.0], 1.0, 11, 11, |x, _| 1.0 + 0.1 * x);
+        assert_eq!(t.ground_at(5.25, 5.25), t.height_at(5.25, 5.25));
+        let v = Voxels::from_height_field(&t, 0.5, crate::voxels::default_materials(), 0);
+        t.voxels = Some(v);
         assert!(t.is_valid());
-        assert_eq!(t.ground_at(4.0, 4.0), Some(3.0), "on the pad");
-        assert_eq!(t.ground_at(8.0, 8.0), Some(1.0), "beside it");
-        assert_eq!(
-            t.height_at(4.0, 4.0),
-            Some(1.0),
-            "the surface itself is unchanged"
+        // The voxels' surface: at or under the height field, within one voxel.
+        let (g, h) = (
+            t.ground_at(5.25, 5.25).unwrap(),
+            t.height_at(5.25, 5.25).unwrap(),
         );
-        assert_eq!(t.ground_at(40.0, 4.0), None);
-        // Picks land on the pad's top, its side, or the ground beyond it.
-        let down = Ray::new(Vec3::new(4.0, 4.0, 10.0), -Vec3::Z);
-        assert!((t.raycast_ground(&down).unwrap() - 7.0).abs() < 1e-9);
-        let side = Ray::new(Vec3::new(-5.0, 4.0, 2.0), Vec3::X);
-        assert!(
-            (t.raycast_ground(&side).unwrap() - 7.0).abs() < 1e-9,
-            "the west side"
-        );
-        let beside = Ray::new(Vec3::new(8.0, 8.0, 10.0), -Vec3::Z);
-        assert!((t.raycast_ground(&beside).unwrap() - 9.0).abs() < 1e-9);
-        // One ground in each place: a pad below the surface cuts it to its level, and the
-        // ground beside the cut is the surface.
-        let mut cut = t.clone();
-        cut.landforms[0].top = 0.5;
-        assert_eq!(cut.ground_at(4.0, 4.0), Some(0.5));
-        assert!(
-            (cut.raycast_ground(&down).unwrap() - 9.5).abs() < 1e-9,
-            "down into the cut"
-        );
-        // Where two overlap, the one drawn last is the ground.
-        let mut over = t.clone();
-        over.landforms.push(Landform {
-            points: vec![[4.0, 4.0], [9.0, 4.0], [9.0, 9.0], [4.0, 9.0]],
-            corners: vec![true; 4],
-            top: 2.0,
-            color: [0.5, 0.5, 0.5],
-        });
-        assert_eq!(over.ground_at(5.0, 5.0), Some(2.0), "the later one");
-        assert_eq!(
-            over.ground_at(3.0, 3.0),
-            Some(3.0),
-            "the earlier one, outside the overlap"
-        );
-        assert_eq!(over.landform_at(5.0, 5.0).map(|l| l.top), Some(2.0));
-        let into = Ray::new(Vec3::new(5.0, 5.0, 10.0), -Vec3::Z);
-        assert!((over.raycast_ground(&into).unwrap() - 8.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn landforms_move_validate_and_serialize_with_the_terrain() {
-        let t = with_pad();
-        let moved = t.translated(Vec3::new(100.0, -50.0, 2.0));
-        assert_eq!(moved.ground_at(104.0, -46.0), Some(5.0));
-        let mut bad = t.clone();
-        bad.landforms[0].points.truncate(2);
-        assert!(!bad.is_valid(), "an outline needs three points");
-        let mut bad = t.clone();
-        bad.landforms[0].color = [1.5, 0.0, 0.0];
-        assert!(!bad.is_valid());
+        assert!(g <= h && h - g < 0.5, "{g} vs {h}");
+        let down = Ray::new(Vec3::new(5.25, 5.25, 10.0), -Vec3::Z);
+        assert!((t.raycast_ground(&down).unwrap() - (10.0 - g)).abs() < 1e-9);
+        let moved = t.translated(Vec3::new(100.0, 0.0, 2.0));
+        assert!((moved.ground_at(105.25, 5.25).unwrap() - (g + 2.0)).abs() < 1e-9);
         let json = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Terrain>(&json).unwrap(), t);
-        // Without landforms, a terrain serializes as it always did.
+        // Without voxels, a terrain serializes as it always did.
         let plain = Terrain::from_fn([0.0, 0.0], 1.0, 2, 2, |_, _| 0.0);
-        assert!(!serde_json::to_string(&plain).unwrap().contains("landforms"));
+        assert!(!serde_json::to_string(&plain).unwrap().contains("voxels"));
     }
 }

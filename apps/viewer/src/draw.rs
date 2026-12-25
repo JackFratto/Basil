@@ -1,7 +1,8 @@
-//! The Draw button, its menu (floor, roof, wall, column, beam, mass, and terrain in a choice of
-//! colors) and the step bar shown while drawing: ① Corner ② Size ③ Height, or ① Outline
-//! ② Level for terrain, the current one lit. The session does the drawing; B draws another of
-//! the last one chosen.
+//! The Draw button, its menu (floor, roof, wall, column, beam, mass; and for the voxel terrain a
+//! color and a tool: the lasso, or the Paint, Raise, Lower and Smooth brushes) and the bar shown
+//! while drawing: ① Corner ② Size ③ Height, or ① Outline ② Level for the lasso, the current one
+//! lit, or the brush and its size. The session does the work; B draws another of the last one
+//! chosen.
 
 use crate::ui::{
     append, create, el, hex, html, on_click, report, set_pressed, target_closest, window, with,
@@ -9,10 +10,31 @@ use crate::ui::{
 use basil_web::session::catalog;
 use basil_web::session::draw::DRAWABLE;
 use basil_web::session::draw::terrain::TERRAIN_COLORS;
-use basil_web::session::{DrawKind, DrawStep, Session};
+use basil_web::session::{BrushKind, DrawKind, DrawStep, Session};
 use basil_web::{Action, Listener, WebViewer};
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, HtmlInputElement};
+
+/// The terrain tools: `(id, label, title)`.
+const TERRAIN_TOOLS: [(&str, &str, &str); 5] = [
+    (
+        "lasso",
+        "Lasso",
+        "Outline ground with a curve, then fill or cut it to a level",
+    ),
+    (
+        "paint",
+        "Paint",
+        "Drag to paint the ground in the color chosen",
+    ),
+    ("raise", "Raise", "Drag to raise the ground a layer"),
+    ("lower", "Lower", "Drag to lower the ground a layer"),
+    ("smooth", "Smooth", "Drag to even out steps and sharp edges"),
+];
+
+fn brush_of(id: &str) -> Option<BrushKind> {
+    BrushKind::ALL.into_iter().find(|b| b.id() == id)
+}
 
 /// Fill the menu (once, at startup).
 fn build(root: &Element) {
@@ -54,7 +76,7 @@ fn build(root: &Element) {
         "Click a corner, the opposite corner, then the height. A line or a point is as narrow \
          as the element goes; no height takes its standard height.",
     ));
-    // Terrain: pick its color to start.
+    // Terrain: a color (for the lasso and Paint), then a tool.
     let _ = root.append_child(&create("h3", "", "Terrain"));
     let colors = create("div", "terrain-colors", "");
     for (id, name, rgb) in TERRAIN_COLORS {
@@ -62,10 +84,10 @@ fn build(root: &Element) {
             create("button", "", ""),
             &[
                 ("type", "button"),
-                ("role", "menuitem"),
                 ("data-terrain-color", id),
-                ("title", &format!("{name} ground")),
-                ("aria-label", &format!("Draw terrain: {name}")),
+                ("title", name),
+                ("aria-label", &format!("Terrain color: {name}")),
+                ("aria-pressed", "false"),
             ],
         ));
         let _ = b.style().set_property("background", &hex(rgb));
@@ -77,18 +99,31 @@ fn build(root: &Element) {
             ("type", "color"),
             ("id", "terrain-color"),
             ("title", "Any color"),
-            ("aria-label", "Draw terrain in any color"),
+            ("aria-label", "Terrain color: any"),
             ("value", &hex(TERRAIN_COLORS[0].2)),
         ],
     );
     let _ = colors.append_child(&custom);
     let _ = root.append_child(&colors);
+    let tools = create("div", "terrain-tools", "");
+    for (id, label, title) in TERRAIN_TOOLS {
+        let b = with(
+            create("button", "", label),
+            &[
+                ("type", "button"),
+                ("role", "menuitem"),
+                ("data-terrain-tool", id),
+                ("title", title),
+            ],
+        );
+        let _ = tools.append_child(&b);
+    }
+    let _ = root.append_child(&tools);
     let _ = root.append_child(&create(
         "p",
         "muted",
-        "Click points for its outline, a smooth curve through them (Shift+click: a corner); \
-         click the first point again, or press Enter, to close it. Then raise it to its level, \
-         a sheet of card at a time.",
+        "The ground is voxels: the lasso fills or cuts what it outlines to a level, and the \
+         brushes work whatever is under them as you drag. [ and ] size the brush.",
     ));
 }
 
@@ -116,6 +151,11 @@ pub fn is_open() -> bool {
 
 /// The Draw button and the step bar, after the tool or its step changed.
 pub fn sync(session: &Session) {
+    sync_terrain(session);
+    if let Some(b) = session.brush_state() {
+        sync_brush(&b);
+        return;
+    }
     let state = session.draw_state();
     let button: HtmlElement = el("draw");
     set_pressed(&button, state.is_some());
@@ -176,6 +216,72 @@ pub fn sync(session: &Session) {
     bar.set_hidden(false);
 }
 
+/// The terrain color and tool shown as chosen in the menu.
+fn sync_terrain(session: &Session) {
+    let color = hex(session.terrain_color());
+    let tool = match (session.brush_state(), session.draw_state()) {
+        (Some(b), _) => Some(b.kind.id()),
+        (None, Some(d)) if matches!(d.kind, DrawKind::Terrain { .. }) => Some("lasso"),
+        _ => None,
+    };
+    let root: HtmlElement = el("draw-menu");
+    if let Ok(list) = root.query_selector_all("[data-terrain-color]") {
+        for i in 0..list.length() {
+            if let Some(b) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                let id = b.get_attribute("data-terrain-color").unwrap_or_default();
+                let on = TERRAIN_COLORS
+                    .iter()
+                    .any(|(c, _, rgb)| *c == id && hex(*rgb) == color);
+                set_pressed(&b, on);
+            }
+        }
+    }
+    if let Ok(list) = root.query_selector_all("[data-terrain-tool]") {
+        for i in 0..list.length() {
+            if let Some(b) = list.item(i).and_then(|n| n.dyn_into::<Element>().ok()) {
+                let on = b.get_attribute("data-terrain-tool").as_deref() == tool;
+                set_pressed(&b, on);
+            }
+        }
+    }
+}
+
+/// The Draw button and the bar while a brush is on.
+fn sync_brush(b: &basil_web::session::BrushState) {
+    let button: HtmlElement = el("draw");
+    set_pressed(&button, true);
+    if let Ok(Some(span)) = button.query_selector("span") {
+        span.set_text_content(Some(b.kind.label()));
+    }
+    let bar: HtmlElement = el("draw-hint");
+    bar.set_inner_html("");
+    let title = create("strong", "", b.kind.label());
+    if b.kind == BrushKind::Paint {
+        let swatch = html(create("i", "swatch", ""));
+        let _ = swatch.style().set_property("background", &hex(b.color));
+        let _ = title.prepend_with_node_1(&swatch);
+    }
+    let size = create(
+        "span",
+        "size",
+        &basil_web::session::annotate::format_length(b.radius),
+    );
+    append(
+        &bar,
+        &[
+            &title,
+            &size,
+            &create(
+                "span",
+                "keys",
+                "Drag over the ground · [ ] size · Esc stops",
+            ),
+        ],
+    );
+    let _ = bar.set_attribute("data-step", "brush");
+    bar.set_hidden(false);
+}
+
 /// Wire the Draw button and its menu.
 pub fn install(viewer: &WebViewer) -> Vec<Listener> {
     let root: HtmlElement = el("draw-menu");
@@ -202,9 +308,18 @@ pub fn install(viewer: &WebViewer) -> Vec<Listener> {
                 set_open(false);
                 report(v.perform(&Action::DrawAsset { asset }));
             } else if let Some(item) = target_closest(&e, "[data-terrain-color]") {
-                let color = item.get_attribute("data-terrain-color");
+                // A color: chosen for the lasso and Paint (the menu stays open for a tool).
+                let color = item.get_attribute("data-terrain-color").unwrap_or_default();
+                report(v.perform(&Action::TerrainColor { color }));
+                sync_terrain(&v.session());
+            } else if let Some(item) = target_closest(&e, "[data-terrain-tool]") {
+                let tool = item.get_attribute("data-terrain-tool").unwrap_or_default();
                 set_open(false);
-                report(v.perform(&Action::DrawTerrain { color }));
+                let action = match brush_of(&tool) {
+                    Some(brush) => Action::Brush { brush },
+                    None => Action::DrawTerrain { color: None },
+                };
+                report(v.perform(&action));
             }
         }));
     }
@@ -219,10 +334,10 @@ pub fn install(viewer: &WebViewer) -> Vec<Listener> {
             else {
                 return;
             };
-            set_open(false);
-            report(v.perform(&Action::DrawTerrain {
-                color: Some(input.value()),
+            report(v.perform(&Action::TerrainColor {
+                color: input.value(),
             }));
+            sync_terrain(&v.session());
         }));
     }
     {

@@ -1101,17 +1101,27 @@ fn ren_019_terrain_is_a_card_model_of_its_levels() {
     assert_images_match(&img, &far, "terrain at a 5e6 m offset");
 }
 
-/// Drawn ground stands on the site as a stack of card in its own color, its edge shaded.
+/// Voxels raised and painted stand on the site as a stack of card in their material, the edge
+/// shaded.
 #[test]
-fn landforms_stand_on_the_site_in_their_own_color() {
+fn raised_voxels_stand_on_the_site_in_their_material() {
     let Some(mut r) = renderer(W, H) else { return };
     let mut terrain = Terrain::from_fn([-30.0, -30.0], 2.0, 31, 31, |_, _| 0.0);
-    terrain.landforms.push(basil_core::Landform {
-        points: vec![[-6.0, -5.0], [6.0, -6.0], [7.0, 5.0], [-5.0, 6.0]],
-        corners: Vec::new(),
-        top: 2.0,
-        color: [0.30, 0.55, 0.25],
-    });
+    let mut v = terrain.voxelized();
+    let grass = 1;
+    let edits: Vec<_> = (0..v.rows)
+        .flat_map(|j| (0..v.columns).map(move |i| (i, j)))
+        .filter(|&(i, j)| {
+            let [x, y] = v.center(i, j);
+            x.hypot(y) < 6.0
+        })
+        .map(|(i, j)| basil_core::ColumnEdit {
+            index: v.index(i, j) as u32,
+            runs: basil_core::voxels::with_top(v.column(i, j), v.top(i, j).unwrap() + 4, grass),
+        })
+        .collect();
+    assert!(v.edit(&edits));
+    terrain.voxels = Some(v);
     let mut e = new_engine();
     for c in [
         Command::SetViewport {
@@ -1139,7 +1149,7 @@ fn landforms_stand_on_the_site_in_their_own_color() {
         ..FrameOptions::default()
     };
     let img = draw_with(&mut r, &e, &opts);
-    save("landform", &img, W, H);
+    save("voxels_raised", &img, W, H);
     let (o, vp) = (e.observe(), e.viewport());
     let px = |p: DVec3| {
         let (x, y) = o.project_to_screen(p, &vp).unwrap();
@@ -1150,15 +1160,8 @@ fn landforms_stand_on_the_site_in_their_own_color() {
         top[1] > top[0] + 30 && top[1] > top[2] + 30,
         "the top is green: {top:?}"
     );
-    // Its south side, facing the camera: the same green, in shade. (Just outside the curve
-    // where it crosses x = 0, halfway up.)
-    let outline = e.scene().terrain().unwrap().landforms[0].outline();
-    let south = outline
-        .iter()
-        .filter(|p| p[1] < 0.0)
-        .min_by(|a, b| a[0].abs().total_cmp(&b[0].abs()))
-        .unwrap();
-    let side = px(DVec3::new(south[0], south[1] - 0.02, 1.0));
+    // Its south side, facing the camera, halfway up: the same green, in shade.
+    let side = px(DVec3::new(0.0, -6.05, 1.0));
     assert!(
         side[1] > side[0] && side[1] > side[2],
         "the side is green: {side:?}"

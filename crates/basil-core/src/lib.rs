@@ -26,6 +26,7 @@ pub mod sketch;
 pub mod snap;
 pub mod terrain;
 pub mod time;
+pub mod voxels;
 
 pub use camera::{
     CameraCommand, CameraError, CameraLimits, CameraModel, CameraObservation, MoveFrame,
@@ -41,5 +42,6 @@ pub use scene::{
     Appearance, Entity, EntityId, EntityPatch, Geometry, Group, GroupId, Pose, Predecessor,
     PropertyValue, Scene, System, props,
 };
-pub use terrain::{Landform, Terrain};
+pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};
+pub use voxels::{ColumnEdit, Material, Run, Voxels};

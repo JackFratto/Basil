@@ -7,6 +7,9 @@
   how the building is put on its land before survey data exists.
 - Links: [Draw tool](draw-tool.md), [terrain and survey](terrain-and-survey.md),
   [README: the site, Terrain](../../../README.md)
+- Superseded in part by [voxel terrain](voxel-terrain.md): drawn ground became voxels instead of
+  `Landform` shapes (which never merged), and the lasso fills or cuts voxels. The narrow lines,
+  the lasso's interaction and the card look stand.
 
 ## Goal
 

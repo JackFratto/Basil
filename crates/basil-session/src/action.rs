@@ -73,6 +73,20 @@ pub enum Action {
     },
     /// Close the terrain outline being drawn (three points or more), on to its level.
     CloseOutline,
+    /// Start a terrain brush (or switch to another; the same one again stops it): drag over the
+    /// ground to paint, raise, lower or smooth it.
+    Brush {
+        brush: crate::brush::BrushKind,
+    },
+    /// Make the terrain brush larger or smaller.
+    BrushSize {
+        larger: bool,
+    },
+    /// The color terrain is drawn and painted in: one of the terrain colors by id (`"grass"`)
+    /// or any as `"#rrggbb"`.
+    TerrainColor {
+        color: String,
+    },
     /// Move the selection one step (Shift: a large step).
     Nudge {
         direction: NudgeDirection,
@@ -151,6 +165,8 @@ impl Action {
                 | Action::DrawAsset { .. }
                 | Action::DrawTerrain { .. }
                 | Action::CloseOutline
+                | Action::Brush { .. }
+                | Action::TerrainColor { .. }
                 | Action::DeleteSelection
                 | Action::DuplicateSelection
         )
@@ -323,6 +339,8 @@ impl Default for Keymap {
                 bind(k("KeyI"), Action::Insert),
                 bind(k("KeyB"), Action::Draw),
                 bind(k("Enter"), Action::CloseOutline),
+                bind(k("BracketLeft"), Action::BrushSize { larger: false }),
+                bind(k("BracketRight"), Action::BrushSize { larger: true }),
                 bind(k("Delete"), Action::DeleteSelection),
                 bind(k("Backspace"), Action::DeleteSelection),
                 bind(k("KeyD").command(), Action::DuplicateSelection),

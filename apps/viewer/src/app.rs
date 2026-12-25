@@ -1235,14 +1235,45 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
         Closure::<dyn Fn() -> String>::new(|| crate::theme::preference().id().to_string())
             .into_js_value(),
     );
+    // The ground's height at a plan point (null off the site), and the color of its surface.
     let v = viewer.clone();
     set(
-        "landforms",
-        Closure::<dyn Fn() -> f64>::new(move || {
+        "groundAt",
+        Closure::<dyn Fn(f64, f64) -> JsValue>::new(move |x: f64, y: f64| {
             v.engine()
                 .scene()
                 .terrain()
-                .map_or(0.0, |t| t.landforms.len() as f64)
+                .and_then(|t| t.ground_at(x, y))
+                .map_or(JsValue::NULL, JsValue::from)
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "groundColorAt",
+        Closure::<dyn Fn(f64, f64) -> JsValue>::new(move |x: f64, y: f64| {
+            let e = v.engine();
+            let Some(vox) = e.scene().terrain().and_then(|t| t.voxels.as_ref()) else {
+                return JsValue::NULL;
+            };
+            vox.cell_at(x, y)
+                .and_then(|(i, j)| vox.column(i, j).last())
+                .and_then(|r| vox.materials.get(usize::from(r.material)))
+                .map_or(JsValue::NULL, |m| crate::ui::hex(m.color).into())
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "brushState",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            v.session().brush_state().map_or(JsValue::NULL, |b| {
+                let o = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&o, &"kind".into(), &b.kind.id().into());
+                let _ = js_sys::Reflect::set(&o, &"radius".into(), &b.radius.into());
+                let _ = js_sys::Reflect::set(&o, &"stroking".into(), &b.stroking.into());
+                o.into()
+            })
         })
         .into_js_value(),
     );

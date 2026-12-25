@@ -752,6 +752,11 @@ impl Scene {
         self.terrain.as_ref()
     }
 
+    /// The site's ground, to edit in place (the engine checks every edit first).
+    pub(crate) fn terrain_mut(&mut self) -> Option<&mut crate::terrain::Terrain> {
+        self.terrain.as_mut()
+    }
+
     /// Set or clear the site's ground (the engine checks [`crate::terrain::Terrain::is_valid`]
     /// first).
     pub fn set_terrain(&mut self, terrain: Option<crate::terrain::Terrain>) {

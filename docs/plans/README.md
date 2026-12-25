@@ -38,3 +38,5 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 - [Drawn terrain and the card model](active/draw-terrain.md): draw ground in curves and colors,
   the site drawn as stacked sheets of card instead of contours, narrow lines in the Draw tool
   (draft; implemented, changes REN-019)
+- [Voxel terrain](active/voxel-terrain.md): the ground as 0.5 m voxels, drawn as card, shaped
+  with the lasso and the Paint, Raise, Lower and Smooth brushes (approved; implemented)

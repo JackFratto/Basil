@@ -1,5 +1,7 @@
-//! Drawing terrain: ground cut to a curved outline and raised to a level, like a sheet of card
-//! on a site model ([`basil_core::Landform`]).
+//! Drawing terrain with the lasso: the voxels ([`basil_core::Voxels`]) inside a curved outline
+//! filled or cut to a level, in a material, like cutting and stacking card on a site model.
+//! Afterwards they are ground like any other: the brushes ([`crate::brush`]) smooth, raise,
+//! lower and repaint them.
 //!
 //! 1. **Outline.** Click points on whatever is under the pointer; the outline is a smooth curve
 //!    through them, sharp at points clicked with Shift. They snap like the rest of the Draw tool
@@ -23,7 +25,8 @@ use crate::{Session, signed_length};
 use basil_core::outline::{self, Point};
 use basil_core::sketch::{Inked, Sketch, rgba};
 use basil_core::snap::Snap;
-use basil_core::{Aabb, Command, EngineError, Landform, Terrain, Vec3};
+use basil_core::voxels::{self, ColumnEdit};
+use basil_core::{Aabb, EngineError, Terrain, Vec3};
 use basil_render::LEVEL_INTERVAL;
 
 /// How near the first point (logical px) a click closes the outline.
@@ -203,12 +206,7 @@ impl Session {
                 ..
             } => {
                 let top = self.landform_top(&start, x, y, snapping);
-                self.add_landform(Landform {
-                    points,
-                    corners,
-                    top,
-                    color,
-                })?;
+                self.fill_outline(&points, &corners, top, color)?;
                 d.stage = Stage::Outline {
                     start: None,
                     points: Vec::new(),
@@ -359,49 +357,66 @@ impl Session {
         }
     }
 
-    /// Add `landform` to the site as one undoable step ("Draw terrain"); without a site, make
-    /// one: level ground at z = 0 well around it.
-    fn add_landform(&mut self, landform: Landform) -> Result<(), EngineError> {
-        let terrain = match self.engine.scene().terrain() {
-            Some(t) => {
-                let mut t = t.clone();
-                t.landforms.push(landform);
-                t
-            }
-            None => {
-                const MARGIN: f64 = 40.0;
-                const CELL: f64 = 2.0;
-                let (lo, hi) = landform.points.iter().fold(
-                    ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
-                    |(lo, hi), p| {
-                        (
-                            [lo[0].min(p[0]), lo[1].min(p[1])],
-                            [hi[0].max(p[0]), hi[1].max(p[1])],
-                        )
-                    },
-                );
-                let origin = [
-                    ((lo[0] - MARGIN) / CELL).floor() * CELL,
-                    ((lo[1] - MARGIN) / CELL).floor() * CELL,
-                ];
-                let nodes = |from: f64, to: f64| ((to + MARGIN - from) / CELL).ceil() as u32 + 1;
-                let mut t = Terrain::from_fn(
-                    origin,
-                    CELL,
-                    nodes(origin[0], hi[0]),
-                    nodes(origin[1], hi[1]),
-                    |_, _| 0.0,
-                );
-                t.landforms.push(landform);
-                t
-            }
+    /// Fill or cut the voxels inside the outline through `points` to `top`, in `color`, as one
+    /// undoable step ("Draw terrain"); without a site, make one first: level ground at z = 0
+    /// well around it.
+    fn fill_outline(
+        &mut self,
+        points: &[Point],
+        corners: &[bool],
+        top: f64,
+        color: [f32; 3],
+    ) -> Result<(), EngineError> {
+        let poly = outline::closed_curve(points, corners);
+        let (lo, hi) = poly.iter().fold(
+            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+            |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            },
+        );
+        let site = self.engine.scene().terrain().is_none().then(|| {
+            const MARGIN: f64 = 40.0;
+            const CELL: f64 = 2.0;
+            let origin = [
+                ((lo[0] - MARGIN) / CELL).floor() * CELL,
+                ((lo[1] - MARGIN) / CELL).floor() * CELL,
+            ];
+            let nodes = |from: f64, to: f64| ((to + MARGIN - from) / CELL).ceil() as u32 + 1;
+            Terrain::from_fn(
+                origin,
+                CELL,
+                nodes(origin[0], hi[0]),
+                nodes(origin[1], hi[1]),
+                |_, _| 0.0,
+            )
+        });
+        let mut change = self.begin_voxel_change("Draw terrain", site)?;
+        let (material, palette) = self.material_for(color);
+        let Some(v) = self.voxels() else {
+            return Ok(());
         };
-        self.edit(
-            "Draw terrain",
-            &[Command::SetTerrain {
-                terrain: Some(terrain),
-            }],
-        )
+        let layer = ((top - v.origin[2]) / v.size).round() as i32;
+        let mut edits = Vec::new();
+        for j in 0..v.rows {
+            for i in 0..v.columns {
+                let [x, y] = v.center(i, j);
+                if x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] {
+                    continue;
+                }
+                if outline::contains(&poly, [x, y]) {
+                    edits.push(ColumnEdit {
+                        index: v.index(i, j) as u32,
+                        runs: voxels::with_top(v.column(i, j), layer, material),
+                    });
+                }
+            }
+        }
+        self.apply_voxels(&mut change, edits, palette)?;
+        self.finish_voxel_change(change);
+        Ok(())
     }
 }
 

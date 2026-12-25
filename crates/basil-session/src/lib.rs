@@ -12,6 +12,8 @@
 //! - the **Draw** tool ([`draw`]): shape a floor, roof, wall, column or mass in three clicks
 //!   (a corner, the opposite corner, the height) on a snapping grid, or terrain (a curved
 //!   outline, then its level),
+//! - **terrain brushes** ([`brush`]): paint, raise, lower and smooth the voxel ground by
+//!   dragging over it,
 //! - **building systems**: adding and recoloring them, and coloring the model by them,
 //! - **editing** with **undo/redo**: gizmo drags (one whole drag per step), details, groups and
 //!   install logic, each recorded as the commands that revert and re-apply it,
@@ -29,6 +31,7 @@
 pub mod action;
 pub mod annotate;
 pub mod blueprint;
+pub mod brush;
 pub mod catalog;
 pub mod describe;
 pub mod draw;
@@ -41,6 +44,7 @@ pub use action::{
 };
 pub use annotate::{Dimension, DimensionLabel};
 pub use basil_core::snap::SnapKind;
+pub use brush::{BrushKind, BrushState};
 pub use draw::{DrawKind, DrawState, DrawStep};
 pub use kind::Kind;
 pub use select::{Marquee, SelectMode};
@@ -361,8 +365,12 @@ pub struct Session {
     last_asset: &'static Asset,
     /// What the Draw key draws (the last chosen).
     last_draw: draw::DrawKind,
-    /// The color terrain is drawn in next.
+    /// The color terrain is drawn and painted in next.
     terrain_color: [f32; 3],
+    /// The terrain brush, while it is on.
+    brush: Option<brush::Brush>,
+    /// Its radius (meters), kept between uses.
+    brush_radius: f64,
 }
 
 impl Default for Session {
@@ -411,6 +419,8 @@ impl Session {
                 catalog::asset_by_id(draw::DRAWABLE[0].0).unwrap_or(catalog::block()),
             ),
             terrain_color: draw::terrain::TERRAIN_COLORS[0].2,
+            brush: None,
+            brush_radius: brush::DEFAULT_BRUSH_RADIUS,
         }
     }
 
@@ -466,6 +476,20 @@ impl Session {
                 .terrain()
                 .map(|t| std::sync::Arc::new(basil_render::TerrainMesh::build(t)));
         }
+        // An edit to the voxels rebuilds only the chunks of the mesh it reached.
+        for e in events {
+            if let Event::VoxelsChanged { region } = e
+                && let (Some(mesh), Some(v)) = (
+                    &self.view.terrain,
+                    self.engine
+                        .scene()
+                        .terrain()
+                        .and_then(|t| t.voxels.as_ref()),
+                )
+            {
+                self.view.terrain = Some(std::sync::Arc::new(mesh.rebuilt(v, *region)));
+            }
+        }
         let edited = events.iter().any(|e| {
             matches!(
                 e,
@@ -474,6 +498,8 @@ impl Session {
                     | Event::EntitiesMoved { .. }
                     | Event::GroupsChanged { .. }
                     | Event::SystemsChanged { .. }
+                    | Event::TerrainChanged { .. }
+                    | Event::VoxelsChanged { .. }
             )
         });
         if events
@@ -551,10 +577,10 @@ impl Session {
 
     // ------------------------------------------------------------------ interactive input
 
-    /// True while the Insert or Draw tool is on: clicks place or draw, and nothing is hovered,
-    /// box-selected or dragged by the gizmo.
+    /// True while the Insert or Draw tool or a brush is on: clicks place, draw or brush, and
+    /// nothing is hovered, box-selected or dragged by the gizmo.
     fn building(&self) -> bool {
-        self.placing.is_some() || self.drawing.is_some()
+        self.placing.is_some() || self.drawing.is_some() || self.brush.is_some()
     }
 
     /// Route pointer and key input: gizmo handles first, then selecting (a click, or a box
@@ -564,6 +590,9 @@ impl Session {
         self.track_pointer(event);
         if let InputEvent::PointerDown { .. } = event {
             self.set_hover(None, None);
+        }
+        if let Some(result) = self.brush_input(event) {
+            return result;
         }
         if !self.building()
             && let Some(result) = self.manipulate(event)
@@ -627,6 +656,8 @@ impl Session {
                     self.insert_at(x, y)?;
                 } else if self.drawing.is_some() {
                     self.draw_click(x, y)?;
+                } else if self.brush.is_some() {
+                    // A click off the ground: nothing to brush.
                 } else {
                     let hit = self.engine.pick_entity(x, y, ghosts);
                     match (hit, self.pointer.press_shift) {
@@ -654,6 +685,7 @@ impl Session {
         if self.pointer.buttons == 0 {
             self.update_placement();
             self.update_draw();
+            self.update_brush();
         }
         Ok(())
     }
@@ -702,6 +734,7 @@ impl Session {
         self.pointer.at = None;
         self.update_placement();
         self.update_draw();
+        self.update_brush();
         if self.handle_hover.take().is_some() {
             self.outbox.changes.cursor = true;
             self.engine.request_redraw();
@@ -714,6 +747,7 @@ impl Session {
             self.navigate(&InputEvent::Tick { dt })?;
             self.update_placement();
             self.update_draw();
+            self.update_brush();
         }
         if self.playback.playing {
             let Some((_, end)) = self.schedule_range() else {
@@ -1720,6 +1754,8 @@ impl Session {
                     self.cancel_insert();
                 } else if self.drawing.is_some() {
                     self.cancel_draw();
+                } else if self.brush.is_some() {
+                    self.cancel_brush();
                 } else {
                     self.select(None);
                     self.select_group(None);
@@ -1765,6 +1801,18 @@ impl Session {
                 self.begin_draw_terrain(rgb);
             }
             Action::CloseOutline => drop(self.close_outline()),
+            Action::Brush { brush } => self.toggle_brush(*brush),
+            Action::BrushSize { larger } => {
+                let k = if *larger { 1.25 } else { 0.8 };
+                self.set_brush_radius(self.brush_radius * k);
+            }
+            Action::TerrainColor { color } => {
+                let rgb =
+                    draw::terrain::parse_color(color).ok_or_else(|| EngineError::InvalidEdit {
+                        reason: format!("no terrain color {color:?}: a name or \"#rrggbb\""),
+                    })?;
+                self.set_terrain_color(rgb);
+            }
             Action::Nudge { direction, large } => self.nudge(*direction, *large)?,
             // While drawing an outline, the last point goes instead.
             Action::DeleteSelection => {
@@ -1878,6 +1926,7 @@ impl Session {
             layer(&mut layers, &|s| preview_box(s, &pose, ink));
         }
         layers.extend(self.draw_layers(&obs, &vp));
+        layers.extend(self.brush_layers(&obs, &vp));
         if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
@@ -1938,6 +1987,9 @@ impl Session {
     pub fn gizmo_readout(&self) -> Option<GizmoReadout> {
         if self.drawing.is_some() {
             return self.draw_readout();
+        }
+        if self.brush.is_some() {
+            return self.brush_readout();
         }
         let d = self.drag?;
         let now = self.selection_pose()?;
@@ -2108,6 +2160,7 @@ impl Session {
         };
         self.last_asset = asset;
         self.cancel_draw();
+        self.cancel_brush();
         self.finish_drag();
         self.set_hover(None, None);
         self.handle_hover = None;

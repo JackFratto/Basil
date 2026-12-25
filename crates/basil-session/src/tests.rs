@@ -1,5 +1,6 @@
 use super::*;
 use basil_core::manipulator::Axis;
+use basil_core::voxels::Voxels;
 use basil_core::{EntityPatch, Lifespan, PointerButton};
 use glam::DVec3;
 
@@ -878,15 +879,24 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
     assert!((top - 1.5).abs() < 1e-9, "{top}");
     assert_eq!(s.gizmo_readout().unwrap().text, "H +1.50 m");
     click_at(&mut s, up_at(1.6));
-    // A site appears (there was none), with the landform on it, as one undo step.
+    // A site appears (there was none), its voxels filled to the level inside the outline in
+    // the color chosen, as one undo step.
     let t = s.engine().scene().terrain().expect("a site").clone();
-    assert_eq!(t.landforms.len(), 1);
-    let l = &t.landforms[0];
-    assert_eq!(l.top, 1.5);
-    assert_eq!(l.color, draw::terrain::parse_color("water").unwrap());
-    assert_eq!(l.corners, vec![false, true, false, false]);
+    let v = t.voxels.as_ref().expect("the ground is voxels");
     let middle = (pts[0] + pts[2]) * 0.5;
     assert_eq!(t.ground_at(middle.x, middle.y), Some(1.5));
+    let (i, j) = v.cell_at(middle.x, middle.y).unwrap();
+    let top = v.column(i, j).last().unwrap();
+    assert_eq!(
+        v.materials[usize::from(top.material)].color,
+        draw::terrain::parse_color("water").unwrap()
+    );
+    let outside = start - DVec3::new(3.0, 3.0, 0.0) * g;
+    assert_eq!(
+        t.ground_at(outside.x, outside.y),
+        Some(0.0),
+        "level ground outside it"
+    );
     assert_eq!(s.undo_label(), Some("Draw terrain"));
     assert_eq!(
         s.draw_state().unwrap().step,
@@ -919,6 +929,144 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn brushes_paint_raise_lower_and_smooth_the_ground_a_stroke_at_a_time() {
+    let mut s = session();
+    let site = basil_core::Terrain::from_fn([-20.0, -20.0], 2.0, 21, 21, |_, _| 0.0);
+    s.dispatch(&Command::SetTerrain {
+        terrain: Some(site.clone()),
+    })
+    .unwrap();
+    s.dispatch(&Command::Camera {
+        command: CameraCommand::LookAt {
+            eye: DVec3::new(-6.0, -16.0, 12.0),
+            target: DVec3::new(-6.0, -6.0, 0.0),
+        },
+    })
+    .unwrap();
+    let c = DVec3::new(-6.1, -6.1, 0.0);
+    let voxels = |s: &Session| {
+        s.engine()
+            .scene()
+            .terrain()
+            .unwrap()
+            .voxels
+            .clone()
+            .unwrap()
+    };
+    let top_at = |s: &Session, p: DVec3| {
+        s.engine()
+            .scene()
+            .terrain()
+            .unwrap()
+            .ground_at(p.x, p.y)
+            .unwrap()
+    };
+    let stroke = |s: &mut Session, path: &[DVec3]| {
+        let at = screen(s, path[0]);
+        mv(s, at, none());
+        down(s, at, none());
+        for p in &path[1..] {
+            let at = screen(s, *p);
+            mv(s, at, none());
+        }
+        up(s);
+    };
+    // Paint in sand, a stroke across.
+    s.perform(&Action::TerrainColor {
+        color: "sand".into(),
+    })
+    .unwrap();
+    s.perform(&Action::Brush {
+        brush: BrushKind::Paint,
+    })
+    .unwrap();
+    assert_eq!(s.cursor(), Cursor::Place);
+    mv_at(&mut s, c, none());
+    let b = s.brush_state().unwrap();
+    assert_eq!(
+        (b.kind, b.radius),
+        (BrushKind::Paint, brush::DEFAULT_BRUSH_RADIUS)
+    );
+    assert!(
+        b.at.is_some_and(|p| (p - c).truncate().length() < 0.05),
+        "{b:?}"
+    );
+    assert!(!s.frame().sketch.is_empty(), "its ring is drawn");
+    assert_eq!(s.gizmo_readout().unwrap().text, "Paint 2.00 m");
+    stroke(&mut s, &[c, c + DVec3::X * 3.0]);
+    let v = voxels(&s);
+    let sand = draw::terrain::parse_color("sand").unwrap();
+    let material = |v: &Voxels, p: DVec3| {
+        let (i, j) = v.cell_at(p.x, p.y).unwrap();
+        v.materials[usize::from(v.column(i, j).last().unwrap().material)].color
+    };
+    assert_eq!(material(&v, c), sand);
+    assert_eq!(material(&v, c + DVec3::X * 3.0), sand, "along the stroke");
+    assert_ne!(material(&v, c + DVec3::Y * 6.0), sand, "not beyond it");
+    assert_eq!(top_at(&s, c), 0.0, "painting keeps the heights");
+    assert_eq!(s.undo_label(), Some("Paint terrain"));
+    // Raise: one layer per stroke, even dragged back and forth.
+    s.perform(&Action::Brush {
+        brush: BrushKind::Raise,
+    })
+    .unwrap();
+    stroke(&mut s, &[c, c + DVec3::X, c, c + DVec3::X]);
+    assert!((top_at(&s, c) - 0.5).abs() < 1e-9, "{}", top_at(&s, c));
+    stroke(&mut s, &[c]);
+    assert!((top_at(&s, c) - 1.0).abs() < 1e-9);
+    // Lower takes them back off, a layer a stroke.
+    s.perform(&Action::Brush {
+        brush: BrushKind::Lower,
+    })
+    .unwrap();
+    stroke(&mut s, &[c]);
+    stroke(&mut s, &[c]);
+    stroke(&mut s, &[c]);
+    assert!((top_at(&s, c) + 0.5).abs() < 1e-9, "{}", top_at(&s, c));
+    // Smooth: a narrow spike hammers down toward the ground around it.
+    s.perform(&Action::Brush {
+        brush: BrushKind::Raise,
+    })
+    .unwrap();
+    for _ in 0..8 {
+        s.perform(&s.key_action("BracketLeft", none(), false).unwrap())
+            .unwrap();
+    }
+    assert_eq!(s.brush_state().unwrap().radius, brush::BRUSH_RADIUS.0);
+    let spike = c + DVec3::new(4.0, 4.0, 0.0);
+    for _ in 0..6 {
+        // At its top as it grows (lower down, the pointer meets its side first).
+        let top = DVec3::new(spike.x, spike.y, top_at(&s, spike));
+        stroke(&mut s, &[top]);
+    }
+    assert!(
+        (top_at(&s, spike) - 3.0).abs() < 1e-9,
+        "{}",
+        top_at(&s, spike)
+    );
+    s.perform(&Action::Brush {
+        brush: BrushKind::Smooth,
+    })
+    .unwrap();
+    s.set_brush_radius(2.0);
+    let top = DVec3::new(spike.x, spike.y, top_at(&s, spike));
+    stroke(&mut s, &[top, top + DVec3::X * 0.5, top]);
+    let after = top_at(&s, spike);
+    assert!(after < 1.0, "the spike is hammered down: {after}");
+    assert_eq!(s.undo_label(), Some("Smooth terrain"));
+    // Every stroke one step; undoing them all puts the site back as it was (no voxels).
+    let mut steps = 0;
+    while s.undo().unwrap() {
+        steps += 1;
+    }
+    assert_eq!(steps, 13, "paint, 2 raises, 3 lowers, 6 raises, smooth");
+    assert_eq!(s.engine().scene().terrain(), Some(&site));
+    // Esc stops the brush.
+    s.perform(&Action::ClearSelection).unwrap();
+    assert!(s.brush_state().is_none());
 }
 
 #[test]

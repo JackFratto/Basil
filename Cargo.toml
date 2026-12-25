@@ -121,3 +121,9 @@ opt-level = 2
 # target/debug/deps for good, one set per feature combination: gigabytes within days. Our own
 # crates keep full debug info. Backtraces still name dependency functions.
 debug = false
+
+# The terrain's mesh is built from up to a few hundred thousand voxel columns whenever a site
+# loads: about 0.7 s unoptimized for the sample site against 60 ms optimized. Debug builds (the
+# browser tests, `cargo xtask dev`) optimize this one crate too, keeping its debug info.
+[profile.dev.package.basil-render]
+opt-level = 2

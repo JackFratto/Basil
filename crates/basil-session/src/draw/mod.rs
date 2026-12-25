@@ -156,6 +156,12 @@ pub(crate) struct Drawing {
     stage: Stage,
 }
 
+impl Drawing {
+    pub(crate) fn kind_mut(&mut self) -> &mut DrawKind {
+        &mut self.kind
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Stage {
     /// Waiting for the first corner: where it would go now.
@@ -307,6 +313,7 @@ impl Session {
 
     fn start_drawing(&mut self, kind: DrawKind) {
         self.cancel_insert();
+        self.cancel_brush();
         self.finish_drag();
         self.last_draw = kind;
         self.set_hover(None, None);

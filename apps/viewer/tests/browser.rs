@@ -3369,7 +3369,6 @@ async fn the_site_is_a_card_model() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn draw_terrain_in_a_curve_and_raise_it() {
     let page = open().await;
-    assert_eq!(page.hook("landforms()").await.as_f64(), Some(0.0));
     // Draw → a terrain color.
     page.click_css("#draw").await;
     let colors = page
@@ -3379,8 +3378,15 @@ async fn draw_terrain_in_a_curve_and_raise_it() {
         colors,
         json!(["grass", "earth", "sand", "water", "paving", "card"])
     );
+    // A color for the lasso (the menu stays open for a tool), then the lasso.
     page.click_css("#draw-menu [data-terrain-color=grass]")
         .await;
+    assert_eq!(
+        page.js("return document.getElementById('draw-menu').hidden")
+            .await,
+        json!(false)
+    );
+    page.click_css("#draw-menu [data-terrain-tool=lasso]").await;
     assert_eq!(page.hook("drawing()").await, json!(true));
     assert_eq!(page.hook("drawState()").await["asset"], json!("terrain"));
     assert_eq!(page.text("draw").await.trim(), "Terrain");
@@ -3420,13 +3426,23 @@ async fn draw_terrain_in_a_curve_and_raise_it() {
         "whole sheets: {top}"
     );
     page.save_screenshot("terrain-draw.png").await;
+    let middle = (pts[0] + pts[2]) * 0.5;
+    let ground = format!("groundAt({}, {})", middle.x, middle.y);
+    let before = page.hook(&ground).await.as_f64().unwrap();
     page.click_canvas(up.0, up.1).await;
-    assert_eq!(page.hook("landforms()").await.as_f64(), Some(1.0));
+    // The voxels inside the outline are filled to the level.
+    let after = page.hook(&ground).await.as_f64().unwrap();
+    assert!((after - top).abs() < 1e-6, "ground {after}, level {top}");
+    assert_eq!(
+        page.hook(&format!("groundColorAt({}, {})", middle.x, middle.y))
+            .await,
+        json!("#78a35c"),
+        "in grass"
+    );
     assert_eq!(page.js(now).await, json!("1Outline"), "ready for the next");
     page.press(ESCAPE).await;
     assert_eq!(page.hook("drawing()").await, json!(false));
     page.frames(3).await;
-    let middle = (pts[0] + pts[2]) * 0.5;
     let at = page
         .screen_of_point(DVec3::new(middle.x, middle.y, top))
         .await;
@@ -3438,7 +3454,68 @@ async fn draw_terrain_in_a_curve_and_raise_it() {
     page.save_screenshot("terrain.png").await;
     // One undo step takes it away.
     page.chord(&[CONTROL, "z"]).await;
-    assert_eq!(page.hook("landforms()").await.as_f64(), Some(0.0));
+    let undone = page.hook(&ground).await.as_f64().unwrap();
+    assert!((undone - before).abs() < 1e-6, "undo: {undone} vs {before}");
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn brushes_paint_raise_and_smooth_the_ground() {
+    let page = open().await;
+    // Sand, then the Paint brush.
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-color=sand]").await;
+    page.click_css("#draw-menu [data-terrain-tool=paint]").await;
+    assert_eq!(page.hook("brushState()").await["kind"], json!("paint"));
+    assert_eq!(page.text("draw").await.trim(), "Paint");
+    assert_eq!(
+        page.js("return document.getElementById('draw-hint').dataset.step")
+            .await,
+        json!("brush")
+    );
+    // A stroke over the level ground south of the building.
+    let slab = page.pose("Roof slab").await;
+    let (cx, south) = (slab.origin.x, slab.origin.y - slab.size.y / 2.0);
+    let (a, b) = (
+        DVec3::new(cx - 4.0, south - 8.0, 0.0),
+        DVec3::new(cx + 4.0, south - 8.0, 0.0),
+    );
+    let (sa, sb) = (page.screen_of_point(a).await, page.screen_of_point(b).await);
+    page.drag_canvas(sa, sb, false).await;
+    let color = |p: DVec3| format!("groundColorAt({}, {})", p.x, p.y);
+    assert_eq!(page.hook(&color(a)).await, json!("#e0cf9e"), "sand");
+    assert_eq!(page.hook(&color((a + b) * 0.5)).await, json!("#e0cf9e"));
+    let undo_title = "return document.getElementById('undo').title";
+    assert_eq!(page.js(undo_title).await, json!("Undo Paint terrain"));
+    // Raise: one stroke, one layer.
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-tool=raise]").await;
+    let mid = (a + b) * 0.5;
+    let ground = format!("groundAt({}, {})", mid.x, mid.y);
+    let before = page.hook(&ground).await.as_f64().unwrap();
+    let at = page.screen_of_point(mid).await;
+    page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+    let after = page.hook(&ground).await.as_f64().unwrap();
+    assert!((after - before - 0.5).abs() < 1e-6, "{before} -> {after}");
+    // ] makes the brush larger.
+    let radius = page.hook("brushState()").await["radius"].as_f64().unwrap();
+    page.press("]").await;
+    assert!(page.hook("brushState()").await["radius"].as_f64().unwrap() > radius);
+    // Smooth over the raised strip's edge.
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-tool=smooth]")
+        .await;
+    let edge = page
+        .screen_of_point(DVec3::new(mid.x, mid.y - 2.5, after))
+        .await;
+    page.drag_canvas(edge, (edge.0 + 40.0, edge.1), false).await;
+    assert_eq!(page.js(undo_title).await, json!("Undo Smooth terrain"));
+    page.frames(3).await;
+    page.save_screenshot("brush.png").await;
+    // Esc stops the brush.
+    page.press(ESCAPE).await;
+    assert_eq!(page.hook("brushState()").await, json!(null));
     page.close().await;
 }
 

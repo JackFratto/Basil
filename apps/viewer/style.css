@@ -232,6 +232,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .draw-menu .terrain-colors button:hover { box-shadow: 0 0 0 2px var(--accent); }
 .draw-menu .terrain-colors input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid var(--border); border-radius: 5px; background: none; cursor: pointer; }
 .draw-hint strong { display: flex; align-items: center; gap: 6px; }
+.draw-menu .terrain-colors button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent); }
+.draw-menu .terrain-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.draw-menu .terrain-tools button { font-size: 12px; padding: 4px 9px; }
+.draw-hint .size { font: 400 15px/1 var(--measure); color: var(--build); }
 .draw-hint .swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(var(--ink-rgb), 0.3); }
 .draw-hint {
   --build: #0080cc;

@@ -53,6 +53,15 @@ pub enum Command {
     SetTerrain {
         terrain: Option<crate::terrain::Terrain>,
     },
+    /// Replace columns of the terrain's voxels (and, if given, its materials), all or nothing.
+    /// The terrain must have voxels; each column's runs must be in order and use known
+    /// materials.
+    EditVoxels {
+        columns: Vec<crate::voxels::ColumnEdit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        materials: Option<Vec<crate::voxels::Material>>,
+    },
     /// Insert or replace entities by id. Predecessors must exist (here or in the scene) and
     /// links must not form a cycle; dates are then pushed to satisfy them (SCH-001).
     UpsertEntities {
@@ -210,6 +219,11 @@ pub enum Event {
     TerrainChanged {
         present: bool,
     },
+    /// Columns of the terrain's voxels changed: `[west, south, east, north]` column indices,
+    /// inclusive (all of them if the materials changed).
+    VoxelsChanged {
+        region: [u32; 4],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize, TS)]
@@ -335,7 +349,7 @@ impl<M: CameraModel> Ctx<'_, M> {
                 e.lifespan.contains(self.time) && !self.hidden.contains(&e.id)
             })
             .map(|(_, d)| d);
-        let ground = self.scene.terrain().and_then(|t| t.raycast(&ray));
+        let ground = self.scene.terrain().and_then(|t| t.raycast_ground(&ray));
         let nearest = match (element, ground) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -624,6 +638,29 @@ impl<M: CameraModel> Engine<M> {
                 Ok(vec![Event::TerrainChanged {
                     present: terrain.is_some(),
                 }])
+            }
+            Command::EditVoxels { columns, materials } => {
+                let Some(voxels) = self.scene.terrain_mut().and_then(|t| t.voxels.as_mut()) else {
+                    return Err(EngineError::InvalidEdit {
+                        reason: "the terrain has no voxels to edit".into(),
+                    });
+                };
+                if !voxels.apply(columns, materials.as_deref()) {
+                    return Err(EngineError::InvalidEdit {
+                        reason: "voxel columns out of range, out of order or of unknown materials"
+                            .into(),
+                    });
+                }
+                let all = [0, 0, voxels.columns - 1, voxels.rows - 1];
+                let region = if materials.is_some() {
+                    Some(all)
+                } else {
+                    voxels.region(columns)
+                };
+                self.dirty = true;
+                Ok(region
+                    .map(|region| vec![Event::VoxelsChanged { region }])
+                    .unwrap_or_default())
             }
             Command::UpsertEntities { entities } => {
                 if let Some(bad) = entities.iter().find(|e| !e.is_valid()) {
