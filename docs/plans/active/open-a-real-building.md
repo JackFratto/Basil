@@ -60,8 +60,8 @@ tree already uses, on a Ryzen 7 9700X.
   thousandfold.
 - **Outlines are slow on the CPU.** `FrameData::from_engine` took 18 to 48 ms for 20,000 boxes
   ([mesh plan](mesh-geometry.md)), so meshes need that plan's GPU outlines.
-- **Different shapes need merging.** Measured on 2026-12-24 after step 1, before outlines: Chrome 158,
-  1920 × 1080, RTX 3070, 20,000 elements of 32 triangles, median of 20 frames.
+- **Different shapes need merging.** Measured on 2026-12-24 after step 1, before outlines: Chrome
+  158, 1920 × 1080, RTX 3070, 20,000 elements of 32 triangles, median of 20 frames.
 
   | Elements | Building `FrameData` | Submitting, Inspect | Submitting, Render |
   |---|---|---|---|
@@ -74,6 +74,20 @@ tree already uses, on a Ryzen 7 9700X.
   Repeats cost nothing extra, but one draw for each different shape misses the 33.34 ms budget by
   itself. So the fallback in step 3 is needed, and it comes before step 2, because outlines will
   use the same buffers. Glass is not merged, since it is blended in order of distance.
+- **The frame budget holds.** Measured on 2026-12-24 after steps 2 and 3 with
+  `crates/basil-wasm/tests/orbit.rs`, on the same computer (Chrome 158.0.8127.108): 20,000
+  elements of 32 triangles (640,000 in all), a fiftieth of them glass. Each time is the worst of
+  Wireframe, Inspect and Render over 30-second orbits, three for each mode, or one with everything
+  selected.
+
+  | Elements | Frame, median | Frame, 95th percentile | Building `FrameData`, 95th | Submitting, 95th |
+  |---|---|---|---|---|
+  | 40 shapes | 17.6 ms | 18.2 ms | 3.0 ms | 3.2 ms |
+  | 16,000 shapes | 17.6 ms | 18.2 ms | 3.0 ms | 6.3 ms |
+  | 16,000 shapes, all selected | 23.5 ms | 24.9 ms | 17.3 ms | 7.3 ms |
+
+  Selecting everything keeps the frame in budget, but building takes longer than the mesh plan's
+  8 ms. A slower graphics card was not measured.
 - **Nested parts already work.** `spatial_structure` puts a roof's slabs in the same group as the
   roof.
 
@@ -145,16 +159,16 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
 
 **Part 1: see a real building**
 
-1. **Draw meshes (MESH-04).** Done. `basil-render`: upload each shape once, draw repeats as instances,
-   in every mode, with shadows, coloring, ghosts and glass. Test: the first invariant, and REN-016
-   and REN-018 with meshes.
+1. **Draw meshes (MESH-04).** Done. `basil-render`: upload each shape once, draw repeats as
+   instances, in every mode, with shadows, coloring, ghosts and glass. Test: the first invariant,
+   and REN-016 and REN-018 with meshes.
 2. **Outline meshes (MESH-05),** after the merging in step 3. Done. The mesh plan's decision 5:
-   edges prepared once and chosen in the vertex shader. Test: a flat wall shows no diagonals, a cylinder shows its silhouette, and
-   nothing shimmers as the camera moves.
-3. **Hold the frame budget (MESH-10).** Merge shapes used once or a few times into large buffers,
-   where each vertex names its element and the shader looks up that element's pose and color. Shapes
-   with many repeats stay instanced. Merging is done. Then, once step 2 is in, measure 20,000 mostly different shapes
-   as well as repeated ones.
+   edges prepared once and chosen in the vertex shader. Test: a flat wall shows no diagonals, a
+   cylinder shows its silhouette, and nothing shimmers as the camera moves.
+3. **Hold the frame budget (MESH-10).** Done. Merge shapes used once or a few times into large
+   buffers, where each vertex names its element and the shader looks up that element's pose and
+   color. Shapes with many repeats stay instanced. Then, once step 2 is in, measure 20,000 mostly
+   different shapes as well as repeated ones.
 4. **Turn products into entities (IFC-06).** `ImportedModel` (groups, entities, location, report)
    goes in `basil-core`, so `basil-session` can use it without depending on `basil-ifc`. The
    reader cuts openings, skips products that aren't building parts (openings, grids,
