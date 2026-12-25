@@ -367,7 +367,7 @@ impl Files {
         let name = file.name();
         // Import only takes models from other tools.
         if purpose == Purpose::Import || ifc_stem(&name).is_some() {
-            self.read(file, name, purpose);
+            self.read(file, &name, purpose);
             return;
         }
         let files = self.clone();
@@ -383,7 +383,7 @@ impl Files {
         });
     }
 
-    fn read(self: &Rc<Self>, file: File, name: String, purpose: Purpose) {
+    fn read(self: &Rc<Self>, file: File, name: &str, purpose: Purpose) {
         show_reading(&format!("Reading {name}…"), "Cancel", &[]);
         let progress: HtmlProgressElement = el("reading-progress");
         progress.set_hidden(false);
@@ -394,7 +394,7 @@ impl Files {
             Purpose::Open => today(),
             Purpose::Import => self.viewer.session().first_day(),
         };
-        let files = self.clone();
+        let (files, picked) = (self.clone(), name.to_owned());
         let reader = Reader::start(file, installed, move |answer| match answer {
             Answer::Progress { done, total } => {
                 progress.set_max(total);
@@ -403,11 +403,11 @@ impl Files {
             }
             Answer::Model(model) => {
                 files.stop_reading();
-                files.finish(purpose, &name, model);
+                files.finish(purpose, &picked, model);
             }
             Answer::Failed(reason) => {
                 files.stop_reading();
-                files.fail(purpose, &name, &reason);
+                files.fail(purpose, &picked, &reason);
             }
         });
         match reader {
@@ -417,11 +417,7 @@ impl Files {
             Err(e) => {
                 web_sys::console::error_1(&e);
                 self.stop_reading();
-                self.fail(
-                    purpose,
-                    "the file",
-                    "This browser could not start the reader",
-                );
+                self.fail(purpose, name, "This browser could not start the reader");
             }
         }
     }

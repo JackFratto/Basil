@@ -5,7 +5,7 @@
 
 use crate::scene::{Entity, EntityId, topological_order};
 use crate::time::Timestamp;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const DAY: i64 = 86_400;
 /// Lag of a new link when none is given: the next day.
@@ -27,7 +27,7 @@ pub fn earliest_start(
 pub fn depends_on(entities: &[Entity], a: EntityId, b: EntityId) -> bool {
     let index: HashMap<EntityId, &Entity> = entities.iter().map(|e| (e.id, e)).collect();
     let mut stack = vec![a];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
@@ -42,6 +42,24 @@ pub fn depends_on(entities: &[Entity], a: EntityId, b: EntityId) -> bool {
         }
     }
     false
+}
+
+/// Everything that installs after `id`, directly or through other links. For one pair,
+/// [`depends_on`] is enough; for many, this looks at the links only once.
+pub fn dependents(entities: &[Entity], id: EntityId) -> HashSet<EntityId> {
+    let mut after: HashMap<EntityId, Vec<EntityId>> = HashMap::new();
+    for e in entities {
+        for p in &e.predecessors {
+            after.entry(p.id).or_default().push(e.id);
+        }
+    }
+    let mut found = HashSet::new();
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let next = after.get(&id).into_iter().flatten();
+        stack.extend(next.filter(|next| found.insert(**next)));
+    }
+    found
 }
 
 /// Whether linking "`to` installs after `from`" would close a cycle.
@@ -121,6 +139,26 @@ mod tests {
         assert_eq!(reschedule(&mut v), [EntityId(2), EntityId(3)]);
         assert_eq!(starts(&v), [Some(100), Some(110), Some(115)]);
         assert!(reschedule(&mut v).is_empty(), "consistent dates stay put");
+    }
+
+    #[test]
+    fn dependents_are_all_that_install_after_directly_or_not() {
+        // 1 → 2 → 4 and 1 → 3 → 4 → 5, 6 on its own, and 7 after one that is gone.
+        let v = [
+            task(5, None, &[(4, 0)]),
+            task(1, None, &[]),
+            task(2, None, &[(1, 0)]),
+            task(3, None, &[(1, 0)]),
+            task(4, None, &[(2, 0), (3, 0)]),
+            task(6, None, &[]),
+            task(7, None, &[(9, 0)]),
+        ];
+        assert_eq!(dependents(&v, EntityId(2)), [4, 5].map(EntityId).into());
+        for id in (1..=9).map(EntityId) {
+            let after = v.iter().map(|e| e.id);
+            let after = after.filter(|other| depends_on(&v, *other, id)).collect();
+            assert_eq!(dependents(&v, id), after, "{id:?}");
+        }
     }
 
     #[test]

@@ -1039,7 +1039,7 @@ impl FrameData {
             style: [width, 0.0, 0.0, -1.0],
         };
         let mut annotations = Vec::new();
-        // One pass over the scene, since looking up each one would search it every time.
+        // One pass over the scene, since looking up each one can take a search of it all.
         let selected: HashSet<EntityId> = options.highlight.iter().copied().collect();
         for e in engine.scene().entities() {
             if !selected.contains(&e.id)

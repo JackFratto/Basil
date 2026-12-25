@@ -35,11 +35,12 @@ something.
 
   | File | Size | Elements | Time | Longest stall |
   |---|---|---|---|---|
-  | Office, ArchiCAD 22 | 12 MB | 2,243 | 1.5 s | 0.3 s |
-  | Clinic, Revit | 13 MB | 2,855 | 1.0 s | 0.5 s |
-  | Clinic HVAC, Revit | 27 MB | 3,967 | 1.3 s | 0.7 s |
-  | House, ArchiCAD 25 | 74 MB | 3,614 | 3.0 s | 0.6 s |
-  | Generated walls, each of its own length | 3 MB | 5,000 | | 0.75 s |
+  | Office, ArchiCAD 22 | 12 MB | 2,243 | 1.5 s | 0.2 s |
+  | Clinic, Revit | 13 MB | 2,855 | 1.1 s | 0.3 s |
+  | Clinic HVAC, Revit | 27 MB | 3,967 | 1.5 s | 0.4 s |
+  | House, ArchiCAD 25 | 74 MB | 3,614 | 3.0 s | 0.5 s |
+  | Generated walls, each of its own length | 3 MB | 5,000 | 0.5 s | 0.3 s |
+  | Generated walls | 20 MB | 20,000 | 2.1 s | 1.4 s |
 
   The stall comes at the end, when the page takes in the model and lists its elements. The page's
   process used up to 0.5 GB for the house and 0.3 GB for the clinic.
