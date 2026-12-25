@@ -2,7 +2,7 @@
 
 use ifc_lite_core::{DecodedEntity, EntityDecoder, EntityScanner};
 use ifc_lite_geometry::SubMesh;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 /// An sRGB color, and how much of it blocks what is behind.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,7 +23,7 @@ pub struct Colors {
 impl Colors {
     pub fn new(bytes: &[u8], decoder: &mut EntityDecoder<'_>) -> Colors {
         let mut colors = Colors::default();
-        let mut materials = BTreeMap::new();
+        let mut materials = Materials::default();
         let mut uses = Vec::new();
         let mut types = Vec::new();
         let mut scanner = EntityScanner::new(bytes);
@@ -55,7 +55,7 @@ impl Colors {
                     if let Some(material) = entity.get_ref(3)
                         && let Some(color) = material_color(&entity, decoder)
                     {
-                        materials.insert(material, color);
+                        materials.known.insert(material, Some(color));
                     }
                 }
                 "IFCRELASSOCIATESMATERIAL" => {
@@ -72,13 +72,8 @@ impl Colors {
                 }
             }
         }
-        // Exporters often associate the same material with one product at a time.
-        let mut found = HashMap::new();
         for (products, material) in uses {
-            let color = *found
-                .entry(material)
-                .or_insert_with(|| first_color(material, &materials, decoder));
-            if let Some(color) = color {
+            if let Some(color) = materials.color(material, u8::MAX, decoder) {
                 colors.products.extend(products.iter().map(|p| (*p, color)));
             }
         }
@@ -199,45 +194,40 @@ fn material_color(entity: &DecodedEntity, decoder: &mut EntityDecoder<'_>) -> Op
     None
 }
 
-/// The color of a material, or of the first one with a color in a set of layers, profiles or
-/// constituents.
-fn first_color(
-    material: u32,
-    materials: &BTreeMap<u32, Color>,
-    decoder: &mut EntityDecoder<'_>,
-) -> Option<Color> {
-    let mut pending = vec![material];
-    // Each record once, as a broken file can name the same ones over and over.
-    let mut seen = HashSet::new();
-    while let Some(id) = pending.pop() {
-        if !seen.insert(id) {
-            continue;
+/// The color of each material, or set of materials, found so far. Remembering them means a record
+/// is only followed once, however many others name it.
+#[derive(Default)]
+struct Materials {
+    known: HashMap<u32, Option<Color>>,
+}
+
+impl Materials {
+    /// The color of a material, or of the first one with a color in a set of layers, profiles or
+    /// constituents.
+    fn color(&mut self, id: u32, above: u8, decoder: &mut EntityDecoder<'_>) -> Option<Color> {
+        if let Some(known) = self.known.get(&id) {
+            return *known;
         }
-        if let Some(color) = materials.get(&id) {
-            return Some(*color);
+        let entity = decoder.decode_by_id(id).ok()?;
+        let (level, list) = match entity.ifc_type.as_str() {
+            "IFCMATERIALLAYERSETUSAGE" | "IFCMATERIALPROFILESETUSAGE" => (3, 0),
+            "IFCMATERIALLAYERSET" | "IFCMATERIALLIST" => (2, 0),
+            "IFCMATERIALPROFILESET" | "IFCMATERIALCONSTITUENTSET" => (2, 2),
+            "IFCMATERIALLAYER" | "IFCMATERIALLAYERWITHOFFSETS" => (1, 0),
+            "IFCMATERIALPROFILE" | "IFCMATERIALPROFILEWITHOFFSETS" | "IFCMATERIALCONSTITUENT" => {
+                (1, 2)
+            }
+            _ => return None,
+        };
+        // Each level leads only to the ones below it, so a broken file can't make a cycle.
+        if level >= above {
+            return None;
         }
-        let Ok(entity) = decoder.decode_by_id(id) else {
-            continue;
-        };
-        let list = match entity.ifc_type.as_str() {
-            "IFCMATERIALLAYERSETUSAGE"
-            | "IFCMATERIALPROFILESETUSAGE"
-            | "IFCMATERIALLAYER"
-            | "IFCMATERIALLAYERWITHOFFSETS"
-            | "IFCMATERIALLIST"
-            | "IFCMATERIALLAYERSET" => 0,
-            "IFCMATERIALPROFILESET"
-            | "IFCMATERIALCONSTITUENTSET"
-            | "IFCMATERIALPROFILE"
-            | "IFCMATERIALPROFILEWITHOFFSETS"
-            | "IFCMATERIALCONSTITUENT" => 2,
-            _ => continue,
-        };
-        let next = entity
-            .get_refs(list)
-            .or_else(|| entity.get_ref(list).map(|one| vec![one]))
-            .unwrap_or_default();
-        pending.extend(next.into_iter().rev());
+        let parts = entity.get_refs(list).unwrap_or_default();
+        let color = parts
+            .into_iter()
+            .find_map(|part| self.color(part, level, decoder));
+        self.known.insert(id, color);
+        color
     }
-    None
 }
