@@ -117,8 +117,9 @@ whoever is changing the viewer.
 
 ## Risks and open questions
 
-- **20,000 separate WebGL2 draws may be too slow.** MESH-04 measures it early. The fallback is
-  merging meshes into large buffers, with each element's pose looked up by index.
+- **20,000 separate WebGL2 draws are too slow:** 52 ms in Inspect and 102 ms in Render
+  ([measured](open-a-real-building.md#research)). MESH-10 merges meshes into large buffers, with each
+  element's pose looked up by index.
 - **Open or inside-out meshes.** Picking and drawing treat triangles as two-sided, and an edge
   with one face counts as a boundary.
 - **ifc-lite may return vertices already placed in the world.** IFC-06 has to keep the product's
