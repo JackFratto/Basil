@@ -288,8 +288,15 @@ async fn a_mesh_opens_moves_undoes_and_saves_but_does_not_resize() {
     page.frames(2).await;
     assert_eq!(page.pose("Ramp").await, moved);
     let read = |path: &Path| -> basil_core::Scene {
-        let project: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        serde_json::from_value(project["scene"].clone()).unwrap()
+        let mut project: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut scene: basil_core::Scene = serde_json::from_value(project["scene"].take()).unwrap();
+        // Version 1, which the test opened, has no list of shapes.
+        if let Some(shapes) = project.get_mut("shapes") {
+            let shapes: Vec<basil_core::SharedShape> =
+                serde_json::from_value(shapes.take()).unwrap();
+            scene.put_shapes(&shapes).unwrap();
+        }
+        scene
     };
     let saved = page.save_file().await;
     let (was, now) = (read(&file), read(&saved));

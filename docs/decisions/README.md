@@ -26,3 +26,4 @@ convention, a protocol, a rule that `cargo xtask lint` or the invariants enforce
 | [0010](0010-keep-routes-on-runs.md) | Keep service routes on their runs | Proposed |
 | [0011](0011-project-json.md) | Versioned JSON scene snapshots | Accepted |
 | [0012](0012-meshes-in-entities.md) | Meshes live in their entities, centered on the origin | Proposed |
+| [0013](0013-write-each-shape-once.md) | Project files write each shape once | Proposed |

@@ -554,6 +554,13 @@ pub const INVARIANTS: &[Invariant] = &[
         "Shift adds: a Shift + box adds what it catches and keeps the rest, and a Shift + click toggles one element in or out; a plain click selects just that element, and a click on nothing clears the selection.",
         "Building a selection piece by piece must never lose what was already picked, and starting over must take one click."
     ),
+    inv!(
+        "SAVE-001",
+        Session,
+        "save_001_a_saved_project_opens_exactly_as_it_was",
+        "Saving a project and opening the file gives back every element, group, system, date and link, the terrain and the connection tolerance, exactly.",
+        "A file is the only copy of someone's work. Anything it drops or rounds is lost for good."
+    ),
 ];
 
 /// Render the registry as the Markdown document checked in at `docs/invariants.md`.
@@ -572,7 +579,7 @@ along with the replayed fixtures in `conformance/fixtures/`.\n\n\
 - Camera invariants are checked by `camera_conformance!(YourModel)`, which runs property-based tests against any `CameraModel`.\n\
 - Engine invariants are checked by `engine_conformance!(YourModel)`.\n\
 - Render invariants are checked by `crates/basil-render/tests/render_invariants.rs`.\n\
-- Session invariants (dimensions, group boxes, blueprints) are checked by `crates/basil-session/tests/`.\n\
+- Session invariants (dimensions, group boxes, blueprints, files) are checked by `crates/basil-session/tests/`.\n\
 - Changing an invariant is a spec change: edit the registry, regenerate this file, and explain why in the PR.\n\n",
     );
     out.push_str("| ID | Rule | Why | Checked by |\n|---|---|---|---|\n");

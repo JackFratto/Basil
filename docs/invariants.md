@@ -8,7 +8,7 @@ These rules define a valid Basil implementation. **A migration (refactor, new ca
 - Camera invariants are checked by `camera_conformance!(YourModel)`, which runs property-based tests against any `CameraModel`.
 - Engine invariants are checked by `engine_conformance!(YourModel)`.
 - Render invariants are checked by `crates/basil-render/tests/render_invariants.rs`.
-- Session invariants (dimensions, group boxes, blueprints) are checked by `crates/basil-session/tests/`.
+- Session invariants (dimensions, group boxes, blueprints, files) are checked by `crates/basil-session/tests/`.
 - Changing an invariant is a spec change: edit the registry, regenerate this file, and explain why in the PR.
 
 | ID | Rule | Why | Checked by |
@@ -85,3 +85,4 @@ These rules define a valid Basil implementation. **A migration (refactor, new ca
 | **DIM-003** | Dimensions appear only while ⌥ (Alt) is held over an element, in every view mode (never for one merely hovered or merely selected), and go when ⌥ is let go or the pointer leaves it; during a gizmo drag with ⌥ held, they follow the element live. | Numbers on everything the pointer passes over are noise, and so are numbers pinned to whatever is selected: ⌥ asks for them, on the element you point at, and sizing it by eye needs them while dragging. | `basil-session` tests `dim_003_dimensions_show_while_alt_is_held_over_an_element` |
 | **SEL-001** | A box dragged left to right (a window) selects exactly the shown elements wholly inside it on screen; dragged right to left (a crossing) it also selects every shown element it touches. Hidden elements, and elements that don't exist at the current time, are never caught (ghosts are, in Inspect mode). | Selecting by area is how a crowded model is worked: what the box shows it catches must be what is selected, nothing more and nothing less, as in the CAD tools architects know. | `basil-session` tests `sel_001_a_box_selects_what_it_catches` |
 | **SEL-002** | Shift adds: a Shift + box adds what it catches and keeps the rest, and a Shift + click toggles one element in or out; a plain click selects just that element, and a click on nothing clears the selection. | Building a selection piece by piece must never lose what was already picked, and starting over must take one click. | `basil-session` tests `sel_002_shift_adds_and_a_click_replaces` |
+| **SAVE-001** | Saving a project and opening the file gives back every element, group, system, date and link, the terrain and the connection tolerance, exactly. | A file is the only copy of someone's work. Anything it drops or rounds is lost for good. | `basil-session` tests `save_001_a_saved_project_opens_exactly_as_it_was` |

@@ -18,7 +18,8 @@ gizmo and box selection all find an element's faces at `origin ± rotation * siz
    resize a mesh is refused and changes nothing. Move and Rotate work; Scale isn't offered.
 3. `Geometry::Mesh` holds its triangles behind an `Arc`. A mesh is checked when it is made and
    never changes, so copies and undo share it. A mesh can't carry a route.
-4. Project files stay JSON version 1 (ADR 0011).
+4. Project files stay JSON version 1 (ADR 0011). Replaced by
+   [ADR 0013](0013-write-each-shape-once.md).
 
 ## Consequences
 

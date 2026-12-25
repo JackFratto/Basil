@@ -3,6 +3,7 @@
 use crate::coords::Vec3;
 use crate::geom::Ray;
 use serde::{Deserialize, Serialize, Serializer};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use ts_rs::TS;
 
@@ -173,6 +174,19 @@ impl PartialEq for Mesh {
     }
 }
 
+/// Every coordinate is finite, so a mesh always equals itself.
+impl Eq for Mesh {}
+
+impl Hash for Mesh {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for c in self.positions().iter().flatten() {
+            // 0 and -0 are equal, so they have to hash the same. Adding 0 makes both 0.
+            (c + 0.0).to_bits().hash(state);
+        }
+        self.triangles().hash(state);
+    }
+}
+
 impl Serialize for Mesh {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.0.data.serialize(serializer)
@@ -205,6 +219,18 @@ mod tests {
             })
             .collect();
         Mesh::new(positions, triangles).unwrap()
+    }
+
+    #[test]
+    fn equal_meshes_hash_the_same() {
+        let sheet = |z: f32| {
+            let positions = vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]];
+            Mesh::new(positions, vec![[0, 1, 2]]).unwrap()
+        };
+        let known: std::collections::HashSet<Mesh> = [sheet(0.0), sheet(1.0)].into();
+        assert_eq!(sheet(0.0), sheet(-0.0));
+        assert!(known.contains(&sheet(-0.0)));
+        assert!(!known.contains(&sheet(2.0)));
     }
 
     #[test]

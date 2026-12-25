@@ -1,20 +1,27 @@
-//! Versioned scene bytes (ADR 0011). The host owns file I/O.
+//! Versioned scene bytes (ADR 0013). The host owns file I/O.
 use crate::{History, Session};
-use basil_core::{Command, EngineError, Scene};
+use basil_core::{Command, EngineError, Scene, SharedShape};
 use serde::{Deserialize, Serialize};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
-struct Project<S> {
+struct Project {
     version: u32,
-    scene: S,
+    /// An element with a shape is written as the box around it.
+    scene: Scene,
+    /// Version 1 has none: each element holds its own.
+    #[serde(default)]
+    shapes: Vec<SharedShape>,
 }
 
 pub fn save(session: &Session) -> Result<Vec<u8>, serde_json::Error> {
+    let mut scene = session.engine().scene().clone();
+    let shapes = scene.take_shapes();
     serde_json::to_vec(&Project {
         version: VERSION,
-        scene: session.engine().scene(),
+        scene,
+        shapes,
     })
 }
 
@@ -26,11 +33,13 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
         version: u32,
     }
     let header: Header = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if header.version != VERSION {
+    if !(1..=VERSION).contains(&header.version) {
         return Err(format!("Unsupported project version {}", header.version));
     }
-    let Project { scene, .. }: Project<Scene> =
-        serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let Project {
+        mut scene, shapes, ..
+    } = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    scene.put_shapes(&shapes).map_err(|e| e.to_string())?;
     let mut session = Session::new();
     for command in contents(&scene) {
         session.dispatch(&command).map_err(|e| e.to_string())?;

@@ -7,6 +7,7 @@
 use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::{Aabb, Ray};
 use crate::mesh::{Mesh, MeshData, MeshHit};
+use crate::shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
 use serde::de::Error as _;
@@ -912,6 +913,20 @@ impl Scene {
     /// Replace every entity (the engine validates and reschedules first).
     pub fn set_entities(&mut self, entities: Vec<Entity>) {
         self.entities = entities;
+    }
+
+    /// Takes the meshes out, to write each once, and leaves a box of the same size in place of each.
+    pub fn take_shapes(&mut self) -> Vec<SharedShape> {
+        take_shapes(&mut self.entities)
+    }
+
+    /// Undoes [`Scene::take_shapes`].
+    ///
+    /// # Errors
+    ///
+    /// When the shapes don't fit the entities.
+    pub fn put_shapes(&mut self, shapes: &[SharedShape]) -> Result<(), ShapeMismatch> {
+        put_shapes(&mut self.entities, shapes)
     }
 
     /// Remove every entity and group, and the terrain.

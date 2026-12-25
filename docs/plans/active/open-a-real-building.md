@@ -180,8 +180,9 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
    aren't building parts (openings, grids, annotations), shares repeated shapes, and reports the
    rest, including parts that lost a piece or an opening. Test: a new sample with a turned
    wall, a door and a window; the two-storey bounds; every product reconciled; the fuzz tests.
-5. **Save shapes once (SAVE-03).** `project.rs` version 2, and an ADR. Test: the second
-   invariant, and a committed version 1 file.
+5. **Save shapes once (SAVE-03).** Done, with the location to add to the invariant in step 7.
+   `project.rs` version 2, and [ADR 0013](../../decisions/0013-write-each-shape-once.md). Test:
+   the second invariant (SAVE-001), and a committed version 1 file.
 6. **Open and import (IFC-07, IFC-09).** The worker, and **Open…** and **Import…** in the File
    menu, with progress, Cancel, and a summary such as "214 elements · 3 without a shape · 1
    couldn't be read". Spaces start hidden. Test: "done when" 1 to 5 in Chrome.

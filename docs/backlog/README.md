@@ -172,7 +172,7 @@ sets it to `Done`.
 | [MESH-10](mesh.md) | Hold 30 fps on a 20,000-element mesh model | agent-ready | M | MESH-05 | Done (#26) |
 | [SAVE-01](save.md) | Decide the project file format | needs-decision | S | none | Done (#19) |
 | [SAVE-02](save.md) | Save and load projects with a version | agent-ready | S | SAVE-01 | Done (#19) |
-| [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Todo |
+| [SAVE-03](save.md) | Pin save and load with a round-trip invariant | spec-change | S | SAVE-02 | Done (#26) |
 | [SAVE-04](save.md) | Open and save project files in the viewer | agent-ready | M | SAVE-02 | Done (#21) |
 | [SAVE-05](save.md) | Autosave to browser storage | agent-ready | S | SAVE-04 | Todo |
 | [SAVE-06](save.md) | Open a file by dropping it on the viewport | agent-ready | S | SAVE-04 | Todo |

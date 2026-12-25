@@ -15,7 +15,6 @@ use ifc_lite_core::{
 };
 use ifc_lite_geometry::{GeometryRouter, SubMesh, void_index_from_content};
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 /// Vertices are rounded to this many per meter (0.01 mm). It takes out the rounding that comes
@@ -173,8 +172,8 @@ struct Shapes<'a> {
     decoder: EntityDecoder<'a>,
     router: GeometryRouter,
     colors: Colors,
-    /// The shapes so far, by a hash of their triangles.
-    known: HashMap<u64, Vec<Mesh>>,
+    /// The shapes so far.
+    known: HashSet<Mesh>,
     /// Shapes several parts share (`IfcRepresentationMap`) that lost a piece. The library only
     /// counts the loss for the first part.
     broken: HashSet<u32>,
@@ -194,7 +193,7 @@ impl<'a> Shapes<'a> {
             colors: Colors::new(bytes, &mut decoder),
             decoder,
             router,
-            known: HashMap::new(),
+            known: HashSet::new(),
             broken: HashSet::new(),
         }
     }
@@ -267,16 +266,10 @@ impl<'a> Shapes<'a> {
 
     /// `mesh`, or the same shape from an earlier part.
     fn share(&mut self, mesh: Mesh) -> Mesh {
-        let mut hasher = DefaultHasher::new();
-        for p in mesh.positions() {
-            p.map(f32::to_bits).hash(&mut hasher);
-        }
-        mesh.triangles().hash(&mut hasher);
-        let alike = self.known.entry(hasher.finish()).or_default();
-        if let Some(known) = alike.iter().find(|known| **known == mesh) {
+        if let Some(known) = self.known.get(&mesh) {
             return known.clone();
         }
-        alike.push(mesh.clone());
+        self.known.insert(mesh.clone());
         mesh
     }
 }

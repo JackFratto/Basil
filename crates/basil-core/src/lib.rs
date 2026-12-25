@@ -23,6 +23,7 @@ pub mod manipulator;
 pub mod mesh;
 pub mod scene;
 pub mod schedule;
+pub mod shapes;
 pub mod sketch;
 pub mod snap;
 pub mod terrain;
@@ -44,5 +45,6 @@ pub use scene::{
     Appearance, Attachment, BrokenConnection, Entity, EntityId, EntityPatch, Geometry, Group,
     GroupId, Pose, Predecessor, PropertyValue, Route, RouteEnd, RouteSide, Scene, System, props,
 };
+pub use shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};
