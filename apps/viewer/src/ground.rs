@@ -1,5 +1,5 @@
-//! The ground setting (File → Settings → Ground): smooth, or a card model with a sheet at every
-//! 0.25, 0.5, 1 or 2 m, remembered in the browser. The session draws the chosen [`GroundStyle`].
+//! The ground setting (File → Settings → Ground): a card model with a sheet at every 0.25, 0.5, 1
+//! or 2 m, or smooth, remembered in the browser. The session draws the chosen [`GroundStyle`].
 
 use crate::ui::{document, el, report, storage, target_closest};
 use basil_web::{Action, GroundStyle, Listener, WebViewer};
@@ -47,13 +47,13 @@ impl Preference {
     }
 }
 
-/// The saved choice; smooth until one is made.
+/// The saved choice; a card model until one is made.
 fn preference() -> Preference {
     storage()
         .and_then(|s| s.get_item(KEY).ok().flatten())
         .and_then(|id| Preference::from_id(&id))
         .unwrap_or(Preference {
-            card: false,
+            card: true,
             step: GroundStyle::DEFAULT_STEP,
         })
 }

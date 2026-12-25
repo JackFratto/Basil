@@ -493,8 +493,7 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &sketch_attrs,
         })];
-        let terrain_attrs =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32];
+        let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
         let terrain_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<crate::TerrainVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,

@@ -1,7 +1,8 @@
 # Smooth terrain and site design tools
 
 - Status: Approved by Jack on 2026-12-24 (look and tools chosen with them the same day);
-  implemented, awaiting review
+  implemented, awaiting review. [Changed the same day](#level-changes-as-in-a-paper-model): the
+  card model is the default, and what is drawn on the ground is cut cleanly
 - Owner: Jack
 - Epic: SITE (put it on its site). Shaping the ground is the first design move on a site, and
   it has to feel like sculpting, not stacking blocks.
@@ -10,8 +11,8 @@
 
 ## Goal
 
-The ground is a smooth surface by default, with "Card model" kept as a display style whose steps
-are cut cleanly from that surface. Brushes sculpt by centimetres with a soft edge. Flatten,
+The ground is a smooth surface, with "Card model" as a display style whose steps are cut cleanly
+from that surface (the default since the change [below](#level-changes-as-in-a-paper-model)). Brushes sculpt by centimetres with a soft edge. Flatten,
 grading pads with sloped sides, a live slope readout and cut/fill volumes join the tools. "Better"
 is measured, not asserted: one test file runs the same measurements on today's terrain (the
 baseline, recorded below in step 1) and on the new one, and the PR shows both with before/after
@@ -104,7 +105,8 @@ jagged step edges, and brushes that add whole blocks. M5 makes sure smooth doesn
 What the measurements didn't catch, the screenshots did:
 
 - Half of every step of the card model was missing (a wrong height at one corner), which showed
-  as white flecks along its edges. `a_bank_has_no_holes` casts rays at a bank from outside now.
+  as white flecks along its edges. `a_bank_or_a_cut_has_no_holes` casts rays at a bank from outside
+  now.
 - Paint blended over a cell gave curves a sawtooth edge, the follow-up foreseen below. Triangles
   are split along the line where two materials balance, so a painted disc's edge stays within
   0.18 m of its circle (0.08 m rms) on 0.5 m columns, with no blur; and a steep bank shows the
@@ -113,18 +115,54 @@ What the measurements didn't catch, the screenshots did:
   and so did a sheet cut there. The card model evens heights out within the half millimetre their
   rounding leaves open.
 
+## Level changes as in a paper model
+
+Jack, on seeing the above: "the terrain smoothness looks good, but we want to mock how level
+changes are obvious in paper models. To do so make vertical level changes non-smooth." Outlines
+stay smooth curves; every change of level is now a hard, visible step.
+
+- **The card model is the default**, with 0.5 m sheets. Smooth is still in File → Settings….
+- **Outlines are kept.** Columns within 0.75 m of an outline keep their distance to it
+  (`Voxels::edges`, one for the ground's shape and one for paint). Squares it passes through are
+  split along it, for drawing and picking alike. This is the "store wall outlines" step foreseen
+  under Sharp features below.
+- **Cuts are upright.** A pad with vertical sides, or a card stroke, ends in one vertical face on its
+  outline with every sheet flush in it. It was a half-meter ramp with a jagged foot.
+- **Steps are marked from every side:** shaded edges, a shadow at the foot as before, and now an
+  inked rim, which shows from uphill and from above, where the edge itself is out of sight.
+- **Brushes work in sheets on card.** Raise, Lower and Flatten lay, take away or cut level whole
+  sheets. Before, a stroke of Raise on card showed nothing until its 50 mm dabs added up to 0.5 m.
+
+| Measure | Before | Now | Checked by |
+|---|---|---|---|
+| Width of a "vertical" side in plan | 500 mm | 0 | `a_cut_is_level_on_both_sides_right_up_to_its_outline` |
+| How far a round pad's edge strays from its outline | under 90 mm | under 15 mm | `a_pads_edge_follows_its_outline_not_the_grid` |
+| M1 to M4 | as above | the same | `terrain_quality.rs` |
+| M5, one dab's mesh | 0.46 ms smooth, 0.63 ms card | 0.46 ms smooth, 0.83 ms card | `terrain_quality.rs` |
+
+`cargo test -p basil-session --test terrain_gallery` draws pads, a basin, strokes and paint in both
+styles into `target/gallery/`.
+
+Known limits: a sharp corner is cut short by up to a column's width; where two outlines meet within
+a column, one of them gives way there; and in a square where a material ends on an outline, what is
+drawn and what is picked differ by up to 4 cm. Where the survey itself lies within a millimetre of
+a sheet's level, as beside the sample building, a contour can still waver a little.
+
 ## Risks and open questions
 
 - **Spec changes.**
   - REN-019 (reworded; approved by Jack on 2026-12-24) becomes: "The terrain is drawn as its
     surface, smooth and without creases, or as a card model cut from that surface at a chosen
     interval, at the same elevations at survey-scale coordinates."
+  - REN-019 changes again with the paper-model steps (approved by Jack on 2026-12-24): the card
+    model comes first, its steps have an inked rim, smooth ground may crease along outlines drawn
+    on it, and ground cut along an outline is one upright face in either style.
   - TER-002's wording holds unchanged.
   - Proposed, not added: VOX invariants on millimetre precision (M1) and edits that are
     all-or-nothing.
-- **Sharp features.** A vertical wall, such as a pad with vertical sides or a retaining wall,
-  spans one cell in plan (0.5 m), so it reads as a steep bank, not a knife edge. If crisp walls
-  matter, a later step can store wall outlines.
+- **Sharp features.** A vertical wall spanned one cell in plan (0.5 m) and read as a steep bank.
+  Its outline is stored now, so it is upright
+  ([above](#level-changes-as-in-a-paper-model)).
 - **Paint edges** are crisp (see above), but a column is still in one material, so detail finer
   than 0.5 m can't be painted.
 - **Overhangs** are stored and drawn, but joining runs across columns is simplified, and still

@@ -15,8 +15,8 @@
 //!
 //! The sides ([`PadSides`]) fall or climb from the outline at the slope chosen until they meet
 //! the ground, so outside the outline the ground is never above or below the pad by more than
-//! that slope allows. While choosing the level, a line shows where they will. Vertical ones are as steep as the
-//! ground's columns can stand: over the width of one.
+//! that slope allows. While choosing the level, a line shows where they will. Vertical ones are
+//! cut straight up and down along the outline.
 //!
 //! Esc cancels at any step.
 
@@ -28,7 +28,7 @@ use crate::{Session, signed_length};
 use basil_core::outline::{self, Point};
 use basil_core::sketch::{Inked, Sketch, rgba};
 use basil_core::snap::Snap;
-use basil_core::voxels::{self, ColumnEdit, Run, Voxels};
+use basil_core::voxels::{self, ColumnEdit, EDGE_REACH, Edge, Outlines, Rim, Run, Voxels};
 use basil_core::{Aabb, EngineError, Terrain, Vec3};
 use basil_render::GroundStyle;
 use serde::{Deserialize, Serialize};
@@ -121,7 +121,7 @@ pub fn parse_color(s: &str) -> Option<[f32; 3]> {
 }
 
 /// Where a pad on ground at `z` starts: level with it, or on the sheet of card drawn there.
-fn level_of(z: f64, style: GroundStyle) -> f64 {
+pub(crate) fn level_of(z: f64, style: GroundStyle) -> f64 {
     style
         .interval()
         .map_or(z, |sheet| (z / sheet + 1e-6).floor() * sheet)
@@ -496,11 +496,12 @@ impl Session {
 
 /// The columns a pad inside `poly` at `top` (mm) changes: level in `material` inside it, and
 /// around it cut or filled, in their own materials, to stay within a slope of one up to `run`
-/// across from its edge. Without a slope, the drop is over the width of one column, centered on
-/// the outline.
+/// across from its edge. Without a slope, the ground around it stays as it is and the pad is cut
+/// straight up and down.
 ///
-/// Columns are placed by their distance from the outline, not by whether they are in it, so the
-/// sides follow its curve and not the grid.
+/// Columns are placed by their distance from the outline, not by whether they are in it, and those
+/// beside it keep that distance, so the pad's rim follows its curve and not the grid. So does the
+/// line where the sides meet level ground.
 fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<ColumnEdit> {
     let ends = poly.iter().fold(
         [
@@ -518,47 +519,74 @@ fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<C
             ]
         },
     );
+    let rim = if run > 0.0 { Rim::Slope } else { Rim::Cut };
     let ground = |runs: &[Run]| runs.last().map_or(0, Run::top);
-    let top = f64::from(top);
     let mut edits = Vec::new();
     for j in 0..v.rows {
         for i in 0..v.columns {
             let [x, y] = v.center(i, j);
             let runs = v.column(i, j);
-            let h = f64::from(ground(runs));
+            let h = ground(runs);
             // Sides reach as far as the slope takes to close the gap: no farther than that from
             // the box around the outline, so most of a site is passed over cheaply.
-            let reach = ((top - h).abs() / 1000.0 * run).max(v.size);
+            let toe = f64::from((top - h).abs()) / 1000.0 * run;
             let (dx, dy) = (
                 (ends[0] - x).max(x - ends[2]).max(0.0),
                 (ends[1] - y).max(y - ends[3]).max(0.0),
             );
-            if dx.max(dy) >= reach {
+            if dx.max(dy) >= toe + EDGE_REACH {
                 continue;
             }
-            let inside = outline::contains(poly, [x, y]);
-            let height = if run > 0.0 {
-                if inside {
-                    top
-                } else {
-                    let within = outline::distance(poly, [x, y]) / run * 1000.0;
-                    h.clamp(top - within, top + within)
-                }
-            } else {
-                let away = outline::distance(poly, [x, y]) / v.size;
-                let share = if inside { 0.5 + away } else { 0.5 - away };
-                h + (top - h) * share.clamp(0.0, 1.0)
-            };
-            let height = height.round() as i32;
-            if inside {
+            let index = v.index(i, j) as u32;
+            let away = outline::distance(poly, [x, y]);
+            if outline::contains(poly, [x, y]) {
                 edits.push(ColumnEdit {
-                    index: v.index(i, j) as u32,
-                    runs: voxels::with_top(runs, height, material),
+                    index,
+                    runs: voxels::with_top(runs, top, material),
+                    edges: Outlines {
+                        shape: Edge::new(away, rim),
+                        paint: None,
+                    },
                 });
-            } else if height != ground(runs) {
+                continue;
+            }
+            if away >= toe + EDGE_REACH {
+                continue;
+            }
+            let height = if run > 0.0 {
+                let within = away / run * 1000.0;
+                let (top, h) = (f64::from(top), f64::from(h));
+                h.clamp(top - within, top + within).round() as i32
+            } else {
+                h
+            };
+            // On level ground, the line where the sides meet it is one too.
+            let level = || {
+                (-1..=1).all(|b| {
+                    (-1..=1).all(|a| {
+                        let (i, j) = v.node_column(i64::from(i) + a, i64::from(j) + b);
+                        (ground(v.column(i, j)) - h).abs() <= 1
+                    })
+                })
+            };
+            let foot = (run > 0.0 && top != h && level())
+                .then(|| Edge::new(away - toe, Rim::Slope))
+                .flatten();
+            let was = v.edges.get(&index).copied().unwrap_or_default();
+            let old = was.shape.filter(|_| height == h);
+            let edges = Outlines {
+                shape: Edge::nearer(Edge::nearer(Edge::new(-away, rim), foot), old),
+                paint: was.paint,
+            };
+            if height != h || edges != was {
                 edits.push(ColumnEdit {
-                    index: v.index(i, j) as u32,
-                    runs: voxels::moved_to(runs, height),
+                    index,
+                    runs: if height == h {
+                        runs.to_vec()
+                    } else {
+                        voxels::moved_to(runs, height)
+                    },
+                    edges,
                 });
             }
         }

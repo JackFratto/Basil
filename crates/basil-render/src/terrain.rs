@@ -8,7 +8,11 @@
 //!   Outlines are the surface's own contours, straight within each triangle, so the grid
 //!   doesn't show in them.
 //!
-//! Materials meet along a line, not at the columns' square sides: a triangle whose corners differ
+//! Where something was drawn on the ground its outline is known ([`basil_core::Outlines`]) and
+//! the mesh is split along it: at a cut both sides run level up to the line and one vertical face
+//! joins them, in either style, with every sheet of a card model flush in it.
+//!
+//! Elsewhere materials meet along a line, not at the columns' square sides: a triangle whose corners differ
 //! is split where the balance between the two around each corner tips over, so a curve painted
 //! on the ground is drawn as one. A steep bank is in the material of the ground above it.
 //!
@@ -20,7 +24,10 @@
 //! reaches ([`TerrainMesh::rebuilt`]).
 
 use basil_core::Terrain;
-use basil_core::voxels::{Voxels, spans};
+use basil_core::voxels::{
+    Beyond, Corner, Crossing, Outlines, Rim, Split, Voxels, Wall, paint_between, regions,
+    shape_between, spans,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -45,18 +52,29 @@ const OWN: f64 = 0.1;
 /// A bank this steep (rise over run) starts to show the material of the ground above it, and one
 /// twice as steep shows only that, down to its foot.
 const BANK: f64 = 1.25;
+/// How far from a step in the ground it is still beside it (meters, in plan): as far as columns
+/// know their distance to an outline.
+const BESIDE: f64 = basil_core::voxels::EDGE_REACH;
 /// How far below the ground's surface its border is in the surface's own material (meters).
 const SKIN: f64 = basil_core::voxels::SKIN as f64 / 1000.0;
 
 /// How the ground is drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum GroundStyle {
     /// Its surface, shaded.
-    #[default]
     Smooth,
     /// A site model in card, with a sheet every `step` millimetres of height.
     Card { step: u32 },
+}
+
+/// A card model: its steps show every change of level.
+impl Default for GroundStyle {
+    fn default() -> Self {
+        GroundStyle::Card {
+            step: GroundStyle::DEFAULT_STEP,
+        }
+    }
 }
 
 impl GroundStyle {
@@ -86,10 +104,9 @@ pub struct TerrainVertex {
     pub normal: [f32; 3],
     /// sRGB.
     pub color: [f32; 3],
-    /// The height of the ground's surface there. On a sheet of card that is up to a step higher,
-    /// and it rises to the next level as the step up comes near, so that step can shade the sheet.
-    /// On a side: its own height.
-    pub ground: f32,
+    /// How far it is, in plan, from the foot of a step up, and from the rim of a step down (meters,
+    /// at most [`BESIDE`]): what shades the ground beside a step and inks its edge.
+    pub near: [f32; 2],
 }
 
 /// One chunk's triangles.
@@ -185,13 +202,14 @@ fn chunk(v: &Voxels, style: GroundStyle, cx: u32, cy: u32) -> TerrainChunk {
     let (a0, b0) = (i64::from(cx * CHUNK) - 1, i64::from(cy * CHUNK) - 1);
     let a1 = (a0 + i64::from(CHUNK)).min(i64::from(v.columns));
     let b1 = (b0 + i64::from(CHUNK)).min(i64::from(v.rows));
+    let sheets = style.interval().map(|interval| Sheets {
+        interval,
+        phase: v.origin[2].rem_euclid(interval),
+    });
     let mut m = Builder {
         v,
-        nodes: Nodes::new(v, [a0, b0, a1, b1], style != GroundStyle::Smooth),
-        sheets: style.interval().map(|interval| Sheets {
-            interval,
-            phase: v.origin[2].rem_euclid(interval),
-        }),
+        nodes: Nodes::new(v, [a0, b0, a1, b1], sheets),
+        sheets,
         out: TerrainChunk::default(),
     };
     m.surface([a0, b0, a1, b1]);
@@ -206,6 +224,9 @@ struct Node {
     at: DVec3,
     normal: DVec3,
     color: [f32; 3],
+    /// How far it is from the foot of a step up, and from the rim of a step down: see
+    /// [`TerrainVertex::near`].
+    near: [f64; 2],
 }
 
 impl Node {
@@ -215,6 +236,7 @@ impl Node {
             at: self.at.lerp(other.at, t),
             normal: self.normal.lerp(other.normal, t).normalize(),
             color: self.color,
+            near: std::array::from_fn(|i| self.near[i] + (other.near[i] - self.near[i]) * t),
         }
     }
 
@@ -231,15 +253,40 @@ struct Nodes {
     list: Vec<Node>,
     /// The material at each node (none over a column with no ground), with two rings around.
     materials: Vec<Option<u8>>,
+    /// The outlines near each node, with two rings around; empty if there are none.
+    edges: Vec<Outlines>,
+}
+
+/// The outlines near nodes `[a0 - 2, b0 - 2]` to `[a1 + 2, b1 + 2]`, row by row; empty if there are none.
+fn edges_near(v: &Voxels, [a0, b0, a1, b1]: [i64; 4]) -> Vec<Outlines> {
+    if v.edges.is_empty() {
+        return Vec::new();
+    }
+    let wide = (a1 - a0 + 5) as usize;
+    let mut out = vec![Outlines::default(); wide * (b1 - b0 + 5) as usize];
+    let mut any = false;
+    for (row, j) in out.chunks_exact_mut(wide).zip(b0 - 2..) {
+        let ((west, j), (east, _)) = (v.node_column(a0 - 2, j), v.node_column(a1 + 2, j));
+        let columns = v.index(west, j) as u32..=v.index(east, j) as u32;
+        if v.edges.range(columns).next().is_none() {
+            continue;
+        }
+        any = true;
+        for (slot, i) in row.iter_mut().zip(a0 - 2..) {
+            *slot = v.outlines(i, i64::from(j));
+        }
+    }
+    if any { out } else { Vec::new() }
 }
 
 impl Nodes {
     /// The corners of squares `[a0, b0]` up to `[a1, b1]` (exclusive).
     ///
-    /// `evened`: with the heights evened out over their neighbors, as far as their rounding to a
+    /// On card (`sheets`), with the heights evened out over their neighbors, as far as their rounding to a
     /// millimetre leaves open. Nearly level ground is plateaus a millimetre apart, whose edges
     /// follow the grid, and a sheet of card cut along one would too.
-    fn new(v: &Voxels, [a0, b0, a1, b1]: [i64; 4], evened: bool) -> Nodes {
+    fn new(v: &Voxels, [a0, b0, a1, b1]: [i64; 4], sheets: Option<Sheets>) -> Nodes {
+        let evened = sheets.is_some();
         // Positions, with a ring around for the normals.
         let wide = (a1 - a0 + 3) as usize;
         let at: Vec<DVec3> = (b0 - 1..=b1 + 1)
@@ -273,21 +320,55 @@ impl Nodes {
         let wide_m = (a1 - a0 + 5) as usize;
         // The heights evened along x, then along y.
         let across = (a1 - a0 + 1) as usize;
-        let rows: Vec<f64> = if evened {
-            let height: Vec<f64> = (b0 - 2..=b1 + 2)
+        let edges = edges_near(v, [a0, b0, a1, b1]);
+        // The outlines within `ring` nodes of one that shape the ground.
+        let shaped = |i: i64, j: i64, ring: i64| {
+            !edges.is_empty()
+                && (-ring..=ring).any(|b| {
+                    let row = (j - b0 + 2 + b) as usize * wide_m;
+                    let first = row + (i - a0 + 2 - ring) as usize;
+                    edges[first..=first + 2 * ring as usize]
+                        .iter()
+                        .any(|o| o.shape.is_some())
+                })
+        };
+        // The slope beside an outline is the ground's on this side of it only.
+        let slope_beside = |i: i64, j: i64, axis: usize| {
+            let edge = |i: i64, j: i64| {
+                edges[(j - b0 + 2) as usize * wide_m + (i - a0 + 2) as usize].shape
+            };
+            let to = |step: i64| {
+                let (p, q) = if axis == 0 {
+                    (i + step, j)
+                } else {
+                    (i, j + step)
+                };
+                let (here, there) = (get(i, j), get(p, q));
+                let run = there[axis] - here[axis];
+                let across = shape_between([edge(i, j), edge(p, q)], [here, there]).is_some();
+                (run != 0.0 && !across).then(|| (there.z - here.z) / run)
+            };
+            let sides = [to(-1), to(1)];
+            sides.iter().flatten().sum::<f64>() / (sides.iter().flatten().count().max(1) as f64)
+        };
+        let height: Vec<f64> = if evened {
+            (b0 - 2..=b1 + 2)
                 .flat_map(|j| (a0 - 2..=a1 + 2).map(move |i| f64::from(v.ground(i, j))))
-                .collect();
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let rows: Vec<f64> = {
             let evenly = |w: &[f64]| w.iter().zip(AROUND).map(|(h, k)| h * k).sum();
             height
                 .chunks_exact(wide_m)
                 .flat_map(|row| row.windows(AROUND.len()).map(evenly))
                 .collect()
-        } else {
-            Vec::new()
         };
         let even = |i: i64, j: i64| {
             let p = get(i, j);
-            if !evened {
+            // (Beside an outline the ground is exactly where it was put.)
+            if !evened || shaped(i, j, 2) {
                 return p;
             }
             // (Sums of whole millimetres, so exact.)
@@ -299,15 +380,94 @@ impl Nodes {
             let around = sum / 256.0 / 1000.0;
             p.with_z(around.clamp(p.z - ROUNDING, p.z + ROUNDING))
         };
+        // What sheets are around each node, up to two nodes away: the lowest and the highest.
+        let around: Vec<(i64, i64)> = sheets.map_or_else(Vec::new, |s| {
+            let of: Vec<i64> = height.iter().map(|mm| s.of(mm / 1000.0)).collect();
+            let along: Vec<(i64, i64)> = of
+                .chunks_exact(wide_m)
+                .flat_map(|row| row.windows(5))
+                .map(|w| {
+                    w.iter()
+                        .fold((w[0], w[0]), |(lo, hi), k| (lo.min(*k), hi.max(*k)))
+                })
+                .collect();
+            (0..across * (b1 - b0 + 1) as usize)
+                .map(|k| {
+                    (0..5)
+                        .map(|b| along[k + b * across])
+                        .fold((i64::MAX, i64::MIN), |(lo, hi), (l, h)| {
+                            (lo.min(l), hi.max(h))
+                        })
+                })
+                .collect()
+        });
+        // How far a node is from the ground's steps around it: those on outlines, whose distance
+        // it knows, and on card those where the surface crosses a level.
+        let near = |i: i64, j: i64, at: DVec3, normal: DVec3| {
+            let mut near = [BESIDE; 2];
+            if let Some(s) = sheets {
+                let (lowest, highest) = around[(j - b0) as usize * across + (i - a0) as usize];
+                let k = s.of(at.z);
+                let [foot, rim] = s.beside(at.z, normal, k);
+                near = [
+                    if highest > k { foot } else { BESIDE },
+                    if lowest < k { rim } else { BESIDE },
+                ];
+            }
+            if edges.is_empty() {
+                return near;
+            }
+            let shape = |i: i64, j: i64| {
+                edges[(j - b0 + 2) as usize * wide_m + (i - a0 + 2) as usize].shape
+            };
+            let Some(own) = shape(i, j) else {
+                return near;
+            };
+            // The nearest node on the other side tells which way the step goes.
+            let other = (-2..=2i64)
+                .flat_map(|b| (-2..=2i64).map(move |a| (a, b)))
+                .filter(|&(a, b)| {
+                    shape(i + a, j + b).is_some_and(|e| (e.distance > 0) != (own.distance > 0))
+                })
+                .min_by_key(|(a, b)| a * a + b * b);
+            let Some((a, b)) = other else {
+                return near;
+            };
+            let there = f64::from(v.ground(i + a, j + b)) / 1000.0;
+            let beyond = match own.rim {
+                Rim::Cut => Beyond::Step(there),
+                _ if own.distance > 0 && there < at.z => Beyond::Falls,
+                _ => Beyond::Same,
+            };
+            let distance = f64::from(own.distance).abs() / 1000.0;
+            let steps = steps_at(sheets, at.z, beyond);
+            [0, 1].map(|k| {
+                if steps[k] {
+                    distance.min(near[k])
+                } else {
+                    near[k]
+                }
+            })
+        };
         let list = (b0..=b1)
             .flat_map(|j| (a0..=a1).map(move |i| (i, j)))
-            .map(|(i, j)| Node {
-                at: even(i, j),
-                normal: DVec3::new(-slope(i, j, 0), -slope(i, j, 1), 1.0).normalize(),
-                color: color(
-                    v,
-                    materials[(j - b0 + 2) as usize * wide_m + (i - a0 + 2) as usize],
-                ),
+            .map(|(i, j)| {
+                let [east, north] = if shaped(i, j, 1) {
+                    [0, 1].map(|axis| slope_beside(i, j, axis))
+                } else {
+                    [0, 1].map(|axis| slope(i, j, axis))
+                };
+                let at = even(i, j);
+                let normal = DVec3::new(-east, -north, 1.0).normalize();
+                Node {
+                    at,
+                    normal,
+                    near: near(i, j, at, normal),
+                    color: color(
+                        v,
+                        materials[(j - b0 + 2) as usize * wide_m + (i - a0 + 2) as usize],
+                    ),
+                }
             })
             .collect();
         Nodes {
@@ -316,7 +476,15 @@ impl Nodes {
             across: (a1 - a0 + 1) as usize,
             list,
             materials,
+            edges,
         }
+    }
+
+    fn outlines(&self, index: usize) -> Outlines {
+        self.edges
+            .get(self.material_index(index))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Where the node at `index` is among [`Nodes::materials`].
@@ -346,10 +514,28 @@ impl Nodes {
         (sum / 256.0).max(OWN)
     }
 
-    /// Where on the way between the nodes at `a` and `b`, of different materials, they meet: the
-    /// same place whichever way round, so the triangles either side agree exactly.
-    fn meeting(&self, a: usize, b: usize) -> Node {
-        let (a, b) = (a.min(b), a.max(b));
+    /// How the ground changes between the neighboring nodes at `a` and `b` (`a` the first, by row
+    /// and then by column): at the outline drawn there, or where their materials balance.
+    fn crossing(&self, a: usize, b: usize) -> Option<Crossing> {
+        let (p, q) = (self.outlines(a), self.outlines(b));
+        let shape = shape_between([p.shape, q.shape], [self.list[a].at, self.list[b].at]);
+        if self.material(a) == self.material(b) {
+            return shape;
+        }
+        let paint = paint_between([p.paint, q.paint]);
+        // Where paint ends at the foot of a slope, its own outline is the one that shows.
+        let foot = matches!(shape, Some(Crossing::Slope(_, first))
+            if (self.list[a].at.z <= self.list[b].at.z) == first);
+        if foot && paint.is_some() {
+            return paint;
+        }
+        shape
+            .or(paint)
+            .or_else(|| Some(Crossing::Paint(self.meeting(a, b))))
+    }
+
+    /// How far from the node at `a` to the one at `b`, of different materials, they meet.
+    fn meeting(&self, a: usize, b: usize) -> f64 {
         let (own, other) = (
             self.balance(a, self.material(b)),
             self.balance(b, self.material(a)),
@@ -360,36 +546,15 @@ impl Nodes {
         let steep = rise.abs() / (to.at - from.at).truncate().length().max(1e-9);
         let bank = ((steep / BANK) - 1.0).clamp(0.0, 1.0);
         let foot = if rise > 0.0 { 0.05 } else { 0.95 };
-        from.lerp(to, level + (foot - level) * bank)
+        level + (foot - level) * bank
     }
 
-    /// The triangle of the nodes at `index`, in a convex piece for each material it has.
-    fn pieces(&self, index: [usize; 3]) -> Vec<Vec<Node>> {
+    /// Something other than one material's even surface may be between the nodes at `index`.
+    fn is_split(&self, index: [usize; 3]) -> bool {
         let m = index.map(|i| self.material(i));
-        let node = |k: usize| self.list[index[k % 3]];
-        let meet = |k: usize| self.meeting(index[k % 3], index[(k + 1) % 3]);
-        let color = |k: usize| node(k).color;
-        if let Some(k) = (0..3).find(|k| m[(k + 1) % 3] == m[(k + 2) % 3]) {
-            // One corner differs from the other two.
-            if m[k] == m[(k + 1) % 3] {
-                return vec![index.map(|i| self.list[i]).to_vec()];
-            }
-            let (on, back) = (meet(k), meet(k + 2));
-            let others = [on, node(k + 1), node(k + 2), back];
-            return vec![
-                [node(k), on, back].map(|n| n.colored(color(k))).to_vec(),
-                others.map(|n| n.colored(color(k + 1))).to_vec(),
-            ];
-        }
-        let x = [meet(0), meet(1), meet(2)];
-        let middle = x[0].lerp(&x[1], 0.5).lerp(&x[2], 1.0 / 3.0);
-        (0..3)
-            .map(|k| {
-                [node(k), x[k], middle, x[(k + 2) % 3]]
-                    .map(|n| n.colored(color(k)))
-                    .to_vec()
-            })
-            .collect()
+        m[0] != m[1]
+            || m[1] != m[2]
+            || (!self.edges.is_empty() && index.iter().any(|&i| self.outlines(i).shape.is_some()))
     }
 
     fn index(&self, (i, j): (i64, i64)) -> usize {
@@ -418,6 +583,13 @@ impl Sheets {
         ((z + self.phase + CUT) / self.interval).floor() as i64
     }
 
+    /// How far in plan ground on sheet `k`, at height `z` and sloping as `normal` tells, is from
+    /// where the next sheet starts, and from where its own ends.
+    fn beside(&self, z: f64, normal: DVec3, k: i64) -> [f64; 2] {
+        let slope = normal.truncate().length() / normal.z.max(1e-9);
+        [self.cut(k + 1) - z, z - self.cut(k)].map(|d| (d.max(0.0) / slope.max(1e-9)).min(BESIDE))
+    }
+
     /// The height of sheet `k`.
     fn height(&self, k: i64) -> f64 {
         k as f64 * self.interval - self.phase
@@ -429,6 +601,21 @@ impl Sheets {
     }
 }
 
+/// Whether ground at height `z` is at the foot of a step that shows, and at the rim of one, with
+/// this `beyond` it.
+fn steps_at(sheets: Option<Sheets>, z: f64, beyond: Beyond) -> [bool; 2] {
+    /// Less of a step than this isn't drawn as one (meters).
+    const LEAST: f64 = 0.01;
+    let rise = match (beyond, sheets) {
+        (Beyond::Same, _) | (Beyond::Falls, None) => 0.0,
+        (Beyond::Step(there), None) => there - z,
+        (Beyond::Step(there), Some(s)) => (s.of(there) - s.of(z)) as f64,
+        // Level ground on a sheet, which is cut right where it starts to slope.
+        (Beyond::Falls, Some(s)) => (s.of(z - 2.0 * CUT) - s.of(z)) as f64,
+    };
+    [rise > LEAST, rise < -LEAST]
+}
+
 struct Builder<'a> {
     v: &'a Voxels,
     nodes: Nodes,
@@ -438,12 +625,12 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    fn vertex(&mut self, p: DVec3, normal: DVec3, color: [f32; 3], ground: f64) -> u32 {
+    fn vertex(&mut self, p: DVec3, normal: DVec3, color: [f32; 3], near: [f64; 2]) -> u32 {
         self.out.vertices.push(TerrainVertex {
             pos: p.as_vec3().to_array(),
             normal: normal.as_vec3().to_array(),
             color,
-            ground: ground as f32,
+            near: near.map(|d| d as f32),
         });
         self.out.vertices.len() as u32 - 1
     }
@@ -454,10 +641,10 @@ impl Builder<'_> {
         for k in 0..self.nodes.list.len() {
             let n = self.nodes.list[k];
             match self.sheets {
-                None => self.vertex(n.at, n.normal, n.color, n.at.z),
+                None => self.vertex(n.at, n.normal, n.color, n.near),
                 Some(s) => {
-                    let sheet = n.at.with_z(s.height(s.of(n.at.z)));
-                    self.vertex(sheet, DVec3::Z, n.color, n.at.z)
+                    let z = s.height(s.of(n.at.z));
+                    self.vertex(n.at.with_z(z), DVec3::Z, n.color, n.near)
                 }
             };
         }
@@ -465,11 +652,7 @@ impl Builder<'_> {
             for a in a0..a1 {
                 for tri in self.v.triangles(a, b) {
                     let index = tri.map(|n| self.nodes.index(n));
-                    let m = index.map(|i| self.nodes.material(i));
-                    if m[0] != m[1] || m[1] != m[2] {
-                        for piece in self.nodes.pieces(index) {
-                            self.piece(&piece);
-                        }
+                    if self.nodes.is_split(index) && self.split(tri, index) {
                         continue;
                     }
                     let split = self.sheets.is_some_and(|s| {
@@ -486,6 +669,88 @@ impl Builder<'_> {
         }
     }
 
+    /// The triangle between `nodes` (at `index`), in a piece for each material it has and each side
+    /// of an outline through it, with the faces between them; false if it is all one piece.
+    fn split(&mut self, nodes: [(i64, i64); 3], index: [usize; 3]) -> bool {
+        let corners = index.map(|i| self.nodes.list[i]);
+        let splits = Voxels::splits(nodes, corners.map(|n| n.at), |a, b| {
+            self.nodes
+                .crossing(self.nodes.index(a), self.nodes.index(b))
+        });
+        if splits.iter().all(Option::is_none) {
+            return false;
+        }
+        let (parts, walls) = regions(corners.map(|n| n.at), splits);
+        for part in &parts {
+            let color = corners[part.corner].color;
+            let piece: Vec<Node> = part
+                .corners
+                .iter()
+                .map(|c| self.corner(c, &corners, color))
+                .collect();
+            self.piece(&piece);
+        }
+        for wall in &walls {
+            self.wall(wall, corners[wall.upper].color);
+        }
+        true
+    }
+
+    /// Corner `c` of a part of the triangle between `nodes`, in `color`.
+    fn corner(&self, c: &Corner, nodes: &[Node; 3], color: [f32; 3]) -> Node {
+        let normal = (0..3)
+            .map(|k| nodes[k].normal * c.share[k])
+            .sum::<DVec3>()
+            .normalize_or(DVec3::Z);
+        let steps = steps_at(self.sheets, c.at.z, c.beyond);
+        Node {
+            at: c.at,
+            normal,
+            color,
+            near: std::array::from_fn(|i| {
+                if steps[i] {
+                    return 0.0;
+                }
+                (0..3).map(|k| nodes[k].near[i] * c.share[k]).sum()
+            }),
+        }
+    }
+
+    /// A vertical face on an outline: from the ground at its foot to the ground at its top, or on
+    /// card, from sheet to sheet.
+    fn wall(&mut self, w: &Wall, color: [f32; 3]) {
+        let end = |t: f64, z: [f64; 2]| Node {
+            at: DVec3::new(
+                w.ends[0][0] + (w.ends[1][0] - w.ends[0][0]) * t,
+                w.ends[0][1] + (w.ends[1][1] - w.ends[0][1]) * t,
+                z[0] + (z[1] - z[0]) * t,
+            ),
+            normal: DVec3::Z,
+            color,
+            near: [BESIDE; 2],
+        };
+        let Some(s) = self.sheets else {
+            self.side(&end(0.0, w.top), &end(1.0, w.top), w.foot, w.top, None);
+            return;
+        };
+        // In a piece for each pair of sheets it joins.
+        let mut at = vec![0.0, 1.0];
+        for z in [w.top, w.foot] {
+            let (a, b) = (s.of(z[0]), s.of(z[1]));
+            at.extend((a.min(b) + 1..=a.max(b)).map(|k| (s.cut(k) - z[0]) / (z[1] - z[0])));
+        }
+        at.sort_by(f64::total_cmp);
+        for t in at.windows(2) {
+            let middle = (t[0] + t[1]) * 0.5;
+            let sheet = |z: [f64; 2]| s.height(s.of(end(middle, z).at.z));
+            let (foot, top) = (sheet(w.foot), sheet(w.top));
+            if top > foot {
+                let (p, q) = (end(t[0], w.top), end(t[1], w.top));
+                self.side(&p, &q, [foot; 2], [top; 2], None);
+            }
+        }
+    }
+
     /// A convex piece of the surface in one material, with vertices of its own: as it is, or on
     /// card, the part on each sheet and a step at each level between them.
     fn piece(&mut self, corners: &[Node]) {
@@ -497,22 +762,29 @@ impl Builder<'_> {
             .iter()
             .map(|n| s.of(n.at.z))
             .fold((i64::MAX, i64::MIN), |(lo, hi), k| (lo.min(k), hi.max(k)));
+        if corners.len() > 3 && low < high {
+            // (Its corners may not lie in one plane: cut the triangles it is drawn as.)
+            for k in 1..corners.len() - 1 {
+                self.piece(&[corners[0], corners[k], corners[k + 1]]);
+            }
+            return;
+        }
         let mut poly: Vec<Node> = Vec::with_capacity(6);
         for k in low..=high {
             // This sheet: the surface from its cut up to the next one's.
             poly.clear();
             poly.extend_from_slice(corners);
             if k > low {
-                poly = clip(&poly, s.cut(k), true).0;
+                poly = clip(&poly, s, k, true).0;
             }
             if k < high {
-                poly = clip(&poly, s.cut(k + 1), false).0;
+                poly = clip(&poly, s, k + 1, false).0;
             }
             let z = s.height(k);
             self.fan(&poly, Some(z));
             // The step up to it, along its outline.
             if k > low
-                && let Some([p, q]) = clip(corners, s.cut(k), true).1
+                && let Some([p, q]) = clip(corners, s, k, true).1
             {
                 self.side(&p, &q, [s.height(k - 1); 2], [z; 2], None);
             }
@@ -527,7 +799,7 @@ impl Builder<'_> {
                 None => (n.at, n.normal),
                 Some(z) => (n.at.with_z(z), DVec3::Z),
             };
-            self.vertex(at, normal, n.color, n.at.z);
+            self.vertex(at, normal, n.color, n.near);
         }
         for q in 1..(poly.len() as u32).saturating_sub(1) {
             self.out.indices.extend([first, first + q, first + q + 1]);
@@ -551,7 +823,7 @@ impl Builder<'_> {
                     .filter(|d| d.dot(right) > 0.0)
                     .unwrap_or(right)
             });
-            self.vertex(n.at.with_z(z), normal, n.color, z);
+            self.vertex(n.at.with_z(z), normal, n.color, [BESIDE; 2]);
         }
         self.out
             .indices
@@ -587,12 +859,24 @@ impl Builder<'_> {
             let board = color(self.v, self.v.column(i, j).first().map(|r| r.material));
             let (p, q) = (self.nodes.index(p), self.nodes.index(q));
             let (from, to) = (self.nodes.list[p], self.nodes.list[q]);
-            if self.nodes.material(p) == self.nodes.material(q) {
-                pieces.push((from, to, board, out));
+            let split = if p < q {
+                self.nodes
+                    .crossing(p, q)
+                    .map(|c| Split::new(c, from.at, to.at))
             } else {
-                let meet = self.nodes.meeting(p, q);
-                pieces.push((from, meet.colored(from.color), board, out));
-                pieces.push((meet.colored(to.color), to, board, out));
+                self.nodes
+                    .crossing(q, p)
+                    .map(|c| Split::new(c, to.at, from.at).turned())
+            };
+            if let Some(split) = split {
+                let meet = |side: usize, n: &Node| Node {
+                    at: split.point(side),
+                    ..*n
+                };
+                pieces.push((from, meet(0, &from), board, out));
+                pieces.push((meet(1, &to), to, board, out));
+            } else {
+                pieces.push((from, to, board, out));
             }
         }
         for (from, to, board, out) in pieces {
@@ -658,6 +942,7 @@ impl Builder<'_> {
                         at: DVec3::new((a + i) as f64 * s, (b + j) as f64 * s, z1),
                         normal: DVec3::Z,
                         color: c,
+                        near: [BESIDE; 2],
                     };
                     let around = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
                     // Its top, and its underside the other way round.
@@ -665,7 +950,8 @@ impl Builder<'_> {
                         (z1, 1.0, [0, 1, 2, 0, 2, 3]),
                         (z0, -1.0, [0, 2, 1, 0, 3, 2]),
                     ] {
-                        let i = around.map(|n| self.vertex(n.at.with_z(z), DVec3::Z * up, c, z));
+                        let i = around
+                            .map(|n| self.vertex(n.at.with_z(z), DVec3::Z * up, c, [BESIDE; 2]));
                         self.out.indices.extend(order.map(|k: usize| i[k]));
                     }
                     for (k, (i, j)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
@@ -692,9 +978,11 @@ impl Builder<'_> {
     }
 }
 
-/// The part of convex `poly` (counter-clockwise) at or above `level` (or under it), and where its
-/// outline leaves that part and comes back to it: the part is to the left of the way between.
-fn clip(poly: &[Node], level: f64, above: bool) -> (Vec<Node>, Option<[Node; 2]>) {
+/// The part of convex `poly` (counter-clockwise) at or above where sheet `k` is cut (or under it),
+/// and where its outline leaves that part and comes back to it: the part is to the left of the way
+/// between.
+fn clip(poly: &[Node], s: Sheets, k: i64, above: bool) -> (Vec<Node>, Option<[Node; 2]>) {
+    let level = s.cut(k);
     let inside = |n: &Node| (n.at.z >= level) == above;
     let mut kept = Vec::with_capacity(poly.len() + 1);
     let (mut leaves, mut returns) = (None, None);
@@ -706,7 +994,13 @@ fn clip(poly: &[Node], level: f64, above: bool) -> (Vec<Node>, Option<[Node; 2]>
         if inside(a) != inside(b) {
             // From the lower end whichever way round, so both sides of an edge agree exactly.
             let (lo, hi) = if a.at.z < b.at.z { (a, b) } else { (b, a) };
-            let n = lo.lerp(hi, (level - lo.at.z) / (hi.at.z - lo.at.z));
+            let mut n = lo.lerp(hi, (level - lo.at.z) / (hi.at.z - lo.at.z));
+            // The rim of the sheet above, or the foot of it on the one below.
+            n.near = if above {
+                [s.beside(n.at.z, n.normal, k)[0], 0.0]
+            } else {
+                [0.0, s.beside(n.at.z, n.normal, k - 1)[1]]
+            };
             kept.push(n);
             *(if inside(a) { &mut leaves } else { &mut returns }) = Some(n);
         }
@@ -717,7 +1011,8 @@ fn clip(poly: &[Node], level: f64, above: bool) -> (Vec<Node>, Option<[Node; 2]>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use basil_core::voxels::{ColumnEdit, Run, default_materials, moved_to};
+    use basil_core::outline;
+    use basil_core::voxels::{ColumnEdit, Edge, Outlines, Rim, Run, default_materials, moved_to};
 
     const CARD: GroundStyle = GroundStyle::Card { step: 500 };
 
@@ -733,6 +1028,7 @@ mod tests {
             edits.push(ColumnEdit {
                 index: v.index(i, j) as u32,
                 runs: moved_to(v.column(i, j), v.top(i, j).unwrap() + 1700),
+                edges: Outlines::default(),
             });
         }
         for (i, j) in (25..30).flat_map(|i| (25..30).map(move |j| (i, j))) {
@@ -745,9 +1041,55 @@ mod tests {
             edits.push(ColumnEdit {
                 index: v.index(i, j) as u32,
                 runs,
+                edges: Outlines::default(),
             });
         }
         assert!(v.edit(&edits));
+        v
+    }
+
+    /// The ground inside `poly` moved by `by` mm, in `material`, with its outline.
+    fn shape(v: &mut Voxels, poly: &[[f64; 2]], by: i32, rim: Rim, material: Option<u8>) {
+        let edits: Vec<ColumnEdit> = (0..v.columns * v.rows)
+            .filter_map(|index| {
+                let p = v.center(index % v.columns, index / v.columns);
+                let away = outline::distance(poly, p);
+                let inside = outline::contains(poly, p);
+                let edge = Edge::new(if inside { away } else { -away }, rim);
+                if !inside && edge.is_none() {
+                    return None;
+                }
+                let was = &v.runs[index as usize];
+                let mut runs = was.clone();
+                if inside {
+                    runs = moved_to(&runs, was.last().unwrap().top() + by);
+                    if let Some(m) = material {
+                        runs = basil_core::voxels::painted(&runs, m);
+                    }
+                }
+                let own = v.edges.get(&index).copied().unwrap_or_default();
+                Some(ColumnEdit {
+                    index,
+                    runs,
+                    edges: edge.map_or(own, |e| own.with(e)),
+                })
+            })
+            .collect();
+        assert!(v.edit(&edits));
+    }
+
+    /// Rolling ground with cuts up and down in it, one across the other, an outline it slopes from
+    /// and paint over them all.
+    fn cut_ground(z: f64) -> Voxels {
+        let mut v = grid(z);
+        let up = [[2.3, 11.1], [9.2, 10.4], [11.4, 17.9], [3.9, 18.4]];
+        shape(&mut v, &up, 1300, Rim::Cut, Some(1));
+        let down = [[7.1, 13.2], [15.3, 12.1], [15.9, 16.3], [8.0, 18.8]];
+        shape(&mut v, &down, -900, Rim::Cut, None);
+        let slope = [[13.1, 2.2], [18.2, 3.1], [17.0, 8.4]];
+        shape(&mut v, &slope, 200, Rim::Slope, Some(5));
+        let paint = [[1.2, 1.3], [18.9, 14.2], [17.2, 17.8], [1.1, 5.0]];
+        shape(&mut v, &paint, 0, Rim::Paint, Some(3));
         v
     }
 
@@ -784,11 +1126,10 @@ mod tests {
     #[test]
     fn one_ground_in_every_place_at_the_surface_or_its_sheet() {
         // On a level, and at an elevation that isn't on one.
-        for z in [0.0, 1000.3] {
-            let v = grid(z);
+        for v in [grid(0.0), grid(1000.3), cut_ground(0.0), cut_ground(1000.3)] {
             for style in [GroundStyle::Smooth, CARD, GroundStyle::Card { step: 2000 }] {
                 let m = TerrainMesh::from_voxels(&v, style);
-                for k in 0..1500 {
+                for k in 0..3000 {
                     // Points all over, off the nodes and edges.
                     let p = [
                         (0.0137 + f64::from(k) * 0.618_034) % 20.0,
@@ -812,8 +1153,21 @@ mod tests {
                         continue;
                     }
                     let ground = v.surface_at(p[0], p[1]).unwrap();
+                    // (Where a material ends at an outline, in the same square, the drawing is
+                    // split a little finer than the ground is.)
+                    let square = [0, 1].map(|k| ((p[k] - v.origin[k]) / v.size - 0.5).floor());
+                    let nodes = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                        .map(|(a, b)| (square[0] as i64 + a, square[1] as i64 + b));
+                    let material = |(i, j): (i64, i64)| {
+                        let (i, j) = v.node_column(i, j);
+                        v.column(i, j).last().map(|r| r.material)
+                    };
+                    let split = nodes.iter().any(|n| v.outlines(n.0, n.1).shape.is_some())
+                        && nodes.iter().any(|n| material(*n) != material(nodes[0]));
+                    let within = if split { 0.04 } else { 1e-4 };
                     if let Some(s) = style.interval()
-                        && (ground / s - (ground / s).round()).abs() * s < CUT + ROUNDING
+                        && (ground / s - (ground / s).round()).abs() * s
+                            < (CUT + ROUNDING).max(within)
                     {
                         continue; // on a level, to the millimetre: either sheet
                     }
@@ -821,7 +1175,7 @@ mod tests {
                         .interval()
                         .map_or(ground, |s| (ground / s).floor() * s);
                     assert!(
-                        (tops[0] - expect).abs() < 1e-4,
+                        (tops[0] - expect).abs() < within,
                         "{style:?} {p:?}: {} for {expect}",
                         tops[0]
                     );
@@ -832,12 +1186,13 @@ mod tests {
 
     #[test]
     fn every_face_is_seen_from_the_side_its_normal_points_to() {
-        let mut v = grid(1000.3);
+        let mut v = cut_ground(1000.3);
         let edits: Vec<ColumnEdit> = (0..v.columns * v.rows)
             .filter(|k| (k * 7919) % 5 == 0)
             .map(|k| ColumnEdit {
                 index: k,
                 runs: basil_core::voxels::painted(&v.runs[k as usize], (k % 4) as u8),
+                edges: v.edges.get(&k).copied().unwrap_or_default(),
             })
             .collect();
         assert!(v.edit(&edits));
@@ -894,37 +1249,36 @@ mod tests {
     }
 
     #[test]
-    fn a_bank_has_no_holes() {
+    fn a_bank_or_a_cut_has_no_holes() {
         let t = Terrain::from_fn([0.0, 0.0], 2.0, 11, 11, |_, _| 0.0);
-        let mut v = t.voxelized();
-        let edits: Vec<ColumnEdit> = (0..v.rows)
-            .flat_map(|j| (0..v.columns).map(move |i| (i, j)))
-            .filter(|&(i, j)| {
-                let [x, y] = v.center(i, j);
-                (x - 10.0).hypot(y - 10.0) < 6.0
-            })
-            .map(|(i, j)| ColumnEdit {
-                index: v.index(i, j) as u32,
-                runs: basil_core::voxels::with_top(v.column(i, j), v.top(i, j).unwrap() + 2000, 1),
+        let ring: Vec<[f64; 2]> = (0..48)
+            .map(|k| {
+                let a = f64::from(k) * std::f64::consts::TAU / 48.0;
+                [10.0 + 6.0 * a.cos(), 10.0 + 6.0 * a.sin()]
             })
             .collect();
-        assert!(v.edit(&edits));
-        for style in [GroundStyle::Smooth, CARD] {
-            let m = TerrainMesh::from_voxels(&v, style);
-            for k in 0..2000 {
-                let a = f64::from(k) * 2.399_963;
-                let out = DVec3::new(a.cos(), a.sin(), 0.0);
-                let z = 4.001 + 1.99 * (f64::from(k) * 0.618_034).fract();
-                let to = DVec3::new(10.0, 10.0, z) + out * 5.0;
-                let from = to + out * 20.0 + DVec3::Z * 14.0;
-                let (front, any) = first_faces(&m, from, to);
-                let (Some(front), Some(any)) = (front, any) else {
-                    panic!("{style:?}: a ray to {to} meets nothing");
-                };
-                assert!(
-                    (front - any).abs() < 1e-6,
-                    "{style:?}: a back face toward {to}"
-                );
+        let mut cut = t.voxelized();
+        shape(&mut cut, &ring, 2000, Rim::Cut, Some(1));
+        let mut bank = cut.clone();
+        bank.edges.clear();
+        for v in [bank, cut] {
+            for style in [GroundStyle::Smooth, CARD] {
+                let m = TerrainMesh::from_voxels(&v, style);
+                for k in 0..2000 {
+                    let a = f64::from(k) * 2.399_963;
+                    let out = DVec3::new(a.cos(), a.sin(), 0.0);
+                    let z = 4.001 + 1.99 * (f64::from(k) * 0.618_034).fract();
+                    let to = DVec3::new(10.0, 10.0, z) + out * 5.0;
+                    let from = to + out * 20.0 + DVec3::Z * 14.0;
+                    let (front, any) = first_faces(&m, from, to);
+                    let (Some(front), Some(any)) = (front, any) else {
+                        panic!("{style:?}: a ray to {to} meets nothing");
+                    };
+                    assert!(
+                        (front - any).abs() < 1e-6,
+                        "{style:?}: a back face toward {to}"
+                    );
+                }
             }
         }
     }
@@ -946,6 +1300,7 @@ mod tests {
             .map(|(i, j)| ColumnEdit {
                 index: v.index(i, j) as u32,
                 runs: basil_core::voxels::painted(v.column(i, j), grass),
+                edges: Outlines::default(),
             })
             .collect();
         assert!(v.edit(&edits));
@@ -978,7 +1333,11 @@ mod tests {
         let mut v = Voxels::from_height_field(&t, 0.5, default_materials(), 0);
         let k = v.index(20, 20) as u32;
         let runs = basil_core::voxels::painted(&v.runs[k as usize], grass);
-        assert!(v.edit(&[ColumnEdit { index: k, runs }]));
+        assert!(v.edit(&[ColumnEdit {
+            index: k,
+            runs,
+            edges: Outlines::default()
+        }]));
         let m = TerrainMesh::from_voxels(&v, GroundStyle::Smooth);
         assert!(
             m.chunks
@@ -1044,6 +1403,53 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_is_one_face_with_every_sheet_flush_in_it() {
+        // 1.3 m up from level ground, along a slanting line: in either style, whatever stands
+        // upright on it is on the line, and together it is exactly the face.
+        let square = [[4.2, 5.1], [14.9, 7.3], [13.1, 15.8], [3.0, 13.4]];
+        let mut v = Terrain::from_fn([0.0, 0.0], 2.0, 11, 11, |_, _| 3.0).voxelized();
+        shape(&mut v, &square, 1300, Rim::Cut, None);
+        let length: f64 = (0..4)
+            .map(|k| {
+                let (a, b) = (square[k], square[(k + 1) % 4]);
+                (a[0] - b[0]).hypot(a[1] - b[1])
+            })
+            .sum();
+        // (On card it is cut down to the last whole sheet.)
+        for (style, height) in [(GroundStyle::Smooth, 1.3), (CARD, 1.0)] {
+            let m = TerrainMesh::from_voxels(&v, style);
+            let mut area = 0.0;
+            for c in &m.chunks {
+                for tri in c.indices.as_chunks::<3>().0 {
+                    let v = tri.map(|i| c.vertices[i as usize]);
+                    let at = v.map(|v| glam::Vec3::from(v.pos).as_dvec3());
+                    let border = at
+                        .iter()
+                        .any(|p| p.x < 0.1 || p.y < 0.1 || p.x > 19.9 || p.y > 19.9);
+                    if v[0].normal[2] != 0.0 || border {
+                        continue;
+                    }
+                    area += (at[1] - at[0]).cross(at[2] - at[0]).length() / 2.0;
+                    for p in at {
+                        // (A sharp corner is cut short, within a column of it.)
+                        let corner = square.iter().any(|q| (p.x - q[0]).hypot(p.y - q[1]) < 0.8);
+                        let off = outline::distance(&square, [p.x, p.y]);
+                        assert!(
+                            off < 0.003 || corner,
+                            "{style:?}: {p} is {off} m off the line"
+                        );
+                    }
+                }
+            }
+            let share = area / (length * height);
+            assert!(
+                (0.97..=1.001).contains(&share),
+                "{style:?}: {share} of the face"
+            );
+        }
+    }
+
+    #[test]
     fn smooth_ground_shares_its_vertices_and_carries_its_colors() {
         let mut v = grid(0.0);
         let grass = 1;
@@ -1051,7 +1457,8 @@ mod tests {
         let runs = basil_core::voxels::painted(&v.runs[index], grass);
         assert!(v.edit(&[ColumnEdit {
             index: index as u32,
-            runs
+            runs,
+            edges: Outlines::default()
         }]));
         let m = TerrainMesh::from_voxels(&v, GroundStyle::Smooth);
         let at = |i: i64, j: i64| {
@@ -1093,6 +1500,7 @@ mod tests {
                 let edit = ColumnEdit {
                     index: v.index(i, j) as u32,
                     runs: moved_to(v.column(i, j), v.top(i, j).unwrap() + 700),
+                    edges: Outlines::default(),
                 };
                 let before = TerrainMesh::from_voxels(&v, style);
                 assert!(v.edit(std::slice::from_ref(&edit)));
@@ -1107,6 +1515,109 @@ mod tests {
                     "{i}, {j}: the same as building it all again"
                 );
             }
+            // A cut across a seam, and then its outline taken away again.
+            for (rim, by) in [(Some(Rim::Cut), 900), (None, 0)] {
+                let before = TerrainMesh::from_voxels(&v, style);
+                let was = v.clone();
+                match rim {
+                    Some(rim) => {
+                        let square = [[45.3, 45.2], [50.7, 45.9], [50.1, 51.8], [44.8, 50.6]];
+                        shape(&mut v, &square, by, rim, Some(2));
+                    }
+                    None => v.edges.clear(),
+                }
+                let edits: Vec<ColumnEdit> = (0..v.columns * v.rows)
+                    .filter(|k| {
+                        v.runs[*k as usize] != was.runs[*k as usize]
+                            || v.edges.get(k) != was.edges.get(k)
+                    })
+                    .map(|index| ColumnEdit {
+                        index,
+                        runs: Vec::new(),
+                        edges: Outlines::default(),
+                    })
+                    .collect();
+                let next = before.rebuilt(&v, v.region(&edits).unwrap());
+                assert_eq!(next, TerrainMesh::from_voxels(&v, style), "{rim:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_knows_how_far_everything_is_from_it() {
+        let flat = Terrain::from_fn([0.0, 0.0], 2.0, 11, 11, |_, _| 5.0);
+        let poly = [[5.3, 6.1], [14.2, 8.4], [12.4, 14.9], [3.9, 12.4]];
+        let mut v = flat.voxelized();
+        let edits: Vec<ColumnEdit> = (0..v.rows)
+            .flat_map(|j| (0..v.columns).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let p = v.center(i, j);
+                let away = outline::distance(&poly, p);
+                let inside = outline::contains(&poly, p);
+                ColumnEdit {
+                    index: v.index(i, j) as u32,
+                    runs: if inside {
+                        moved_to(v.column(i, j), v.top(i, j).unwrap() + 1000)
+                    } else {
+                        v.column(i, j).to_vec()
+                    },
+                    edges: Outlines {
+                        shape: Edge::new(if inside { away } else { -away }, Rim::Cut),
+                        paint: None,
+                    },
+                }
+            })
+            .collect();
+        assert!(v.edit(&edits));
+        for style in [GroundStyle::Smooth, CARD] {
+            let m = TerrainMesh::from_voxels(&v, style);
+            let mut beside = [0, 0];
+            for c in &m.chunks {
+                for tri in c.indices.as_chunks::<3>().0 {
+                    let v = tri.map(|i| c.vertices[i as usize]);
+                    let at = v.map(|v| glam::Vec3::from(v.pos).as_dvec3());
+                    let (e1, e2) = (at[1] - at[0], at[2] - at[0]);
+                    let area2 = e1.cross(e2).z;
+                    let middle = (at[0] + at[1] + at[2]) / 3.0;
+                    // (Outlines are cut short at a sharp corner, within a column of it.)
+                    let corner = poly
+                        .iter()
+                        .any(|p| (middle.x - p[0]).hypot(middle.y - p[1]) < 1.5);
+                    if v[0].normal[2] == 0.0 || area2 < 0.02 || corner {
+                        continue;
+                    }
+                    let real = outline::distance(&poly, [middle.x, middle.y]);
+                    if real < 0.005 {
+                        continue; // on the outline, to its precision
+                    }
+                    let above = outline::contains(&poly, [middle.x, middle.y]);
+                    // What the shader makes of it: the distance over how fast it grows.
+                    for (k, here) in [!above, above].into_iter().enumerate() {
+                        let n = v.map(|v| f64::from(v.near[k]));
+                        let (d1, d2) = (n[1] - n[0], n[2] - n[0]);
+                        let grows = ((d1 * e2.y - d2 * e1.y) / area2)
+                            .hypot((d2 * e1.x - d1 * e2.x) / area2);
+                        if grows < 1e-5 {
+                            assert!(!here || real > 0.4, "{style:?}: nothing beside {middle}");
+                            continue;
+                        }
+                        assert!(here, "{style:?}: {middle} is on the other side of the step");
+                        let shown = (n[0] + n[1] + n[2]) / 3.0 / grows;
+                        assert!(
+                            shown > real - 0.02,
+                            "{style:?} {middle}: {shown}, not {real}"
+                        );
+                        if n.iter().all(|n| *n < BESIDE - 1e-3) {
+                            assert!(
+                                shown < real + 0.02,
+                                "{style:?} {middle}: {shown}, not {real}"
+                            );
+                            beside[k] += 1;
+                        }
+                    }
+                }
+            }
+            assert!(beside.iter().all(|n| *n > 60), "{style:?}: {beside:?}");
         }
     }
 }

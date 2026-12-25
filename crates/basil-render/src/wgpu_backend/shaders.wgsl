@@ -395,10 +395,11 @@ fn fs_ground(in: GroundOut) -> @location(0) vec4<f32> {
 // ------------------------------------------------------------------ terrain
 
 // The site's ground, in one of two styles. Smooth: its surface in shaded relief, lit from the
-// north-west as maps are, with no lines on it. Card: an architect's site model, a sheet of card
-// for every level, each cut where the ground drops below it. Tops are flat; each step shows its
-// cut edge in shade with a crease where every sheet meets the next, and casts a soft shadow on
-// the sheet below it, so level changes read from any angle (straight down too).
+// north-west as maps are. Card: an architect's site model, a sheet of card for every level, each
+// cut where the ground drops below it. Tops are flat, and each step shows its cut edge in shade
+// with a crease where every sheet meets the next. In both, wherever the ground steps the rim of
+// the step is inked and the ground at its foot is in its shadow, so a change of level reads from
+// any angle: from uphill, where its face is out of sight, and straight down too.
 struct TerrainOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
@@ -406,9 +407,8 @@ struct TerrainOut {
     // Card: height above a multiple of the level interval (meters).
     @location(2) height: f32,
     @location(3) color: vec3<f32>,
-    // Height of the vertex (`pos.z`) and of the surface under it, relative to the mesh origin.
-    @location(4) z: f32,
-    @location(5) ground: f32,
+    // How far it is from the foot of a step up, and from the rim of a step down (meters in plan).
+    @location(4) near: vec2<f32>,
 };
 
 @vertex
@@ -416,7 +416,7 @@ fn vs_terrain(
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
-    @location(3) ground: f32,
+    @location(3) near: vec2<f32>,
 ) -> TerrainOut {
     var out: TerrainOut;
     let rel = pos + g.terrain_a.xyz;
@@ -425,8 +425,7 @@ fn vs_terrain(
     out.normal = normal;
     out.height = pos.z + g.terrain_b.y;
     out.color = color;
-    out.z = pos.z;
-    out.ground = ground;
+    out.near = near;
     return out;
 }
 
@@ -452,34 +451,32 @@ fn smooth_ground(n: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
     return color * shade;
 }
 
-/// The model's card: lit tops, shaded cut edges with a crease at every sheet, and the shadow
-/// each step casts on the sheet below it. Or smooth ground, whose cut edge at the border is
-/// shaded the same way.
+/// A top's color beside steps: in shadow at the foot of one, inked along the rim of one.
+fn beside_steps(near: vec2<f32>, color: vec3<f32>) -> vec3<f32> {
+    // How far each is in logical px, by how much it changes in one. Where it doesn't: nowhere near.
+    let change = fwidth(near) / g.target_info.w;
+    let px = select(near / max(change, vec2(1e-6)), vec2(1e3), change < vec2(1e-6));
+    let near_foot = 1.0 - clamp(px.x / 8.0, 0.0, 1.0);
+    let shadow = 0.36 * near_foot * near_foot;
+    let rim = 0.5 * (1.0 - smoothstep(0.6, 1.6, px.y));
+    return color * (1.0 - shadow) * (1.0 - rim);
+}
+
+/// The model's card: lit tops, and shaded cut edges with a crease at every sheet. Or smooth
+/// ground, whose cut edges are shaded the same way.
 fn terrain_drawing(in: TerrainOut) -> vec3<f32> {
     let n = normalize(in.normal);
     let card = srgb_to_linear(in.color);
     let interval = g.terrain_b.x;
-    let smooth_style = interval <= 0.0;
     // Lit from the north-west, as maps are: edges facing away from it darker.
     let light = normalize(vec3(-0.5, 0.5, 0.75));
     let lit = clamp(dot(n, light), 0.0, 1.0);
-    let edge = card * mix(0.6, 0.86, lit);
-    if (smooth_style) {
-        // Cut edges (and an overhang's underside) don't face up at all; the surface always does.
-        return select(smooth_ground(n, card), edge, n.z < 1e-4);
-    }
-    let side = 1.0 - smoothstep(0.3, 0.7, abs(n.z));
-    var c = mix(card, edge, side);
-    // Creases where the sheets of an edge meet.
-    let crease = lines_every(in.height, interval, 1.5) * side;
-    c = c * (1.0 - 0.45 * crease);
-    // On a top: how far (logical px) to the foot of the next step up, where the surface reaches
-    // the next level. The sheet darkens toward it, like card in the shadow of the one above.
-    let rise = max(in.z + interval - in.ground, 0.0);
-    let per_px = max(fwidth(in.ground), 1e-7) / g.target_info.w;
-    let shadow = (1.0 - smoothstep(0.0, 7.0, rise / per_px)) * (1.0 - side);
-    c = c * (1.0 - 0.28 * shadow);
-    return c;
+    let edge = card * mix(0.5, 0.8, lit);
+    // (Both ways are worked out everywhere, as derivatives must be.)
+    let creased = edge * (1.0 - 0.45 * lines_every(in.height, max(interval, 1e-3), 1.5));
+    let top = beside_steps(in.near, select(card, smooth_ground(n, card), interval <= 0.0));
+    // Cut edges (and an overhang's underside) don't face up at all; the surface always does.
+    return select(top, select(creased, edge, interval <= 0.0), n.z < 1e-4);
 }
 
 @fragment

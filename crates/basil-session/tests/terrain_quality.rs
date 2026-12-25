@@ -19,9 +19,9 @@ fn site() -> Terrain {
     t
 }
 
-/// The ground as it is drawn by default.
-fn drawn(t: &Terrain) -> TerrainMesh {
-    TerrainMesh::build(t, GroundStyle::default())
+/// The ground drawn smooth.
+fn smooth(t: &Terrain) -> TerrainMesh {
+    TerrainMesh::build(t, GroundStyle::Smooth)
 }
 
 /// The ground as a card model of 0.5 m sheets.
@@ -119,10 +119,10 @@ fn m1_heights_match_the_survey() {
     assert!(worst <= 0.0005 + 1e-9, "{worst} m off the survey");
 }
 
-/// M2: hard creases in the ground as it is drawn by default.
+/// M2: hard creases in the ground as it is drawn smooth.
 #[test]
-fn m2_the_ground_has_no_hard_creases() {
-    let m = drawn(&site());
+fn m2_smooth_ground_has_no_hard_creases() {
+    let m = smooth(&site());
     let (count, length) = creases(&m, 30.0);
     println!("M2 creases over 30°: {count} edges, {length:.0} m of them");
     assert_eq!(count, 0);
@@ -169,7 +169,8 @@ fn m3_card_outlines_follow_the_contours() {
     assert!(worst <= 0.005, "an outline strays {worst} m");
 }
 
-/// M4: the largest step between neighboring columns after one click of Raise on level ground.
+/// M4: the largest step between neighboring columns after one click of Raise on level ground, while
+/// it is drawn smooth (on card, a sheet with a clean edge is what is wanted).
 #[test]
 fn m4_a_dab_leaves_no_wall() {
     let mut s = Session::new();
@@ -190,6 +191,8 @@ fn m4_a_dab_leaves_no_wall() {
     ] {
         s.dispatch(&c).unwrap();
     }
+    let style = GroundStyle::Smooth;
+    s.perform(&Action::SetGroundStyle { style }).unwrap();
     s.perform(&Action::Brush {
         brush: BrushKind::Raise,
     })
@@ -243,7 +246,7 @@ fn m4_a_dab_leaves_no_wall() {
 fn m5_a_dab_is_drawn_in_time() {
     let t = site();
     let v = t.voxels.as_ref().unwrap();
-    for (name, build) in [("smooth", drawn as fn(&Terrain) -> _), ("card", card)] {
+    for (name, build) in [("smooth", smooth as fn(&Terrain) -> _), ("card", card)] {
         let whole = Instant::now();
         let m = build(&t);
         let whole = whole.elapsed().as_secs_f64() * 1000.0;

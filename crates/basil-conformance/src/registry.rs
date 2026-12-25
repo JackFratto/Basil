@@ -509,7 +509,7 @@ pub const INVARIANTS: &[Invariant] = &[
         "REN-019",
         Render,
         "ren_019_terrain_is_drawn_smooth_or_as_card",
-        "The terrain is drawn as its surface, smooth and without creases, or as a card model cut from that surface at a chosen interval: a flat sheet at every multiple of it the ground reaches, and wherever the ground crosses one a step, whose edge is shaded and whose shadow falls on the sheet below. Either way at the same elevations at survey-scale coordinates.",
+        "The terrain is drawn as a card model cut from its surface at a chosen interval: a flat sheet at every multiple of it the ground reaches, and wherever the ground crosses one a step, whose edge is shaded, whose rim is inked and whose shadow falls on the sheet below. Or as the surface itself, smooth and without creases except along outlines drawn on it. Either way ground cut along an outline is one upright face on that line, and elevations are the same at survey-scale coordinates.",
         "Contextualism: the land is read before the building on it, as a site model reads, and its levels must be the surveyed heights wherever the site is."
     ),
     inv!(

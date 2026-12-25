@@ -1,12 +1,12 @@
 //! Changing the site's ground, and how it is drawn.
 //!
 //! Every terrain tool's edits (the pads of [`crate::draw::terrain`] and the brushes of
-//! [`crate::brush`]) are gathered in a [`VoxelChange`]: it remembers each column's runs before
-//! its first change, becomes one undo step that puts back just those, and knows the
+//! [`crate::brush`]) are gathered in a [`VoxelChange`]: it remembers each column before its
+//! first change, becomes one undo step that puts back just those, and knows the
 //! [`Earthwork`] it took.
 
 use crate::{Session, describe};
-use basil_core::voxels::{self, ColumnEdit, Material, Run, Voxels};
+use basil_core::voxels::{self, ColumnEdit, Material, Outlines, Run, Voxels};
 use basil_core::{Command, EngineError, Terrain};
 use basil_render::{GroundStyle, TerrainMesh};
 use std::collections::BTreeMap;
@@ -72,8 +72,8 @@ enum Before {
 pub(crate) struct VoxelChange {
     label: String,
     terrain_before: Before,
-    /// Each changed column's runs before its first change.
-    before: BTreeMap<u32, Vec<Run>>,
+    /// Each changed column's runs and outlines before its first change.
+    before: BTreeMap<u32, (Vec<Run>, Outlines)>,
     /// The materials before this change added one, if it did.
     materials_before: Option<Vec<Material>>,
 }
@@ -82,7 +82,7 @@ impl VoxelChange {
     /// The ground moved so far, `v` being the ground now; none if its shape is as it was.
     pub(crate) fn earthwork(&self, v: &Voxels) -> Option<Earthwork> {
         let mut mm = [0i64; 2];
-        for (index, runs) in &self.before {
+        for (index, (runs, _)) in &self.before {
             let now = v.runs.get(*index as usize).map_or(0, |r| voxels::solid(r));
             let more = now - voxels::solid(runs);
             mm[usize::from(more > 0)] += more.abs();
@@ -91,12 +91,23 @@ impl VoxelChange {
         let [cut, fill] = mm.map(volume);
         (cut + fill > 0.0).then_some(Earthwork { cut, fill })
     }
+
+    /// Column `index` of `v` as it was before this change.
+    pub(crate) fn was<'a>(&'a self, v: &'a Voxels, index: u32) -> (&'a [Run], Outlines) {
+        match self.before.get(&index) {
+            Some((runs, edges)) => (runs, *edges),
+            None => (
+                v.runs.get(index as usize).map_or(&[], Vec::as_slice),
+                v.edges.get(&index).copied().unwrap_or_default(),
+            ),
+        }
+    }
 }
 
 impl Session {
     // ------------------------------------------------------------------ how it is drawn
 
-    /// How the ground is drawn: smooth at first.
+    /// How the ground is drawn: as a card model at first.
     pub fn ground_style(&self) -> GroundStyle {
         self.ground_style
     }
@@ -113,6 +124,8 @@ impl Session {
         }
         if style != self.ground_style {
             self.ground_style = style;
+            // (The tools work in whole sheets on card.)
+            self.outbox.changes.tool = true;
             self.build_ground();
             self.view_changed();
         }
@@ -219,6 +232,7 @@ impl Session {
                 v.runs
                     .get(e.index as usize)
                     .is_some_and(|r| *r != voxels::normalize(&e.runs))
+                    || v.edges.get(&e.index).copied().unwrap_or_default() != e.edges
             })
             .collect();
         if edits.is_empty() && materials.is_none() {
@@ -226,7 +240,12 @@ impl Session {
         }
         for e in &edits {
             if let Some(r) = v.runs.get(e.index as usize) {
-                change.before.entry(e.index).or_insert_with(|| r.clone());
+                change.before.entry(e.index).or_insert_with(|| {
+                    (
+                        r.clone(),
+                        v.edges.get(&e.index).copied().unwrap_or_default(),
+                    )
+                });
             }
         }
         if materials.is_some() && change.materials_before.is_none() {
@@ -271,6 +290,7 @@ impl Session {
                     .map(|&index| ColumnEdit {
                         index,
                         runs: v.runs[index as usize].clone(),
+                        edges: v.edges.get(&index).copied().unwrap_or_default(),
                     })
                     .collect();
                 let materials_after = change
@@ -280,7 +300,7 @@ impl Session {
                 let before = change
                     .before
                     .into_iter()
-                    .map(|(index, runs)| ColumnEdit { index, runs })
+                    .map(|(index, (runs, edges))| ColumnEdit { index, runs, edges })
                     .collect();
                 (
                     vec![Command::EditVoxels {

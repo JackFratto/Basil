@@ -28,8 +28,16 @@ const TERRAIN_TOOLS: [(&str, &str, &str); 6] = [
         "Paint",
         "Drag to paint the ground in the color chosen",
     ),
-    ("raise", "Raise", "Drag to build the ground up softly"),
-    ("lower", "Lower", "Drag to dig the ground down softly"),
+    (
+        "raise",
+        "Raise",
+        "Drag to build the ground up: a sheet of card at a time, or softly on smooth ground",
+    ),
+    (
+        "lower",
+        "Lower",
+        "Drag to dig the ground down: a sheet of card at a time, or softly on smooth ground",
+    ),
     ("smooth", "Smooth", "Drag to even out bumps and sharp edges"),
     (
         "flatten",
@@ -339,20 +347,25 @@ fn sync_brush(b: &basil_web::session::BrushState) {
         &basil_web::session::annotate::format_length(b.radius),
     );
     append(&bar, &[&title, &size]);
-    let keys = if let Some(strength) = b.strength_label() {
+    let strength = b.strength_label();
+    if let Some(strength) = &strength {
         let title = match b.kind {
             BrushKind::Raise | BrushKind::Lower => "Strength: how far each dab moves the ground",
             _ => "Strength: how much of the way each dab goes",
         };
-        let strength = with(create("span", "strength", &strength), &[("title", title)]);
+        let strength = with(create("span", "strength", strength), &[("title", title)]);
+        append(&bar, &[&strength]);
+    }
+    if b.kind != BrushKind::Paint {
         append(
             &bar,
             &[
-                &strength,
                 &create("span", "slope", ""),
                 &create("span", "earthwork", ""),
             ],
         );
+    }
+    let keys = if strength.is_some() {
         "[ ] size · Shift+[ ] strength · Esc stops"
     } else {
         "Drag over the ground · [ ] size · Esc stops"

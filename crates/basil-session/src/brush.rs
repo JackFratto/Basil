@@ -1,11 +1,15 @@
 //! Terrain brushes: drag over the ground to shape it under a round, soft brush, whose effect
-//! fades from its middle to nothing at its ring, so no edge is left behind.
+//! fades from its middle to nothing at its ring.
 //!
 //! - **Raise** and **Lower** move the ground by the brush's strength at its middle with every
 //!   dab: a click is one, and a drag leaves them close enough to overlap into an even ridge.
 //! - **Smooth** relaxes the ground toward the average around it.
 //! - **Flatten** pulls it toward the level where the stroke started.
 //! - **Paint** recolors it, up to the ring.
+//!
+//! While the ground is drawn as card, Raise, Lower and Flatten work as you would on the model: a
+//! stroke lays one more sheet over all of the ground it passes, takes one away, or cuts the ground
+//! level with the sheet where it started, with a clean edge along the ring.
 //!
 //! `[` and `]` change the brush's size, and with Shift its strength. A stroke is one undo step.
 //! The ground becomes columns at the first edit (the site's height field, to the millimetre),
@@ -15,7 +19,7 @@ use crate::ground::{Earthwork, VoxelChange, format_slope};
 use crate::{GizmoReadout, Session};
 use basil_core::input::PointerButton;
 use basil_core::sketch::{FlatTri, Inked, rgba};
-use basil_core::voxels::{self, ColumnEdit, Voxels};
+use basil_core::voxels::{self, ColumnEdit, EDGE_REACH, Edge, Outlines, Rim, Run, Voxels};
 use basil_core::{CameraObservation, EngineError, InputEvent, Vec3, Viewport};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -99,13 +103,17 @@ pub struct BrushState {
     pub stroking: bool,
     /// What Paint paints with (sRGB).
     pub color: [f32; 3],
+    /// It lays, takes away or cuts whole sheets of card.
+    pub sheets: bool,
 }
 
 impl BrushState {
-    /// "50 mm" a dab, or "50%" of the way; none for Paint, which has no strength.
+    /// "50 mm" a dab, or "50%" of the way; none for one without a strength: Paint, and those
+    /// that work in whole sheets.
     pub fn strength_label(&self) -> Option<String> {
         let (mm, percent) = self.strength;
         match self.kind {
+            _ if self.sheets => None,
             BrushKind::Paint => None,
             BrushKind::Raise | BrushKind::Lower => Some(format!("{mm} mm")),
             BrushKind::Smooth | BrushKind::Flatten => Some(format!("{percent}%")),
@@ -126,10 +134,20 @@ struct Stroke {
     /// The height of each column this stroke has moved (mm), finer than the ground keeps it, so
     /// that many gentle dabs add up exactly.
     heights: HashMap<u32, f64>,
-    /// The ground's height where it started (mm): what Flatten pulls toward.
+    /// The ground's height where it started (mm), or on card its sheet's: what Flatten pulls
+    /// toward.
     level: f64,
+    /// How far inside its outline each column near it is (meters; below zero, outside), for a
+    /// brush that leaves one ([`outlined`]).
+    inside: HashMap<u32, f64>,
     /// Where the last dab was.
     last: Vec3,
+}
+
+/// Whether a stroke of `kind` changes the ground the same all the way to its ring, and so leaves
+/// an outline, with the ground drawn as card (`card`) or not.
+fn outlined(kind: BrushKind, card: bool) -> bool {
+    kind == BrushKind::Paint || (card && kind != BrushKind::Smooth)
 }
 
 /// How much of the brush's effect there is `distance` from its middle: all of it there, easing
@@ -144,25 +162,36 @@ fn falloff(distance: f64, radius: f64) -> f64 {
 struct Touched {
     column: u32,
     row: u32,
+    distance: f64,
     weight: f64,
 }
 
-/// The columns whose middles are within `radius` of `p` (in plan).
-fn columns_near(v: &Voxels, p: Vec3, radius: f64) -> Vec<Touched> {
+/// The columns whose middles are within `radius` of the way from `a` to `b` (in plan).
+fn columns_near(v: &Voxels, a: Vec3, b: Vec3, radius: f64) -> Vec<Touched> {
     let s = v.size;
     let lo = |c: f64, o: f64| ((c - radius - o) / s).floor().max(0.0) as u32;
     let hi = |c: f64, o: f64, n: u32| (((c + radius - o) / s).floor().max(0.0) as u32).min(n - 1);
-    let (i0, i1) = (lo(p.x, v.origin[0]), hi(p.x, v.origin[0], v.columns));
-    let (j0, j1) = (lo(p.y, v.origin[1]), hi(p.y, v.origin[1], v.rows));
+    let (i0, i1) = (
+        lo(a.x.min(b.x), v.origin[0]),
+        hi(a.x.max(b.x), v.origin[0], v.columns),
+    );
+    let (j0, j1) = (
+        lo(a.y.min(b.y), v.origin[1]),
+        hi(a.y.max(b.y), v.origin[1], v.rows),
+    );
+    let way = (b - a).truncate();
+    let length2 = way.length_squared().max(1e-12);
     let mut out = Vec::new();
     for row in j0..=j1 {
         for column in i0..=i1 {
             let [x, y] = v.center(column, row);
-            let distance = (x - p.x).hypot(y - p.y);
+            let from = Vec3::new(x, y, 0.0).truncate() - a.truncate();
+            let distance = (from - way * (from.dot(way) / length2).clamp(0.0, 1.0)).length();
             if distance <= radius {
                 out.push(Touched {
                     column,
                     row,
+                    distance,
                     weight: falloff(distance, radius),
                 });
             }
@@ -263,6 +292,7 @@ impl Session {
                 .and_then(|p| self.engine.scene().terrain()?.slope_at(p.x, p.y)),
             stroking: b.stroke.is_some(),
             color: self.terrain_color,
+            sheets: b.kind != BrushKind::Paint && outlined(b.kind, self.sheet().is_some()),
         })
     }
 
@@ -322,26 +352,40 @@ impl Session {
                     Ok(c) => c,
                     Err(e) => return Some(Err(e)),
                 };
-                let level = self.voxels().map_or(0.0, |v| (p.z - v.origin[2]) * 1000.0);
+                let z = crate::draw::terrain::level_of(p.z, self.ground_style);
+                let level = self.voxels().map_or(0.0, |v| (z - v.origin[2]) * 1000.0);
                 if let Some(b) = &mut self.brush {
                     b.stroke = Some(Stroke {
                         change,
                         heights: HashMap::new(),
                         level,
+                        inside: HashMap::new(),
                         last: p,
                     });
                     b.at = Some(p);
                 }
                 self.outbox.changes.tool = true;
-                Some(self.dab(p))
+                Some(self.dab(p, p))
             }
             InputEvent::PointerMove { x, y, .. }
                 if self.brush.as_ref().is_some_and(|b| b.stroke.is_some()) =>
             {
                 let p = self.ground_point(x, y)?;
-                let last = self.brush.as_ref()?.stroke.as_ref()?.last;
+                let brush = self.brush.as_ref()?;
+                let (kind, last) = (brush.kind, brush.stroke.as_ref()?.last);
                 if let Some(b) = &mut self.brush {
                     b.at = Some(p);
+                }
+                if outlined(kind, self.sheet().is_some()) {
+                    // All the way along the drag, so the outline is as smooth as the drag is.
+                    if let Err(e) = self.dab(last, p) {
+                        return Some(Err(e));
+                    }
+                    if let Some(s) = self.brush.as_mut().and_then(|b| b.stroke.as_mut()) {
+                        s.last = p;
+                    }
+                    self.engine.request_redraw();
+                    return Some(Ok(()));
                 }
                 // Dabs exactly a third of the brush apart along the drag, however fast it is: at
                 // that spacing their falloffs add up to an even ridge.
@@ -351,7 +395,7 @@ impl Session {
                 let mut last = last;
                 for _ in 0..(length / step).floor() as usize {
                     last += way * (step / length);
-                    if let Err(e) = self.dab(last) {
+                    if let Err(e) = self.dab(last, last) {
                         return Some(Err(e));
                     }
                 }
@@ -410,9 +454,16 @@ impl Session {
         Some(&self.brush.as_ref()?.stroke.as_ref()?.change)
     }
 
-    /// One dab of the stroke, centered on `p`.
-    fn dab(&mut self, p: Vec3) -> Result<(), EngineError> {
+    /// The height of a sheet (mm), if the ground is drawn as card.
+    fn sheet(&self) -> Option<i32> {
+        let meters = self.ground_style.interval()?;
+        Some((meters * 1000.0).round() as i32)
+    }
+
+    /// One dab of the stroke, on the way from `from` to `p`.
+    fn dab(&mut self, from: Vec3, p: Vec3) -> Result<(), EngineError> {
         let radius = self.brush_radius;
+        let sheet = self.sheet();
         let (mm, percent) = BRUSH_STRENGTHS[self.brush_strength];
         let (step, pull) = (f64::from(mm), f64::from(percent) / 100.0);
         let paint = self.material_for(self.terrain_color);
@@ -426,16 +477,60 @@ impl Session {
         let mut edits = Vec::new();
         let mut materials = None;
         if let Some(v) = self.voxels() {
-            let near = columns_near(v, p, radius);
             let index = |i: u32, j: u32| v.index(i, j) as u32;
-            if kind == BrushKind::Paint {
+            if outlined(kind, sheet.is_some()) {
                 let (material, palette) = paint;
-                materials = palette;
-                edits.extend(near.iter().map(|t| ColumnEdit {
-                    index: index(t.column, t.row),
-                    runs: voxels::painted(v.column(t.column, t.row), material),
-                }));
+                if kind == BrushKind::Paint {
+                    materials = palette;
+                }
+                let change = |runs: &[Run]| {
+                    let top = runs.last().map_or(0, Run::top);
+                    match (kind, sheet.unwrap_or(0)) {
+                        (BrushKind::Raise, sheet) => voxels::moved_to(runs, top + sheet),
+                        (BrushKind::Lower, sheet) => voxels::moved_to(runs, top - sheet),
+                        (BrushKind::Flatten, _) => {
+                            voxels::moved_to(runs, stroke.level.round() as i32)
+                        }
+                        _ => voxels::painted(runs, material),
+                    }
+                };
+                for t in columns_near(v, from, p, radius + EDGE_REACH) {
+                    let index = index(t.column, t.row);
+                    let inside = stroke
+                        .inside
+                        .entry(index)
+                        .and_modify(|d| *d = d.max(radius - t.distance))
+                        .or_insert(radius - t.distance);
+                    let (runs, was) = stroke.change.was(v, index);
+                    // Inside, what was painted, or was cut before it was made level, is gone.
+                    let kept = |e: Option<Edge>, over: BrushKind| {
+                        e.filter(|_| *inside < 0.0 || kind != over)
+                    };
+                    let edges = if kind == BrushKind::Paint {
+                        let paint = Edge::new(*inside, Rim::Paint);
+                        Outlines {
+                            paint: Edge::nearer(paint, kept(was.paint, BrushKind::Paint)),
+                            ..was
+                        }
+                    } else {
+                        let shape = Edge::new(*inside, Rim::Cut);
+                        Outlines {
+                            shape: Edge::nearer(shape, kept(was.shape, BrushKind::Flatten)),
+                            ..was
+                        }
+                    };
+                    edits.push(ColumnEdit {
+                        index,
+                        runs: if *inside >= 0.0 {
+                            change(runs)
+                        } else {
+                            runs.to_vec()
+                        },
+                        edges,
+                    });
+                }
             } else {
+                let near = columns_near(v, p, p, radius);
                 let height = |i: u32, j: u32| {
                     stroke
                         .heights
@@ -467,9 +562,15 @@ impl Session {
                     .collect();
                 for (index, h) in moved {
                     stroke.heights.insert(index, h);
+                    let was = v.edges.get(&index).copied().unwrap_or_default();
                     edits.push(ColumnEdit {
                         index,
                         runs: voxels::moved_to(&v.runs[index as usize], h.round() as i32),
+                        // (Smooth takes the edge off whatever it passes.)
+                        edges: Outlines {
+                            shape: was.shape.filter(|_| kind != BrushKind::Smooth),
+                            ..was
+                        },
                     });
                 }
             }

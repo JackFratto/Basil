@@ -258,17 +258,21 @@ sets it as `data-theme` on the page, and `style.css` takes every color from that
 variables.
 
 **The site comes first** (contextualism, [vision](docs/vision.md)). The project stands on its
-terrain, which is drawn **smooth**, in shaded relief lit from the north-west as maps are, or as
-an architect's **card model** (REN-019): **File → Settings… → Ground**, with a sheet every 0.25,
-0.5, 1 or 2 m, remembered in the browser (`Session::set_ground_style`, or
+terrain, which is drawn as an architect's **card model**, a flat sheet for every level so that
+each change of level is a clear step, or **smooth**, in shaded relief lit from the north-west as
+maps are (REN-019): **File → Settings… → Ground**, with a sheet every 0.25, 0.5 (at first), 1 or
+2 m, remembered in the browser (`Session::set_ground_style`, or
 `{ type: "setGroundStyle", style: { type: "card", step: 500 } }`). Both are cut from one surface,
-so every edge of a sheet is a contour line of the ground. Each step up is in shade and casts a
-soft shadow on the sheet below, so levels read from any angle.
+so every edge of a sheet is a contour line of the ground. Each step's edge is in shade, its rim is
+inked and it casts a soft shadow on the sheet below, so levels read from any angle: from uphill,
+and from straight above.
 
 The survey's height field (`Terrain`, set with `Command::SetTerrain`; TER-001 to TER-003) becomes
 columns 0.5 m square at the first edit, their heights kept to the millimetre
 (`basil_core::Voxels`: runs of solid ground per column, each in one material, so overhangs are
-possible), with a 4 m base under them to dig into. Every terrain tool edits those columns
+possible), with a 4 m base under them to dig into. Columns beside something drawn also keep their
+distance to its outline, so a cut is one upright face along the curve drawn, and paint ends on it,
+not on the columns' square sides. Every terrain tool edits those columns
 (`Command::EditVoxels`, one undo step per edit), and an edit rebuilds only the chunks of the mesh
 it reaches. Clicking, zooming, orbiting and inserting land on the surface as drawn, and in Render
 mode the buildings' shadows fall on it as hatching. The sample site is neutral on purpose: a
@@ -450,15 +454,16 @@ any), then a tool.
 - **Pad:** level ground, its sides graded to meet the site. Click points for an outline, a smooth
   curve through them (Shift+click for a sharp corner, Backspace to take a point back), then click
   the first point again or press **Enter** to close it. Its level starts flush with the ground
-  where you began; move up to fill or down to cut, in steps of 0.1 m (whole sheets on a card
-  model; Alt: freely), and click. The bar sets the slope of its **sides**, from 1:1 to 1:4 or
-  vertical, and a line on the ground shows where they will end (`{ type: "drawTerrain" }`,
+  where you began; move up to fill or down to cut, in whole sheets of card (0.1 m on smooth
+  ground; Alt: freely), and click. The bar sets the slope of its **sides**, from 1:1 to 1:4 or
+  vertical (cut straight up and down), and a line on the ground shows where they will end (`{ type: "drawTerrain" }`,
   `{ type: "padSides", sides: "oneToThree" }`; with no site yet it makes one).
-- **Brushes:** drag over the ground; their effect fades to nothing at the ring. **Raise** and
-  **Lower** build it up or dig it down, 50 mm a dab at first. **Smooth** evens out bumps and sharp
-  edges, **Flatten** brings the ground to the level where the stroke started, and **Paint**
-  recolors it. `[` and `]` change a brush's size, and with Shift its strength
-  (`{ type: "brush", brush: "flatten" }`).
+- **Brushes:** drag over the ground. On the card model, **Raise** lays one more sheet over all a
+  stroke passes, **Lower** takes one away and **Flatten** cuts it level with the sheet where the
+  stroke started, each with a clean edge. On smooth ground they are soft, fading to nothing at the
+  ring: Raise and Lower move it 50 mm a dab at first. **Smooth** evens out bumps and sharp edges,
+  and **Paint** recolors the ground. `[` and `]` change a brush's size, and with Shift the strength
+  of a soft one (`{ type: "brush", brush: "flatten" }`).
 
 The bar says how steep the ground is under the brush, and what the last edit moved: its **cut**
 and **fill** in cubic meters (`Session::earthwork`). Each pad or stroke is one undo step, and

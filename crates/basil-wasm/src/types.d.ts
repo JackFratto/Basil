@@ -119,11 +119,21 @@ export type ColumnEdit = {
 /**
  * The column, `row * columns + column`.
  */
-index: number, runs: Array<Run>, };
+index: number, runs: Array<Run>, 
+/**
+ * The outlines it is near, if any.
+ */
+edges?: Outlines, };
 
 export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "restoreEntities", entities: Array<Entity>, missing: Array<EntityId>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "setRoute", id: EntityId, route: Route | null, } | { "type": "setConnectionTolerance", metres: number, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
 
 export type DragMode = "look" | "orbit" | "pan";
+
+export type Edge = { 
+/**
+ * How far it is (mm): above zero inside the outline, below zero outside it.
+ */
+distance: number, rim: Rim, };
 
 export type Edit = { id: EntityId, before: Pose, after: Pose, };
 
@@ -284,6 +294,16 @@ triangles: Array<[number, number, number]>, };
 
 export type Modifiers = { shift: boolean, ctrl: boolean, alt: boolean, meta: boolean, };
 
+export type Outlines = { 
+/**
+ * Of a [`Rim::Slope`] or a [`Rim::Cut`].
+ */
+shape?: Edge, 
+/**
+ * Of a [`Rim::Paint`].
+ */
+paint?: Edge, };
+
 export type Pose = { origin: [number, number, number], 
 /**
  * Unit quaternion `[x, y, z, w]`.
@@ -314,6 +334,8 @@ lag: number, };
 export type Projection = { "type": "perspective" } | { "type": "parallel", height: number, };
 
 export type Ray = { origin: [number, number, number], dir: [number, number, number], };
+
+export type Rim = "paint" | "slope" | "cut";
 
 export type Route = { start: RouteEnd, bends: [number, number, number][], end: RouteEnd, };
 
@@ -380,4 +402,8 @@ runs: Array<Array<Run>>,
 /**
  * Indexed by [`Run::material`].
  */
-materials: Array<Material>, };
+materials: Array<Material>, 
+/**
+ * The outlines near columns, `[column, distance, rim]` each.
+ */
+edges?: Array<[number, number, Rim]>, };

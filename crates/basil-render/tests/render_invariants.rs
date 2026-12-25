@@ -1075,11 +1075,11 @@ fn ren_019_terrain_is_drawn_smooth_or_as_card() {
     let above = DVec3::new(0.0, -1.0, 40.0);
     let far = DVec3::new(5.0e6, -5.0e6, 1000.0);
 
-    // Smooth, the default: a round hill in shaded relief. Along a line over it the shade changes
+    // Smooth: a round hill in shaded relief. Along a line over it the shade changes
     // gently, with no line or step anywhere, and its sides toward and away from the light differ.
     let hill = |x: f64, y: f64| 3.0 * (-(x * x + y * y) / 120.0).exp();
     let e = site(DVec3::ZERO, above, hill);
-    let img = draw_ground(&mut r, &e, GroundStyle::default());
+    let img = draw_ground(&mut r, &e, GroundStyle::Smooth);
     save("ren_019_smooth", &img, W, H);
     let (o, vp) = (e.observe(), e.viewport());
     let shade = |img: &[u8], x: f64, y: f64| {
@@ -1104,7 +1104,7 @@ fn ren_019_terrain_is_drawn_smooth_or_as_card() {
         toward > away + 20.0,
         "the relief reads: {toward} toward the light, {away} away"
     );
-    let smooth_far = draw_ground(&mut r, &site(far, above, hill), GroundStyle::default());
+    let smooth_far = draw_ground(&mut r, &site(far, above, hill), GroundStyle::Smooth);
     assert_images_match(&img, &smooth_far, "smooth ground at a 5e6 m offset");
 
     // Card: a plane rising 1 m in 10 to the east, seen from (almost) straight above: a sheet
@@ -1139,6 +1139,12 @@ fn ren_019_terrain_is_drawn_smooth_or_as_card() {
             foot + 8.0 < open,
             "the step up from {z} m shades the sheet below: {foot} vs {open}"
         );
+        // From up here the step's own edge is out of sight, and its rim is inked.
+        let rim = at(&img, x0 + 5.02, z + 0.5);
+        assert!(
+            rim + 25.0 < open,
+            "the rim of the sheet above {z} m: {rim} vs {open}"
+        );
     }
     // Sheets of another thickness: a step every 1 m of height is one every 10 m.
     let thick = draw_ground(&mut r, &e, GroundStyle::Card { step: 1000 });
@@ -1154,6 +1160,64 @@ fn ren_019_terrain_is_drawn_smooth_or_as_card() {
     let card_far = draw_ground(&mut r, &site(far, above, ramp), card);
     save("ren_019_card_model_far", &card_far, W, H);
     assert_images_match(&img, &card_far, "terrain at a 5e6 m offset");
+
+    // Cut along an outline, 1 m up from level ground: in either style one upright face, in shade
+    // from its foot to its rim, with the ground flat right up to it on both sides.
+    let level = |_: f64, _: f64| 0.0;
+    let mut e = site(DVec3::ZERO, DVec3::new(0.0, -16.0, 10.0), level);
+    let mut terrain = e.scene().terrain().cloned().unwrap();
+    let mut v = terrain.voxelized();
+    let square = [[-4.1, -4.1], [4.1, -4.1], [4.1, 4.1], [-4.1, 4.1]];
+    let edits: Vec<_> = (0..v.columns * v.rows)
+        .map(|index| {
+            let p = v.center(index % v.columns, index / v.columns);
+            let away = basil_core::outline::distance(&square, p);
+            let inside = basil_core::outline::contains(&square, p);
+            let runs = &v.runs[index as usize];
+            basil_core::ColumnEdit {
+                index,
+                runs: if inside {
+                    basil_core::voxels::moved_to(runs, v.mm(1.0))
+                } else {
+                    runs.clone()
+                },
+                edges: basil_core::Outlines {
+                    shape: basil_core::Edge::new(
+                        if inside { away } else { -away },
+                        basil_core::Rim::Cut,
+                    ),
+                    paint: None,
+                },
+            }
+        })
+        .collect();
+    assert!(v.edit(&edits));
+    terrain.voxels = Some(v);
+    e.dispatch(&Command::SetTerrain {
+        terrain: Some(terrain),
+    })
+    .unwrap();
+    let (o, vp) = (e.observe(), e.viewport());
+    for (name, style) in [("smooth", GroundStyle::Smooth), ("card", card)] {
+        let img = draw_ground(&mut r, &e, style);
+        save(&format!("ren_019_cut_{name}"), &img, W, H);
+        let px = |x: f64, y: f64, z: f64| {
+            let (sx, sy) = o.project_to_screen(DVec3::new(x, y, z), &vp).unwrap();
+            luminance(pixel(&img, W, sx.round() as u32, sy.round() as u32))
+        };
+        for x in [-3.0, -1.3, 0.4, 2.7] {
+            let (top, ground) = (px(x, 0.0, 1.0), px(x, -8.0, 0.0));
+            assert!((top - ground).abs() <= 2.0, "{name}: {top} vs {ground}");
+            for z in [0.25, 0.75] {
+                let face = px(x, -4.1, z);
+                assert!(face + 25.0 < top, "{name}: the face at {x}, {z}: {face}");
+            }
+            // Level right up to it: above its rim, and in front of its foot past its shadow.
+            let (above, before) = (px(x, -3.4, 1.0), px(x, -5.2, 0.0));
+            assert!((above - top).abs() <= 2.0, "{name}: {above} vs {top}");
+            assert!((before - top).abs() <= 2.0, "{name}: {before} vs {top}");
+        }
+    }
 }
 
 /// Ground raised and painted stands on the site in its material, its side in shade, in either
@@ -1173,6 +1237,7 @@ fn raised_ground_stands_on_the_site_in_its_material() {
         .map(|(i, j)| basil_core::ColumnEdit {
             index: v.index(i, j) as u32,
             runs: basil_core::voxels::with_top(v.column(i, j), v.top(i, j).unwrap() + 2000, grass),
+            edges: basil_core::Outlines::default(),
         })
         .collect();
     assert!(v.edit(&edits));

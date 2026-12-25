@@ -3630,51 +3630,58 @@ async fn axonometric_views_draw_vertical_edges_parallel() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn the_ground_is_smooth_or_a_card_model() {
-    // REN-019 end to end: the sample site loads with the project, drawn as its smooth surface,
-    // and File → Settings → Ground makes it sheets of card, shaded where they step down.
+    // REN-019 end to end: the sample site loads with the project, drawn as sheets of card, shaded
+    // where they step down, and File → Settings → Ground makes it a smooth surface.
     let page = open().await;
     page.frames(2).await;
     let card = basil_render::SITE_COLOR.map(|c| (c * 255.0).round() as i32);
-    // The share of the view that is flat card, and that is an edge of a sheet or its shadow:
-    // board-toned, but darker than any slope of this site is shaded.
-    let shares = |img: &[u8]| {
-        let px: Vec<[i32; 3]> = img
-            .chunks(4)
+    let pixels = |img: &[u8]| -> Vec<[i32; 3]> {
+        img.chunks(4)
             .map(|p| [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])])
-            .collect();
-        let near = |p: &[i32; 3], d: i32| (0..3).all(|i| (p[i] - card[i]).abs() <= d);
-        let shaded = |p: &[i32; 3]| {
-            let k = f64::from(p[0] + p[1] + p[2]) / f64::from(card[0] + card[1] + card[2]);
-            let toned = (0..3).all(|i| (f64::from(p[i]) - f64::from(card[i]) * k).abs() < 10.0);
-            toned && (0.55..0.93).contains(&k)
-        };
-        let n = px.len() as f64;
-        (
-            px.iter().filter(|p| near(p, 2)).count() as f64 / n,
-            px.iter().filter(|p| shaded(p)).count() as f64 / n,
-        )
+            .collect()
     };
-    assert_eq!(page.hook("groundStyle()").await, json!("smooth"));
+    // How bright a pixel is next to flat card, if it is board-toned.
+    let tone = |p: &[i32; 3]| {
+        let k = f64::from(p[0] + p[1] + p[2]) / f64::from(card[0] + card[1] + card[2]);
+        (0..3)
+            .all(|i| (f64::from(p[i]) - f64::from(card[i]) * k).abs() < 10.0)
+            .then_some(k)
+    };
+    assert_eq!(page.hook("groundStyle()").await, json!(500));
     let (_, _, img) = page.canvas_rgba().await;
-    let (_, smooth_steps) = shares(&img);
+    let on_card = pixels(&img);
     page.save_screenshot("site.png").await;
 
-    // Settings → Ground → Card model: sheets of 0.5 m, then of 1 m.
+    // Settings → Ground → Smooth, and card again, with sheets of 1 m.
     let steps_hidden = "return document.getElementById('ground-steps').hidden";
     page.click_css("#file").await;
     page.click_css("#settings").await;
+    assert_eq!(page.js(steps_hidden).await, json!(false));
+    page.click_css("[data-ground=smooth]").await;
+    assert_eq!(page.hook("groundStyle()").await, json!("smooth"));
     assert_eq!(page.js(steps_hidden).await, json!(true));
+    page.frames(3).await;
+    page.save_screenshot("site-smooth.png").await;
+    let (_, _, img) = page.canvas_rgba().await;
+    let on_smooth = pixels(&img);
     page.click_css("[data-ground=card]").await;
     assert_eq!(page.hook("groundStyle()").await, json!(500));
-    assert_eq!(page.js(steps_hidden).await, json!(false));
     page.frames(3).await;
     page.save_screenshot("settings.png").await;
-    let (_, _, img) = page.canvas_rgba().await;
-    let (flat, steps) = shares(&img);
+    // Much of the view is flat card, and the edges of sheets are dark where smooth ground isn't.
+    // (Compared pixel by pixel: the building has greys like theirs, but the same in both.)
+    assert_eq!(on_card.len(), on_smooth.len());
+    let n = on_card.len() as f64;
+    let is_flat = |p: &&[i32; 3]| (0..3).all(|i| (p[i] - card[i]).abs() <= 2);
+    let flat = on_card.iter().filter(is_flat).count() as f64 / n;
+    let is_edge = |(a, b): &(&[i32; 3], &[i32; 3])| {
+        tone(a).is_some_and(|a| (0.55..0.8).contains(&a) && tone(b).is_some_and(|b| b > a + 0.1))
+    };
+    let edges = on_card.iter().zip(&on_smooth).filter(is_edge).count() as f64 / n;
     assert!(flat > 0.15, "only {flat:.3} of the view is flat card");
     assert!(
-        steps > 0.005 && steps > smooth_steps * 2.0,
-        "{steps:.4} of the view is a step or its shadow, {smooth_steps:.4} of it smooth"
+        edges > 0.005,
+        "only {edges:.4} of the view is the edge of a sheet"
     );
     page.click_css("[data-ground-step='1000']").await;
     assert_eq!(page.hook("groundStyle()").await, json!(1000));
@@ -3759,8 +3766,8 @@ async fn draw_terrain_in_a_curve_and_raise_it() {
     page.frames(2).await;
     let top = page.hook("drawState()").await["point"][2].as_f64().unwrap();
     assert!(
-        top >= 0.5 && ((top * 10.0).round() - top * 10.0).abs() < 1e-6,
-        "steps of 0.1 m: {top}"
+        top >= 0.5 && ((top * 2.0).round() - top * 2.0).abs() < 1e-6,
+        "whole sheets of card: {top}"
     );
     page.save_screenshot("terrain-draw.png").await;
     let middle = (pts[0] + pts[2]) * 0.5;
@@ -3823,8 +3830,61 @@ async fn draw_terrain_in_a_curve_and_raise_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn on_card_raise_lays_a_sheet_a_stroke() {
+    let page = open().await;
+    page.click_css("#draw").await;
+    page.click_css("#draw-menu [data-terrain-tool=raise]").await;
+    let has = async |class: &str| {
+        let q = format!("return !!document.querySelector('#draw-hint .{class}')");
+        page.js(&q).await == json!(true)
+    };
+    assert!(!has("strength").await, "a sheet is a sheet");
+    let slab = page.pose("Roof slab").await;
+    let (cx, south) = (slab.origin.x, slab.origin.y - slab.size.y / 2.0);
+    let (a, b) = (
+        DVec3::new(cx - 5.0, south - 8.0, 0.0),
+        DVec3::new(cx + 5.0, south - 8.0, 0.0),
+    );
+    let ground = async |p: DVec3| {
+        let hook = format!("groundAt({}, {})", p.x, p.y);
+        page.hook(&hook).await.as_f64().unwrap()
+    };
+    let beside = a + DVec3::Y * 2.5;
+    let before = (ground(a).await, ground(b).await, ground(beside).await);
+    // Two strokes: two sheets. (The site's own heights are finer than the millimetre that ground
+    // is kept to once it is edited.)
+    let same = |a: f64, b: f64| (a - b).abs() < 0.001;
+    for sheets in [1.0, 2.0] {
+        let (sa, sb) = (page.screen_of_point(a).await, page.screen_of_point(b).await);
+        page.drag_canvas(sa, sb, false).await;
+        for (p, was) in [(a, before.0), (b, before.1)] {
+            let up = ground(p).await - was;
+            assert!(same(up, 0.5 * sheets), "{up} m, {sheets} sheets");
+        }
+        let up = ground(beside).await - before.2;
+        assert!(same(up, 0.0), "{up} m beyond the ring");
+    }
+    let moved = page.hook("earthwork()").await;
+    assert!(moved[1].as_f64().unwrap() > 20.0, "{moved}");
+    assert!(has("earthwork").await && has("slope").await);
+    page.press(ESCAPE).await;
+    page.frames(3).await;
+    page.save_screenshot("card-raise.png").await;
+    page.chord(&[CONTROL, "z"]).await;
+    page.chord(&[CONTROL, "z"]).await;
+    assert!(same(ground(a).await, before.0), "undone");
+    page.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
     let page = open().await;
+    // On smooth ground, where every brush is a soft one.
+    page.click_css("#file").await;
+    page.click_css("#settings").await;
+    page.click_css("[data-ground=smooth]").await;
+    page.press(ESCAPE).await;
     // Sand, then the Paint brush.
     page.click_css("#draw").await;
     page.click_css("#draw-menu [data-terrain-color=sand]").await;

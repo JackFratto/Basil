@@ -7,7 +7,7 @@
 use basil_core::camera::{CameraError, CameraLimits, CameraObservation, Projection};
 use basil_core::input::{DragMode, KeyBindings};
 use basil_core::manipulator::Edit;
-use basil_core::voxels::{ColumnEdit, Material, Run, Voxels};
+use basil_core::voxels::{ColumnEdit, Edge, Material, Outlines, Rim, Run, Voxels};
 use basil_core::*;
 use basil_render::{ColorBy, GroundStyle, Theme, ViewMode};
 use basil_session::{
@@ -34,6 +34,7 @@ fn render() -> String {
         ColumnEdit::decl(&cfg),
         Command::decl(&cfg),
         DragMode::decl(&cfg),
+        Edge::decl(&cfg),
         Edit::decl(&cfg),
         EngineError::decl(&cfg),
         Entity::decl(&cfg),
@@ -56,6 +57,7 @@ fn render() -> String {
         Material::decl(&cfg),
         MeshData::decl(&cfg),
         Modifiers::decl(&cfg),
+        Outlines::decl(&cfg),
         Pose::decl(&cfg),
         PropertyValue::decl(&cfg),
         MoveFrame::decl(&cfg),
@@ -65,6 +67,7 @@ fn render() -> String {
         Predecessor::decl(&cfg),
         Projection::decl(&cfg),
         Ray::decl(&cfg),
+        Rim::decl(&cfg),
         Route::decl(&cfg),
         RouteEnd::decl(&cfg),
         Run::decl(&cfg),

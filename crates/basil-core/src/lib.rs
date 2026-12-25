@@ -46,4 +46,4 @@ pub use scene::{
 };
 pub use terrain::Terrain;
 pub use time::{Lifespan, Timestamp};
-pub use voxels::{ColumnEdit, Material, Run, Voxels};
+pub use voxels::{ColumnEdit, Edge, Material, Outlines, Rim, Run, Voxels};
