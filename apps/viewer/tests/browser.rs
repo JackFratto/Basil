@@ -596,8 +596,7 @@ impl Page {
             "removing constraints keeps the date"
         );
         // Drag the node back five day cells, from March 9 to March 4.
-        self.hook("seqFocus('Service counter', 'Service counter')")
-            .await;
+        self.seq_focus(counter, counter).await;
         let at = self.seq_point(counter, "center").await;
         let day = self
             .driver
@@ -2243,6 +2242,14 @@ impl Page {
             .unwrap()
     }
 
+    /// Scroll the sequence to two elements, and wait until that is drawn. The browser skips what
+    /// is in the elements out of view (`content-visibility` in style.css), so until it draws them
+    /// again there is no link handle to press, and a press there grabs the element instead.
+    async fn seq_focus(&self, a: &str, b: &str) {
+        self.hook(&format!("seqFocus('{a}', '{b}')")).await;
+        self.frames(2).await;
+    }
+
     async fn seq_point(&self, name: &str, part: &str) -> (f64, f64) {
         let p = self.hook(&format!("seqPoint('{name}', '{part}')")).await;
         (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())
@@ -2460,8 +2467,7 @@ async fn sequence_editor_links_reschedules_and_unlinks() {
     // the day after the shaft.
     let shaft = start("Supply air shaft").await;
     assert!(start("Cold water riser").await < shaft);
-    page.hook("seqFocus('Supply air shaft', 'Cold water riser')")
-        .await;
+    page.seq_focus("Supply air shaft", "Cold water riser").await;
     let to = page.seq_point("Cold water riser", "center").await;
     let from = page.seq_point("Supply air shaft", "out").await;
     page.drag_client(from, to).await;
@@ -2481,7 +2487,7 @@ async fn sequence_editor_links_reschedules_and_unlinks() {
     );
 
     // A link that loops back is refused.
-    page.hook("seqFocus('Roof plant', 'Roof slab')").await;
+    page.seq_focus("Roof plant", "Roof slab").await;
     let to = page.seq_point("Roof slab", "center").await;
     let from = page.seq_point("Roof plant", "out").await;
     page.drag_client(from, to).await;
@@ -2490,7 +2496,7 @@ async fn sequence_editor_links_reschedules_and_unlinks() {
 
     // Dragging a node reschedules it, by whole days.
     let before = start("Roof plant").await;
-    page.hook("seqFocus('Roof plant', 'Roof plant')").await;
+    page.seq_focus("Roof plant", "Roof plant").await;
     let at = page.seq_point("Roof plant", "center").await;
     let day_px = page
         .js("return parseFloat(document.getElementById('seq-canvas').style.getPropertyValue('--day'))")
@@ -2509,8 +2515,7 @@ async fn sequence_editor_links_reschedules_and_unlinks() {
     // A taller drawer, for a look at the grid.
     page.js("document.getElementById('dock-bottom').style.height = '64%'; return 0")
         .await;
-    page.hook("seqFocus('Hot water riser', 'Supply air shaft')")
-        .await;
+    page.seq_focus("Hot water riser", "Supply air shaft").await;
     page.frames(3).await;
     page.save_screenshot("sequence-grid.png").await;
     page.close().await;
