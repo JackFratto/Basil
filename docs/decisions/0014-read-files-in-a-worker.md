@@ -1,6 +1,6 @@
 # 0014. Read files from other tools in a worker
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 
 ## Context

@@ -1,6 +1,6 @@
 # 0012. Meshes live in their entities, centered on the origin
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-21
 
 ## Context

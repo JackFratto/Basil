@@ -4,7 +4,7 @@
 - Owner: Nick with Claude
 - Epic: [IFC](../../backlog/ifc.md), with [MESH](../../backlog/mesh.md) (promises 1 and 6)
 - Links: [ADR 0009](../../decisions/0009-read-ifc-with-ifc-lite.md),
-  [ADR 0012](../../decisions/0012-meshes-in-entities.md) (proposed),
+  [ADR 0012](../../decisions/0012-meshes-in-entities.md) (accepted),
   [mesh plan](mesh-geometry.md), [roadmap](../../roadmap.md)
 
 ## Goal
