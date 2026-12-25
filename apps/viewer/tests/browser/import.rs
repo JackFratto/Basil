@@ -343,9 +343,7 @@ async fn the_view_orbits_while_a_large_file_is_read() {
     );
 
     page.reading_says("5000 elements").await;
-    page.frames(3).await;
-    let placing = page.longest_stall().await;
+    // How long the page then takes to place it depends on the computer. ADR 0014 has measurements.
     assert_eq!(page.count().await, 5_000);
-    assert!(placing < 2_000.0, "placing the model took {placing} ms");
     page.close().await;
 }

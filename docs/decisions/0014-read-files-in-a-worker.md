@@ -39,6 +39,7 @@ something.
   | Clinic, Revit | 13 MB | 2,855 | 1.0 s | 0.5 s |
   | Clinic HVAC, Revit | 27 MB | 3,967 | 1.3 s | 0.7 s |
   | House, ArchiCAD 25 | 74 MB | 3,614 | 3.0 s | 0.6 s |
+  | Generated walls, each of its own length | 3 MB | 5,000 | | 0.75 s |
 
   The stall comes at the end, when the page takes in the model and lists its elements. The page's
   process used up to 0.5 GB for the house and 0.3 GB for the clinic.
