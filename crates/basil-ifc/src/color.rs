@@ -1,6 +1,7 @@
 //! The colors a file gives its surfaces and materials.
 
-use ifc_lite_core::{DecodedEntity, EntityDecoder, EntityScanner};
+use crate::file::File;
+use ifc_lite_core::{DecodedEntity, EntityDecoder};
 use ifc_lite_geometry::SubMesh;
 use std::collections::{BTreeMap, HashMap};
 
@@ -21,28 +22,22 @@ pub struct Colors {
 }
 
 impl Colors {
-    pub fn new(bytes: &[u8], decoder: &mut EntityDecoder<'_>) -> Colors {
+    pub fn new(file: &File<'_>, decoder: &mut EntityDecoder<'_>) -> Colors {
         let mut colors = Colors::default();
         let mut materials = Materials::default();
         let mut uses = Vec::new();
         let mut types = Vec::new();
-        let mut scanner = EntityScanner::new(bytes);
-        while let Some((_, keyword, start, end)) = scanner.next_entity() {
-            let keyword = keyword.to_ascii_uppercase();
-            if !matches!(
-                keyword.as_str(),
-                "IFCSTYLEDITEM"
-                    | "IFCMATERIALDEFINITIONREPRESENTATION"
-                    | "IFCRELASSOCIATESMATERIAL"
-                    | "IFCRELDEFINESBYTYPE"
-            ) {
-                continue;
-            }
+        for (_, class, record) in file.links(&[
+            "IFCSTYLEDITEM",
+            "IFCMATERIALDEFINITIONREPRESENTATION",
+            "IFCRELASSOCIATESMATERIAL",
+            "IFCRELDEFINESBYTYPE",
+        ]) {
             // A style that can't be read costs a color, not the part.
-            let Ok(entity) = decoder.decode_at_uncached(start, end) else {
+            let Ok(entity) = record else {
                 continue;
             };
-            match keyword.as_str() {
+            match class {
                 "IFCSTYLEDITEM" => {
                     // Without an item, it is the style of a material.
                     if let Some(item) = entity.get_ref(0)
@@ -87,21 +82,28 @@ impl Colors {
         colors
     }
 
-    /// The color with the most surface in a product's pieces, or its material's if they have none.
-    pub fn largest(&self, product: u32, pieces: &[SubMesh]) -> Option<Color> {
+    /// The color of a product's material, or of its type's.
+    pub fn of_material(&self, product: u32) -> Option<Color> {
+        self.products.get(&product).copied()
+    }
+
+    /// The color of an item in a shape.
+    pub fn of_item(&self, item: u32) -> Option<Color> {
+        self.items.get(&item).copied()
+    }
+
+    /// The color with the most surface in a shape's pieces, if that surface has one.
+    pub fn largest(&self, pieces: &[SubMesh]) -> Option<Color> {
         let mut areas: Vec<(Option<Color>, f64)> = Vec::new();
         for piece in pieces {
-            let color = self.items.get(&piece.geometry_id).copied();
+            let color = self.of_item(piece.geometry_id);
             let area = area(piece);
             match areas.iter_mut().find(|(c, _)| *c == color) {
                 Some((_, total)) => *total += area,
                 None => areas.push((color, area)),
             }
         }
-        let largest = areas.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
-        largest
-            .and_then(|(color, _)| color)
-            .or_else(|| self.products.get(&product).copied())
+        areas.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?.0
     }
 }
 

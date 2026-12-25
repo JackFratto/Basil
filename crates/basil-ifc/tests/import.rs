@@ -3,9 +3,12 @@
 
 #![expect(clippy::panic, reason = "a panic is a failed test")]
 
-use basil_core::{Entity, Geometry, ImportedModel, PropertyValue, Ray, Timestamp, Vec3, props};
+use basil_core::{
+    Entity, Geometry, ImportedModel, Mesh, PropertyValue, Ray, Timestamp, Vec3, props,
+};
 use basil_ifc::{IfcError, import};
 use glam::DQuat;
+use std::fmt::Write;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
@@ -263,4 +266,253 @@ fn a_material_list_that_names_itself_still_gives_its_color() {
         );
     let model = read(looped.as_bytes());
     assert_eq!(element(&model, "Column 1").color, [0.7, 0.7, 0.65]);
+}
+
+/// How a file says where a wall's opening is.
+#[derive(Clone, Copy, Debug)]
+enum Placed {
+    InTheWall,
+    InTheStorey,
+    /// It has no place, and its shape is in the building's coordinates.
+    Nowhere,
+}
+
+/// A 4 × 0.2 × 3 m wall whose middle is at (`x`, 0) m, turned by `turn` radians, with a window
+/// opening 1.2 m wide and 1 m high. The opening's middle is `along` meters from the wall's, and its
+/// sill is at 0.9 m.
+#[derive(Clone, Copy)]
+struct WallWithWindow {
+    x: f64,
+    turn: f64,
+    along: f64,
+}
+
+/// A file with `walls` in it: "Wall 1" and so on. `more` is added to its records. The solid of
+/// wall `n` is record `n25`.
+fn file_of(walls: &[WallWithWindow], placed: Placed, more: &str) -> String {
+    let mut data = String::from(
+        "#1=IFCCARTESIANPOINT((0.,0.,0.));\n#2=IFCAXIS2PLACEMENT3D(#1,$,$);\n\
+         #3=IFCDIRECTION((0.,0.,1.));\n\
+         #4=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,0.00001,#2,$);\n\
+         #5=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);\n#6=IFCUNITASSIGNMENT((#5));\n\
+         #7=IFCPROJECT('0Walls0000000000000001',$,'Walls',$,$,$,$,(#4),#6);\n\
+         #9=IFCDIRECTION((1.,0.,0.));\n#10=IFCLOCALPLACEMENT($,#2);\n",
+    );
+    for (i, WallWithWindow { x, turn, along }) in walls.iter().enumerate() {
+        let n = i + 1;
+        let (cos, sin) = (turn.cos(), turn.sin());
+        let in_wall = format!("{along:.12},0.,0.9");
+        let in_world = format!("{:.12},{:.12},0.9", x + along * cos, along * sin);
+        let turned = format!("#{n}21");
+        // Where the opening is and faces, what that is in, the axes of its solid and its place.
+        let (at, toward, within, solid, place) = match placed {
+            Placed::InTheWall => (
+                in_wall,
+                "#9",
+                format!("#{n}23"),
+                "#2".into(),
+                format!("#{n}42"),
+            ),
+            Placed::InTheStorey => (
+                in_world,
+                &*turned,
+                "#10".into(),
+                "#2".into(),
+                format!("#{n}42"),
+            ),
+            Placed::Nowhere => (
+                in_world,
+                &*turned,
+                "#10".into(),
+                format!("#{n}41"),
+                "$".into(),
+            ),
+        };
+        let _ = write!(
+            data,
+            "#{n}20=IFCCARTESIANPOINT(({x:.12},0.,0.));\n\
+             #{n}21=IFCDIRECTION(({cos:.15},{sin:.15},0.));\n\
+             #{n}22=IFCAXIS2PLACEMENT3D(#{n}20,#3,#{n}21);\n\
+             #{n}23=IFCLOCALPLACEMENT(#10,#{n}22);\n\
+             #{n}24=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4.,0.2);\n\
+             #{n}25=IFCEXTRUDEDAREASOLID(#{n}24,#2,#3,3.);\n\
+             #{n}26=IFCSHAPEREPRESENTATION(#4,'Body','SweptSolid',(#{n}25));\n\
+             #{n}27=IFCPRODUCTDEFINITIONSHAPE($,$,(#{n}26));\n\
+             #{n}28=IFCWALL('0Walls{n:013}100',$,'Wall {n}',$,$,#{n}23,#{n}27,$,$);\n\
+             #{n}40=IFCCARTESIANPOINT(({at}));\n\
+             #{n}41=IFCAXIS2PLACEMENT3D(#{n}40,#3,{toward});\n\
+             #{n}42=IFCLOCALPLACEMENT({within},#{n}41);\n\
+             #{n}43=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,1.2,0.4);\n\
+             #{n}44=IFCEXTRUDEDAREASOLID(#{n}43,{solid},#3,1.);\n\
+             #{n}45=IFCSHAPEREPRESENTATION(#4,'Body','SweptSolid',(#{n}44));\n\
+             #{n}46=IFCPRODUCTDEFINITIONSHAPE($,$,(#{n}45));\n\
+             #{n}47=IFCOPENINGELEMENT('0Walls{n:013}200',$,$,$,$,{place},#{n}46,$,$);\n\
+             #{n}48=IFCRELVOIDSELEMENT('0Walls{n:013}300',$,$,$,#{n}28,#{n}47);\n",
+        );
+    }
+    format!(
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+         FILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('IFC4'));\nENDSEC;\n\
+         DATA;\n{data}{more}ENDSEC;\nEND-ISO-10303-21;\n"
+    )
+}
+
+/// `count` walls that are the same but for where they are and how far they are turned.
+fn repeated(count: u32) -> Vec<WallWithWindow> {
+    (0..count)
+        .map(f64::from)
+        .map(|i| WallWithWindow {
+            x: i * 7.31,
+            turn: i * 0.7,
+            along: 0.8,
+        })
+        .collect()
+}
+
+/// Each of `walls` has its size, is where it should be and has a hole where its window goes, and
+/// nowhere else.
+#[track_caller]
+fn assert_windows(model: &ImportedModel, walls: &[WallWithWindow]) {
+    assert_eq!(model.entities.len(), walls.len(), "{:?}", model.report);
+    assert!(model.report.incomplete.is_empty(), "{:?}", model.report);
+    for (wall, WallWithWindow { x, turn, along }) in model.entities.iter().zip(walls) {
+        assert_near(wall.size(), Vec3::new(4.0, 0.2, 3.0));
+        assert_near(wall.origin, Vec3::new(*x, 0.0, 1.5));
+        let turn = DQuat::from_rotation_z(*turn);
+        assert!(
+            wall.rotation.angle_between(turn) < 1e-6,
+            "{} is turned",
+            wall.name
+        );
+        let filled = |along: f64, up: f64| {
+            let from = Vec3::new(*x, 0.0, up) + turn * Vec3::new(along, -3.0, 0.0);
+            let ray = Ray::new(from, turn * Vec3::Y);
+            wall.intersect_ray(&ray).is_some()
+        };
+        // 2 cm inside the edges of the hole, and 2 cm outside them.
+        for (dx, dz) in [(-0.58, 0.02), (0.58, 0.98), (0.0, 0.5)] {
+            assert!(!filled(along + dx, 0.9 + dz), "{} has no window", wall.name);
+        }
+        for (dx, dz) in [(-0.62, 0.5), (0.62, 0.5), (0.0, -0.02), (0.0, 1.02)] {
+            assert!(filled(along + dx, 0.9 + dz), "{} lacks a piece", wall.name);
+        }
+    }
+}
+
+fn mesh(entity: &Entity) -> &Mesh {
+    match &entity.geometry {
+        Geometry::Mesh(mesh) => mesh,
+        Geometry::Box { .. } => panic!("{} is a box", entity.name),
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn walls_that_repeat_share_a_shape_however_they_are_turned() {
+    let walls = repeated(20);
+    let model = read(file_of(&walls, Placed::InTheWall, "").as_bytes());
+    assert_windows(&model, &walls);
+    let first = mesh(&model.entities[0]);
+    for wall in &model.entities {
+        assert!(mesh(wall).shares_data_with(first), "{} differs", wall.name);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn an_opening_is_cut_wherever_the_file_places_it_from() {
+    let walls = repeated(5);
+    let model = |placed| read(file_of(&walls, placed, "").as_bytes());
+    assert_windows(&model(Placed::InTheWall), &walls);
+    assert_windows(&model(Placed::InTheStorey), &walls);
+    assert_windows(&model(Placed::Nowhere), &walls);
+}
+
+/// `file`, on a site 300 m east, 200 m north and 10 m up from where it was, and turned.
+fn on_a_site(file: &str) -> String {
+    file.replace(
+        "#10=IFCLOCALPLACEMENT($,#2);",
+        "#80=IFCCARTESIANPOINT((300.,200.,10.));\n#81=IFCDIRECTION((0.8,0.6,0.));\n\
+         #82=IFCAXIS2PLACEMENT3D(#80,#3,#81);\n#10=IFCLOCALPLACEMENT($,#82);\n\
+         #83=IFCSITE('0Walls0000000000000002',$,'Site',$,$,#10,$,$,$,$,$,$,$,$);",
+    )
+}
+
+/// Each part of `on_site` has the size of the one in `plain`, and is where the site puts it.
+#[track_caller]
+fn assert_moved_with_the_site(on_site: &ImportedModel, plain: &ImportedModel) {
+    let turn = DQuat::from_rotation_z(0.6f64.atan2(0.8));
+    assert_eq!(on_site.entities.len(), plain.entities.len());
+    for (moved, plain) in on_site.entities.iter().zip(&plain.entities) {
+        assert_near(moved.size(), plain.size());
+        let place = Vec3::new(300.0, 200.0, 10.0) + turn * plain.origin;
+        assert_near(moved.origin, place);
+        assert!(moved.rotation.angle_between(turn * plain.rotation) < 1e-6);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_building_turned_on_its_site_has_the_same_shapes() {
+    let walls = repeated(5);
+    for placed in [Placed::InTheWall, Placed::InTheStorey] {
+        let file = file_of(&walls, placed, "");
+        let plain = read(file.as_bytes());
+        assert_windows(&plain, &walls);
+        let on_site = read(on_a_site(&file).as_bytes());
+        assert_moved_with_the_site(&on_site, &plain);
+        for (moved, plain) in on_site.entities.iter().zip(&plain.entities) {
+            assert_eq!(mesh(moved), mesh(plain), "{} {placed:?}", moved.name);
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_wall_with_an_opening_that_is_not_in_the_file_stays_in_its_place() {
+    let missing = "#90=IFCRELVOIDSELEMENT('0Walls0000000000000003',$,$,$,#228,#999);\n";
+    let file = file_of(&repeated(3), Placed::InTheWall, missing);
+    let plain = read(file_of(&repeated(3), Placed::InTheWall, "").as_bytes());
+    assert_moved_with_the_site(&read(on_a_site(&file).as_bytes()), &plain);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn walls_that_differ_in_one_thing_keep_it() {
+    // The same wall three times, but the window of the second is elsewhere.
+    let mut walls = repeated(3);
+    walls[1].along = -0.8;
+    // The first two are red, and the third is blue.
+    let colors = "#60=IFCCOLOURRGB($,1.,0.,0.);\n#61=IFCSURFACESTYLESHADING(#60,0.);\n\
+         #62=IFCSURFACESTYLE($,.BOTH.,(#61));\n#63=IFCSTYLEDITEM(#125,(#62),$);\n\
+         #64=IFCSTYLEDITEM(#225,(#62),$);\n\
+         #70=IFCCOLOURRGB($,0.,0.,1.);\n#71=IFCSURFACESTYLESHADING(#70,0.);\n\
+         #72=IFCSURFACESTYLE($,.BOTH.,(#71));\n#73=IFCSTYLEDITEM(#325,(#72),$);\n";
+    let model = read(file_of(&walls, Placed::InTheWall, colors).as_bytes());
+    assert_windows(&model, &walls);
+    let [one, two, three] = &model.entities[..] else {
+        panic!("there are three walls")
+    };
+    assert!(mesh(one).shares_data_with(mesh(three)));
+    assert!(!mesh(one).shares_data_with(mesh(two)));
+    let (red, blue) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    assert_eq!([one.color, two.color, three.color], [red, red, blue]);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn every_wall_with_the_same_problem_is_reported() {
+    let file = file_of(&repeated(3), Placed::InTheWall, "");
+    for (what, from, to) in [
+        (
+            "no profile",
+            "44=IFCEXTRUDEDAREASOLID(#",
+            "44=IFCEXTRUDEDAREASOLID(#9",
+        ),
+        ("a profile with no width", ",1.2,0.4);", ",$,0.4);"),
+    ] {
+        let model = read(file.replace(from, to).as_bytes());
+        let incomplete: Vec<_> = model.report.incomplete.iter().map(|p| &p.name).collect();
+        assert_eq!(incomplete, ["Wall 1", "Wall 2", "Wall 3"], "{what}");
+    }
 }

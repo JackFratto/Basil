@@ -115,6 +115,14 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 
+# Reading IFC is slow, so it is built for speed: 10 to 20% faster in Chrome, for 0.2 MB more to
+# download (compressed).
+[profile.release.package.ifc-lite-core]
+opt-level = 3
+
+[profile.release.package.ifc-lite-geometry]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 2
 # No debug info for dependencies: nobody steps through wgpu or gpui, and on macOS (split debug

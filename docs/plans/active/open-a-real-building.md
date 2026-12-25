@@ -91,12 +91,33 @@ tree already uses, on a Ryzen 7 9700X.
 - **Nested parts already work.** `spatial_structure` puts a roof's slabs in the same group as the
   roof.
 
-- **The whole import costs what its shapes do.** Measured on 2026-12-24 after step 4, natively on the
-  same computer: 1.8 s for 5,000 walls with a window opening each, and 7.5 s for 20,000. All 18
-  building and infrastructure files in buildingSMART's Simple-Scene samples import in 30 ms or less
-  each, with every product accounted for and none failed.
+- **All 18 building and infrastructure files in buildingSMART's Simple-Scene samples import** in
+  30 ms or less each, with every product accounted for and none failed.
+- **Real exports import in 0.2 to 1.4 s.** Measured on 2026-12-24 on the same computer, before and
+  after the reader was made faster:
 
-Real exports were not tested. We have none until [USR-02](../../backlog/users.md).
+  | File | Size | Elements | Before | Now | In Chrome, before | Now |
+  |---|---|---|---|---|---|---|
+  | Office, ArchiCAD 22 | 12 MB | 2,243 | 2.3 s | 0.9 s | 3.2 s | 1.2 s |
+  | Clinic, Revit | 13 MB | 2,855 | 0.5 s | 0.3 s | 0.7 s | 0.4 s |
+  | Clinic structure, Revit | 19 MB | 1,078 | 0.5 s | 0.2 s | | |
+  | Clinic HVAC, Revit | 27 MB | 3,967 | 0.9 s | 0.6 s | 1.0 s | 0.6 s |
+  | House, ArchiCAD 25 | 74 MB | 3,614 | 2.2 s | 1.4 s | 2.8 s | 1.7 s |
+  | 5,000 generated walls | 5 MB | 5,000 | 1.9 s | 0.1 s | | |
+  | 20,000 generated walls | 19 MB | 20,000 | 7.5 s | 0.4 s | | |
+
+  It now goes through the file once, reads each part in its own axes, where openings are quick to
+  cut, and reads parts that say the same only once. The first five files are from buildingSMART's
+  [Community Sample Test Files](https://github.com/buildingsmart-community/Community-Sample-Test-Files)
+  (IFC2X3, CC BY 4.0) and aren't in this repository: `1807_EP_AR_v18` (© Esplan), the Medical-Dental
+  Clinic (BSI, 2020) and `Molio_with_URIs`. A new reader can be compared with an old one on them.
+- **What the real files showed.** Every product is accounted for. Three things to handle in step 6:
+  - The house has 91 walls with a centre line and no body. They count as failed, and should count as
+    without a shape.
+  - Two parts are reported as incomplete in the geometry library's own words, which mean nothing to
+    an architect.
+  - Revit winds some faces of ceilings, roofs and joists backwards. Basil draws both sides of a
+    solid mesh, but only one of a ghost.
 
 ### Approaches to reading a large file
 
@@ -185,7 +206,8 @@ Each step is at least one commit that passes `cargo xtask lint` and the native t
    the second invariant (SAVE-001), and a committed version 1 file.
 6. **Open and import (IFC-07, IFC-09).** The worker, and **Open…** and **Import…** in the File
    menu, with progress, Cancel, and a summary such as "214 elements · 3 without a shape · 1
-   couldn't be read". Spaces start hidden. Test: "done when" 1 to 5 in Chrome.
+   couldn't be read". Spaces start hidden. Fix what the real files showed (Research). Test: "done
+   when" 1 to 5 in Chrome.
 7. **Keep the location (SITE-02, IFC-08).** `Command::SetLocation`, saved and undoable, with its
    fields in the panel. Test: a known point of the sample house converts to its survey
    coordinates within 1 mm.
@@ -217,9 +239,9 @@ request.
 
 ## Risks and open questions
 
-- **No real exports yet.** Synthetic files won't show what Revit and ArchiCAD get wrong. One real
-  file before step 4 would be worth more than any test here. Without one, the pull request says
-  that promise 1 is untested on real work.
+- **No export from a studio we know yet** ([USR-02](../../backlog/users.md)). The published ones
+  above are IFC2X3 from Revit and ArchiCAD. None is a recent IFC4 export, or two versions of one
+  building, which part 2 needs.
 - **GlobalIds can change** when a phase is added in Revit
   ([finding 13](../../research/2026-12-market-fit-desk-evidence.md)). The half-match warning
   catches the worst case. Matching by shape is later work.
