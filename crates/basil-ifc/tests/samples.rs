@@ -77,6 +77,21 @@ fn groups_walls_by_storey_in_metres_before_tessellation() {
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_group_without_a_name_says_what_it_is() {
+    let text = str::from_utf8(TWO_STOREYS).expect("the sample is text");
+    for blank in ["''", "' '", "$"] {
+        let file = text
+            .replace("'Courtyard'", blank)
+            .replace("'Studio'", blank)
+            .replace("'Ground'", blank);
+        let tree = spatial_structure(file.as_bytes()).expect("a name isn't needed");
+        let names: Vec<_> = tree.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Site", "Building", "Storey", "Upper"], "{blank}");
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn walks_through_spaces_without_creating_room_groups() {
     for bytes in [IFC2X3, IFC4, IFC4X3] {
         let tree = spatial_structure(bytes).expect("the sample house is valid");

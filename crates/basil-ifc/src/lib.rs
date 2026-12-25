@@ -5,6 +5,7 @@
 //! every public type here is Basil's own, so an ifc-lite upgrade stays inside this crate.
 
 mod color;
+mod faces;
 mod file;
 mod import;
 mod properties;
@@ -289,20 +290,16 @@ fn build_tree(
     while let Some((id, parent)) = pending.pop() {
         let node = nodes.remove(&id).expect("each product has one parent");
         let group = match node.kind {
-            Some(kind) if populated.contains(&id) => Some(
-                tree.push_group(SpatialGroup {
-                    kind,
-                    global_id: Some(node.product.global_id.clone()),
-                    name: node
-                        .product
-                        .name
-                        .as_ref()
-                        .unwrap_or(&node.product.class)
-                        .clone(),
-                    parent,
-                    elevation_m: node.elevation_m,
-                }),
-            ),
+            Some(kind) if populated.contains(&id) => Some(tree.push_group(SpatialGroup {
+                kind,
+                global_id: Some(node.product.global_id.clone()),
+                name: match &node.product.name {
+                    Some(name) if !name.trim().is_empty() => name.clone(),
+                    _ => format!("{kind:?}"),
+                },
+                parent,
+                elevation_m: node.elevation_m,
+            })),
             Some(_) => parent, // Empty branch, still visited to check for cycles.
             None => {
                 let index = match parent {

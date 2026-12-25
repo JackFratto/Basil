@@ -2,6 +2,7 @@
 //! properties.
 
 use crate::color::{Color, Colors};
+use crate::faces::face_out;
 use crate::file::File;
 use crate::properties::properties_of;
 use crate::{IfcError, SpatialKind, SpatialStructure, structure_of};
@@ -12,7 +13,7 @@ use basil_core::{
 use glam::{DMat3, DMat4, DQuat};
 use ifc_lite_core::{DecodedEntity, EntityDecoder, is_subtype_of_for_schema};
 use ifc_lite_geometry::placement::{chain, resolve_chain_relative};
-use ifc_lite_geometry::{GeometryRouter, SubMesh, void_index_from_content};
+use ifc_lite_geometry::{BoolFailureReason, GeometryRouter, SubMesh, void_index_from_content};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -218,7 +219,7 @@ impl<'a> Shapes<'a> {
             .decoder
             .decode_by_id(step_id)
             .map_err(|e| e.to_string())?;
-        if entity.get_ref(6).is_none() {
+        if !has_surfaces(&entity, &mut self.decoder) {
             return Ok(None);
         }
         let placement = self
@@ -299,8 +300,8 @@ impl<'a> Shapes<'a> {
             self.broken.extend(shared);
         }
         let failures = router.take_csg_failures();
-        if let Some(failure) = failures.values().flatten().next() {
-            missing = Some(failure.to_string());
+        if failures.values().flatten().any(|f| is_lost(&f.reason)) {
+            missing = Some("a cut in its shape couldn't be made".to_owned());
         }
         let Some((mesh, center)) = mesh_of(&pieces, axes.0, axes.1) else {
             let reason = if missing.is_some() {
@@ -427,6 +428,41 @@ fn in_own_axes(
     Some(places)
 }
 
+/// Whether a product has a shape besides lines and points, such as the centre line of a wall.
+fn has_surfaces(product: &DecodedEntity, decoder: &mut EntityDecoder<'_>) -> bool {
+    const LINES: &[&str] = &[
+        "Curve",
+        "Curve2D",
+        "Curve3D",
+        "GeometricCurveSet",
+        "Annotation2D",
+        "Point",
+        "PointCloud",
+    ];
+    let Some(shape) = product.get_ref(6) else {
+        return false;
+    };
+    // What can't be read, or doesn't say what it is, is for the library to report.
+    let Some(representations) = decoder.decode_by_id(shape).ok().and_then(|s| s.get_refs(2)) else {
+        return true;
+    };
+    representations.into_iter().any(|id| {
+        let representation = decoder.decode_by_id(id).ok();
+        let kind = representation.as_ref().and_then(|r| r.get_string(2));
+        kind.is_none_or(|kind| !LINES.contains(&kind))
+    })
+}
+
+/// Whether a cut that the library reports is missing from the shape. It also reports cuts that
+/// miss the part, and ones that it made and has doubts about.
+fn is_lost(cut: &BoolFailureReason) -> bool {
+    match cut {
+        BoolFailureReason::NoBoundsOverlap => false,
+        BoolFailureReason::KernelError(why) => !why.starts_with("open topology: accepted"),
+        _ => true,
+    }
+}
+
 /// The `IfcRepresentationMap`s that a product's shape is made of.
 fn shared_shapes(product: &DecodedEntity, decoder: &mut EntityDecoder<'_>) -> Vec<u32> {
     let mut listed = |ids: Vec<u32>, at: usize| -> Vec<u32> {
@@ -490,6 +526,7 @@ fn mesh_of(pieces: &[SubMesh], rotation: DQuat, position: Vec3) -> Option<(Mesh,
             }
         }
     }
+    face_out(&points, &mut triangles);
     let min = points.iter().copied().reduce(|a, b| pair(a, b, i64::min))?;
     let max = points.iter().copied().reduce(|a, b| pair(a, b, i64::max))?;
     // Whole numbers until the end, so that the same shape gives the same bits wherever it is.

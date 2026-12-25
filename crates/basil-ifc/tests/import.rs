@@ -516,3 +516,67 @@ fn every_wall_with_the_same_problem_is_reported() {
         assert_eq!(incomplete, ["Wall 1", "Wall 2", "Wall 3"], "{what}");
     }
 }
+
+/// `file`, with `items` as the shape of its first wall instead of what it has.
+fn with_shape(file: &str, kind: &str, items: &str) -> String {
+    file.replace(
+        "#126=IFCSHAPEREPRESENTATION(#4,'Body','SweptSolid',(#125));",
+        &format!("#126=IFCSHAPEREPRESENTATION(#4,{kind},({items}));"),
+    )
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_wall_that_is_only_a_line_has_no_shape() {
+    let line = "#60=IFCCARTESIANPOINT((4.,0.));\n#61=IFCCARTESIANPOINT((0.,0.));\n\
+         #62=IFCPOLYLINE((#61,#60));\n";
+    let file = file_of(&repeated(2), Placed::InTheWall, line);
+    let model = read(with_shape(&file, "'Axis','Curve2D'", "#62").as_bytes());
+    assert_eq!(model.report.without_shape, 1, "{:?}", model.report);
+    assert!(model.report.failed.is_empty(), "{:?}", model.report);
+    assert_eq!(model.entities.len(), 1);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_cut_that_misses_its_wall_is_not_a_problem() {
+    let far = "#60=IFCCARTESIANPOINT((0.,0.,50.));\n#61=IFCAXIS2PLACEMENT3D(#60,$,$);\n\
+         #62=IFCEXTRUDEDAREASOLID(#124,#61,#3,1.);\n\
+         #63=IFCBOOLEANRESULT(.DIFFERENCE.,#125,#62);\n";
+    let walls = repeated(1);
+    let file = file_of(&walls, Placed::InTheWall, far);
+    let model = read(with_shape(&file, "'Body','CSG'", "#63").as_bytes());
+    assert_windows(&model, &walls);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn faces_the_file_has_backwards_face_out() {
+    // A ceiling as Revit writes it: its top and bottom go around the same way, and so do two of
+    // its sides.
+    let ceiling = "#60=IFCCARTESIANPOINT((0.,0.,0.));\n#61=IFCCARTESIANPOINT((3.,0.,0.));\n\
+         #62=IFCCARTESIANPOINT((3.,2.,0.));\n#63=IFCCARTESIANPOINT((0.,2.,0.));\n\
+         #64=IFCCARTESIANPOINT((0.,0.,0.1));\n#65=IFCCARTESIANPOINT((3.,0.,0.1));\n\
+         #66=IFCCARTESIANPOINT((3.,2.,0.1));\n#67=IFCCARTESIANPOINT((0.,2.,0.1));\n\
+         #70=IFCPOLYLOOP((#60,#61,#62,#63));\n#71=IFCPOLYLOOP((#64,#65,#66,#67));\n\
+         #72=IFCPOLYLOOP((#60,#61,#65,#64));\n#73=IFCPOLYLOOP((#61,#62,#66,#65));\n\
+         #74=IFCPOLYLOOP((#62,#66,#67,#63));\n#75=IFCPOLYLOOP((#63,#67,#64,#60));\n\
+         #80=IFCFACEOUTERBOUND(#70,.T.);\n#81=IFCFACEOUTERBOUND(#71,.T.);\n\
+         #82=IFCFACEOUTERBOUND(#72,.T.);\n#83=IFCFACEOUTERBOUND(#73,.T.);\n\
+         #84=IFCFACEOUTERBOUND(#74,.T.);\n#85=IFCFACEOUTERBOUND(#75,.T.);\n\
+         #90=IFCFACE((#80));\n#91=IFCFACE((#81));\n#92=IFCFACE((#82));\n#93=IFCFACE((#83));\n\
+         #94=IFCFACE((#84));\n#95=IFCFACE((#85));\n\
+         #96=IFCCONNECTEDFACESET((#90,#91,#92,#93,#94,#95));\n\
+         #97=IFCFACEBASEDSURFACEMODEL((#96));\n";
+    let file = file_of(&repeated(1), Placed::InTheWall, ceiling).replace("IFCRELVOIDS", "IFCREL");
+    let model = read(with_shape(&file, "'Body','SurfaceModel'", "#97").as_bytes());
+    let ceiling = mesh(&model.entities[0]);
+    assert_near(ceiling.size(), Vec3::new(3.0, 2.0, 0.1));
+    let corner = |i: u32| Vec3::from_array(ceiling.positions()[i as usize].map(f64::from));
+    assert_eq!(ceiling.triangles().len(), 12);
+    for t in ceiling.triangles() {
+        let [a, b, c] = t.map(corner);
+        // The middle of the ceiling is at zero.
+        assert!((b - a).cross(c - a).dot(a) > 0.0, "{t:?} faces in");
+    }
+}
