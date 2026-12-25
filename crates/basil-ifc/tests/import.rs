@@ -6,7 +6,7 @@
 use basil_core::{
     Entity, Geometry, ImportedModel, Mesh, PropertyValue, Ray, Timestamp, Vec3, props,
 };
-use basil_ifc::{IfcError, import};
+use basil_ifc::{IfcError, import, import_with_progress};
 use glam::DQuat;
 use std::fmt::Write;
 
@@ -579,4 +579,52 @@ fn faces_the_file_has_backwards_face_out() {
         // The middle of the ceiling is at zero.
         assert!((b - a).cross(c - a).dot(a) > 0.0, "{t:?} faces in");
     }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn progress_counts_every_product() {
+    let mut steps = Vec::new();
+    let model = import_with_progress(TURNED, Timestamp(0), |done, total| {
+        steps.push((done, total));
+    });
+    let products = model.expect("the sample is valid").report.products;
+    let expected: Vec<_> = (1..=products).map(|done| (done, products)).collect();
+    assert_eq!(steps, expected);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_file_that_is_cut_off_is_not_half_a_building() {
+    let end = TURNED.len() * 9 / 10;
+    assert_eq!(import(&TURNED[..end], INSTALLED), Err(IfcError::CutOff));
+    // Some tools add blank lines after the end.
+    let padded = [TURNED, b"\r\n\r\n"].concat();
+    assert!(import(&padded, INSTALLED).is_ok());
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_file_with_nothing_to_show_is_an_error() {
+    let file = std::str::from_utf8(TWO_STOREYS).expect("the sample is text");
+    let shapeless = file
+        .replace("#32,#36,", "#32,$,")
+        .replace("#42,#46,", "#42,$,");
+    let read = import(shapeless.as_bytes(), INSTALLED);
+    assert_eq!(read, Err(IfcError::NothingToShow));
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn every_group_has_something_in_it() {
+    let names = |model: &ImportedModel| -> Vec<String> {
+        model.groups.iter().map(|g| g.name.clone()).collect()
+    };
+    // The openings are on no storey, and aren't elements.
+    assert_eq!(names(&read(TURNED)), ["Yard", "Studio", "Ground"]);
+    // Without its only wall, the storey goes too.
+    let file = std::str::from_utf8(TWO_STOREYS).expect("the sample is text");
+    let model = read(file.replace("#42,#46,", "#42,$,").as_bytes());
+    assert_eq!(names(&model), ["Courtyard", "Studio", "Ground"]);
+    assert_eq!(path(&model, &model.entities[0]), names(&model));
 }

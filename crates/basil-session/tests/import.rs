@@ -141,8 +141,7 @@ fn an_imported_model_joins_the_project_as_one_step() {
     let after = scene.clone();
     assert!(session.has_unsaved_changes());
     assert_eq!(session.undo_label(), Some("Import House.ifc"));
-    // It is selected and in view.
-    assert_eq!(path(&session, session.selected_group()), ["House.ifc"]);
+    // It is in view, without its hidden room.
     let middle = session.engine().observe().pivot;
     assert!((middle.x - 500.0).abs() < 1.0, "{middle}");
 

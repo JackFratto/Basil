@@ -10,7 +10,7 @@ mod file;
 mod import;
 mod properties;
 
-pub use import::import;
+pub use import::{import, import_with_progress};
 pub use properties::{ProductProperties, product_properties};
 
 use basil_core::props::types;
@@ -101,6 +101,10 @@ pub enum IfcError {
     NoGlobalId { id: u32, class: String },
     #[error("invalid IFC spatial structure: {0}")]
     InvalidStructure(&'static str),
+    #[error("the file is cut off: its last line is missing")]
+    CutOff,
+    #[error("nothing in the file has a shape to show")]
+    NothingToShow,
 }
 
 /// Every product in an IFC file (each entity whose class is a subtype of `IfcProduct` in the

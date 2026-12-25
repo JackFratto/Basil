@@ -90,8 +90,8 @@ impl Session {
             .unwrap_or(self.engine.time())
     }
 
-    /// Add `model` to the project in a group called `name`, as one undoable step. Then select
-    /// that group and frame it.
+    /// Add `model` to the project in a group called `name`, as one undoable step, and frame
+    /// what shows of it.
     ///
     /// # Errors
     ///
@@ -152,7 +152,6 @@ impl Session {
         if let Some(step) = self.history.undo.last_mut() {
             step.redo.push(hide);
         }
-        self.select_group(Some(root));
         if let Some(bounds) = bounds {
             self.dispatch(&Command::FrameBounds { bounds })?;
         }

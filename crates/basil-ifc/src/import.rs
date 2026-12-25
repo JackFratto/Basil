@@ -24,6 +24,8 @@ const PER_METER: f64 = 1e5;
 const NO_COLOR: [f32; 3] = [0.8, 0.8, 0.8];
 /// Something as clear as air would be invisible, and couldn't be found to click.
 const LEAST_OPACITY: f32 = 0.1;
+/// How every file ends.
+const LAST_LINE: &[u8] = b"END-ISO-10303-21";
 
 /// Classes that aren't parts of a building, with every class below them in the schema.
 const NOT_PARTS: &[&str] = &[
@@ -45,10 +47,28 @@ const NOT_PARTS: &[&str] = &[
 ///
 /// # Errors
 ///
-/// When the file can't be read as IFC, or two products share a `GlobalId`. A part whose shape
-/// can't be read is in the report instead.
+/// When the file can't be read as IFC, is cut off or has nothing to show, or two products share a
+/// `GlobalId`. A part whose shape can't be read is in the report instead.
 pub fn import(bytes: &[u8], installed: Timestamp) -> Result<ImportedModel, IfcError> {
+    import_with_progress(bytes, installed, |_, _| {})
+}
+
+/// [`import`], calling `progress` after each product with how many are done and how many there are.
+///
+/// # Errors
+///
+/// As [`import`].
+pub fn import_with_progress(
+    bytes: &[u8],
+    installed: Timestamp,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<ImportedModel, IfcError> {
     let file = File::open(bytes)?;
+    // Half a building could pass for a whole one.
+    let tail = &bytes[bytes.len().saturating_sub(1024)..];
+    if !tail.windows(LAST_LINE.len()).any(|line| line == LAST_LINE) {
+        return Err(IfcError::CutOff);
+    }
     let tree = structure_of(&file)?;
     let mut properties = properties_of(&file)?;
 
@@ -60,7 +80,8 @@ pub fn import(bytes: &[u8], installed: Timestamp) -> Result<ImportedModel, IfcEr
     model.report.skipped_properties = properties.skipped;
     let mut shapes = Shapes::new(&file);
     let openings = void_index_from_content(bytes, &mut shapes.decoder);
-    for (step_id, product) in &file.products {
+    for (done, (step_id, product)) in file.products.iter().enumerate() {
+        progress(done + 1, file.products.len());
         if !is_part(&file.schema, &product.class) {
             model.report.not_parts += 1;
             continue;
@@ -116,7 +137,23 @@ pub fn import(bytes: &[u8], installed: Timestamp) -> Result<ImportedModel, IfcEr
         }
         model.entities.push(entity);
     }
+    if model.entities.is_empty() {
+        return Err(IfcError::NothingToShow);
+    }
+    drop_empty(&mut model);
     Ok(model)
+}
+
+/// Drops the groups with no element in them or below them. The rest keep their IDs.
+fn drop_empty(model: &mut ImportedModel) {
+    let mut used: HashSet<GroupId> = model.entities.iter().filter_map(|e| e.group).collect();
+    // Children come after their parents, so going backwards meets each child first.
+    for group in model.groups.iter().rev() {
+        if used.contains(&group.id) {
+            used.extend(group.parent);
+        }
+    }
+    model.groups.retain(|group| used.contains(&group.id));
 }
 
 /// Whether a product of this class is something a builder installs, or a room.
