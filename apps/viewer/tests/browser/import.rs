@@ -170,8 +170,8 @@ async fn every_part_is_shown_or_accounted_for_and_openings_are_open() {
     assert!(page.hidden("reading").await);
 
     // The worker gives exactly what the reader does here, in the same order.
-    let saved = std::fs::read(page.save_as("TurnedStudio.json").await).unwrap();
-    let opened = basil_session::project::load(&saved).unwrap();
+    let saved = page.save_as("TurnedStudio.json").await;
+    let opened = basil_session::project::load(&std::fs::read(&saved).unwrap()).unwrap();
     let opened = opened.engine().scene();
     let installed = opened.entities()[0].lifespan.start.unwrap();
     let file = std::fs::read(sample("TurnedStudio.ifc")).unwrap();
@@ -189,6 +189,14 @@ async fn every_part_is_shown_or_accounted_for_and_openings_are_open() {
     );
     assert_eq!(page.click_at(on_wall(-1.2, 1.0)).await, json!("Front door"));
     assert_eq!(page.click_at(on_wall(0.0, 1.0)).await, json!("Turned wall"));
+
+    // The room is still hidden once the saved project opens.
+    page.pick_file(&sample("TwoStoreys.ifc")).await;
+    page.reading_says("2 elements").await;
+    assert_eq!(page.hook("hiddenCount()").await, json!(0));
+    page.pick_file(&saved).await;
+    page.await_run("Room 1").await;
+    assert_eq!(page.hook("hiddenCount()").await, json!(1));
     page.close().await;
 }
 

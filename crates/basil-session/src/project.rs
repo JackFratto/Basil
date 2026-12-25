@@ -1,5 +1,5 @@
 //! Versioned scene bytes (ADR 0013). The host owns file I/O.
-use crate::{History, Session};
+use crate::{History, Kind, Session};
 use basil_core::{Command, EngineError, Scene, SharedShape};
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,15 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
     if session.engine().scene() != &scene {
         return Err("Project has duplicate IDs or inconsistent install dates".into());
     }
+    // What is hidden isn't saved, and the air in a room would cover what is in it.
+    let rooms = scene
+        .entities()
+        .iter()
+        .filter(|e| Kind::of(e) == Kind::Space);
+    let rooms: Vec<_> = rooms.map(|e| e.id).collect();
+    session
+        .set_hidden(&rooms, true)
+        .map_err(|e| e.to_string())?;
     session.mark_saved();
     Ok(session)
 }

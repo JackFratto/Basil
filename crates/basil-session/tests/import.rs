@@ -5,9 +5,9 @@
 
 use basil_core::{
     Command, Entity, EntityId, Group, GroupId, ImportIssue, ImportReport, ImportedModel, Lifespan,
-    Timestamp,
+    PropertyValue, Timestamp, props,
 };
-use basil_session::{Session, import};
+use basil_session::{Session, import, project};
 use glam::DVec3;
 
 const TODAY: Timestamp = Timestamp(1_790_000_000);
@@ -44,7 +44,7 @@ fn model() -> ImportedModel {
 }
 
 /// A slab from March to June, in a group.
-fn project() -> Session {
+fn slab_project() -> Session {
     let mut session = Session::new();
     let mut slab = Entity::boxed(7, "Slab", DVec3::ZERO, DVec3::splat(4.0), [0.5; 3]);
     slab.group = Some(GroupId(4));
@@ -84,7 +84,7 @@ fn path(session: &Session, group: Option<GroupId>) -> Vec<String> {
 
 #[test]
 fn an_opened_model_replaces_the_project_and_shows_the_day_it_is_installed() {
-    let mut session = project();
+    let mut session = slab_project();
     session.edit("Clear", &[Command::ClearScene]).unwrap();
     session.open(&import::project(model()).unwrap()).unwrap();
 
@@ -111,7 +111,7 @@ fn an_opened_model_replaces_the_project_and_shows_the_day_it_is_installed() {
 
 #[test]
 fn an_imported_model_joins_the_project_as_one_step() {
-    let mut session = project();
+    let mut session = slab_project();
     let before = session.engine().scene().clone();
     session.import("House.ifc", model()).unwrap();
 
@@ -156,7 +156,7 @@ fn an_imported_model_joins_the_project_as_one_step() {
 
 #[test]
 fn a_file_can_be_imported_twice() {
-    let mut session = project();
+    let mut session = slab_project();
     session.import("House.ifc", model()).unwrap();
     session.import("House.ifc", model()).unwrap();
     let scene = session.engine().scene();
@@ -169,7 +169,7 @@ fn a_file_can_be_imported_twice() {
 
 #[test]
 fn a_model_that_does_not_fit_leaves_the_project_as_it_was() {
-    let mut session = project();
+    let mut session = slab_project();
     let last = Entity::boxed(u32::MAX - 1, "Last", DVec3::ZERO, DVec3::ONE, [0.5; 3]);
     let entities = vec![last];
     session
@@ -183,7 +183,7 @@ fn a_model_that_does_not_fit_leaves_the_project_as_it_was() {
 
 #[test]
 fn imported_elements_are_there_from_the_first_day() {
-    assert_eq!(project().first_day(), Timestamp(1_780_000_000));
+    assert_eq!(slab_project().first_day(), Timestamp(1_780_000_000));
     let mut empty = Session::new();
     empty.dispatch(&Command::SetTime { time: TODAY }).unwrap();
     assert_eq!(empty.first_day(), TODAY);
@@ -223,4 +223,19 @@ fn a_summary_says_what_became_of_every_product() {
             "1626 properties or materials are of a kind Basil can't read yet",
         ]
     );
+}
+
+#[test]
+fn rooms_start_hidden_again_when_a_saved_project_opens() {
+    let mut model = model();
+    let room = &mut model.entities[2];
+    let space = PropertyValue::text(props::types::SPACE);
+    room.properties.insert(props::TYPE.into(), space);
+    let saved = project::save(&import::project(model).unwrap()).unwrap();
+
+    let mut session = Session::new();
+    session.open(&project::load(&saved).unwrap()).unwrap();
+    let hidden: Vec<_> = session.engine().hidden().iter().copied().collect();
+    assert_eq!(hidden, [EntityId(3)]);
+    assert!(!session.has_unsaved_changes());
 }
