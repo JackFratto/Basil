@@ -11,13 +11,13 @@ pub fn write(page: &Page) -> String {
     let mut clips = 0;
     for item in &page.items {
         // Writing to a String can't fail.
-        let _ = item_to(&mut out, item, &mut clips);
+        let _ = item_to(&mut out, item, &mut clips, page.size);
     }
     out.push_str("</svg>");
     out
 }
 
-fn item_to(out: &mut String, item: &Item, clips: &mut usize) -> std::fmt::Result {
+fn item_to(out: &mut String, item: &Item, clips: &mut usize, page: [f64; 2]) -> std::fmt::Result {
     match item {
         Item::Shape { loops, look } => {
             let d = path(loops, true);
@@ -30,7 +30,7 @@ fn item_to(out: &mut String, item: &Item, clips: &mut usize) -> std::fmt::Result
                 write!(
                     out,
                     r#"<clipPath id="h{clips}"><path d="{d}"/></clipPath><path clip-path="url(#h{clips})" d="{}" fill="none"{}/>"#,
-                    path(&hatch_lines(loops, hatch), false),
+                    path(&hatch_lines(loops, hatch, page), false),
                     pen(&hatch.pen),
                 )?;
                 if let Some(p) = &look.pen {
@@ -145,16 +145,18 @@ fn path(lines: &[Vec<At>], closed: bool) -> String {
 }
 
 /// The lines of a hatch across the box around `loops`, to be clipped to them. They are at the
-/// same places on the whole page, so shapes side by side look like one.
-pub fn hatch_lines(loops: &[Vec<At>], hatch: &Hatch) -> Vec<Vec<At>> {
+/// same places on the whole page, so shapes side by side look like one. There are none off the
+/// page (its width and height), however far a shape goes on.
+pub fn hatch_lines(loops: &[Vec<At>], hatch: &Hatch, page: [f64; 2]) -> Vec<Vec<At>> {
     let points = || loops.iter().flatten();
     let range = |i: usize| {
-        points().fold((f64::INFINITY, f64::NEG_INFINITY), |r, p| {
+        let (low, high) = points().fold((f64::INFINITY, f64::NEG_INFINITY), |r, p| {
             (r.0.min(p[i]), r.1.max(p[i]))
-        })
+        });
+        (low.max(0.0), high.min(page[i]))
     };
     let ((left, right), (top, bottom)) = (range(0), range(1));
-    if left > right {
+    if left > right || top > bottom {
         return Vec::new();
     }
     // Lines at 45°: x + y is the same all along one, or x - y if it leans back.

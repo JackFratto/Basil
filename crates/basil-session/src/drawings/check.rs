@@ -93,7 +93,8 @@ pub(super) fn checks(set: &Drawings) -> Vec<String> {
         let mut pairs = Vec::new();
         for (i, a) in set.steps.iter().enumerate() {
             for b in &set.steps[i + 1..] {
-                let days = (a.to.0.min(b.to.0) - b.from.0).div_euclid(DAY) + 1;
+                let both = a.to.0.min(b.to.0).saturating_sub(b.from.0);
+                let days = both.div_euclid(DAY) + 1;
                 if days > 1 {
                     pairs.push((days, &a.name, &b.name));
                 }

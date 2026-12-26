@@ -188,8 +188,8 @@ fn a_file_whose_shapes_do_not_fit_its_elements_is_refused() {
         assert!(open(&bad).is_err(), "it opened with {what}");
     }
     let mut newer = good;
-    newer["version"] = json!(4);
-    assert!(open(&newer).err().unwrap().contains("version 4"));
+    newer["version"] = json!(5);
+    assert!(open(&newer).err().unwrap().contains("version 5"));
 }
 
 fn numbers(range: f64) -> impl Strategy<Value = DVec3> {

@@ -9,7 +9,7 @@ use crate::drawings::check::PARTS;
 use crate::drawings::outline::P2;
 use crate::drawings::page::{At, BLACK, Hatch, Item, Look, Pen, WHITE, fit, width, wrap};
 use crate::drawings::plan::{self, Drawn, Plan, flat};
-use crate::drawings::steps::{Half, Part, Step};
+use crate::drawings::steps::{Half, Part, Step, between};
 use crate::drawings::table::Row;
 use basil_core::schedule::DAY;
 use basil_core::{EntityId, Lifespan, Timestamp};
@@ -94,12 +94,12 @@ impl Sketch<'_> {
             .collect();
         let row = (10.0 * k / lanes.len() as f64).min(4.0 * k);
         let y0 = top + 7.0 * k - row * lanes.len() as f64 * 0.5;
-        let total = (last.0 - first.0 + DAY) as f64;
-        let at = |t: i64| left + (t - first.0) as f64 / total * (right - left);
+        let total = between(first, last) + DAY as f64;
+        let at = |t: Timestamp| left + between(first, t) / total * (right - left);
         for (i, step) in steps.iter().enumerate() {
             let on = i == index;
-            let from = at(step.from.0);
-            let to = at(step.to.0 + DAY).max(from + 0.6 * k);
+            let from = at(step.from);
+            let to = at(Timestamp(step.to.0.saturating_add(DAY))).max(from + 0.6 * k);
             let color = match (on, self.mono()) {
                 (true, true) => BLACK,
                 (true, false) => ACCENT,

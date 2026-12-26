@@ -87,12 +87,13 @@ impl Drawings {
 }
 
 /// A value in a row, safe to open in a spreadsheet: names come from other people's files, and one
-/// that starts like a formula would run as one.
+/// that starts like a formula would run as one. Excel starts a new value at a semicolon where a
+/// comma is the decimal sign, whatever the quotes say, so there are none.
 fn cell(text: &str) -> String {
-    let text = text.replace(['\r', '\n'], " ");
-    let formula = text.trim_start().starts_with(['=', '+', '-', '@', '\t']);
+    let text = text.replace(char::is_control, " ").replace(';', ",");
+    let formula = text.trim_start().starts_with(['=', '+', '-', '@']);
     let text = if formula { format!("'{text}") } else { text };
-    if text.contains([',', '"', ';', '\'']) {
+    if text.contains([',', '"', '\'']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
         text

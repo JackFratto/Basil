@@ -118,6 +118,11 @@ impl Step {
     }
 }
 
+/// Seconds from `a` to `b`, however far apart.
+pub fn between(a: Timestamp, b: Timestamp) -> f64 {
+    b.0 as f64 - a.0 as f64
+}
+
 /// Whether an element is only there for the work: temporary works, and what is due to come out
 /// again after it goes in.
 pub fn is_temporary(e: &Entity) -> bool {
@@ -263,7 +268,7 @@ pub const MONTHS: [&str; 12] = [
 ];
 
 fn period_name(first: i64, split: Split) -> String {
-    let (y, m, d) = civil(Timestamp(first * DAY));
+    let (y, m, d) = civil(Timestamp(first.saturating_mul(DAY)));
     let month = MONTHS[m as usize - 1];
     if split == Split::Weeks {
         format!("Week of {} {d}, {y}", month.get(..3).unwrap_or(month))

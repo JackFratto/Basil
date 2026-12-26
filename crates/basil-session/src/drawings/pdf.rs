@@ -173,7 +173,7 @@ fn content<'a>(page: &'a Page, pictures: &mut Vec<&'a Picture>) -> String {
     );
     for item in &page.items {
         // Writing to a String can't fail.
-        let _ = item_to(&mut out, item, pictures);
+        let _ = item_to(&mut out, item, pictures, page.size);
     }
     out
 }
@@ -182,6 +182,7 @@ fn item_to<'a>(
     out: &mut String,
     item: &'a Item,
     pictures: &mut Vec<&'a Picture>,
+    page: [f64; 2],
 ) -> std::fmt::Result {
     match item {
         Item::Shape { loops, look } => {
@@ -195,7 +196,7 @@ fn item_to<'a>(
                 path(out, loops, true)?;
                 out.push_str("W n\n");
                 pen(out, &hatch.pen)?;
-                path(out, &hatch_lines(loops, hatch), false)?;
+                path(out, &hatch_lines(loops, hatch, page), false)?;
                 out.push_str("S\nQ\n");
             }
             if let Some(p) = &look.pen {

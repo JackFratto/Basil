@@ -336,7 +336,7 @@ impl Drawings {
         work.sort_unstable();
         // What is to come out stands in the rooms there were before.
         let day = if half == Half::Out {
-            Timestamp(step.from.0 - 1)
+            Timestamp(step.from.0.saturating_sub(1))
         } else {
             step.to
         };

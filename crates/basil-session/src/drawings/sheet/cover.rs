@@ -5,7 +5,7 @@ use crate::describe::{civil, days_from_civil, money};
 use crate::drawings::Split;
 use crate::drawings::check::PARTS;
 use crate::drawings::page::{At, BLACK, Look, Pen, WHITE, fit, wrap};
-use crate::drawings::steps::{MONTHS, Part};
+use crate::drawings::steps::{MONTHS, Part, between};
 use basil_core::Timestamp;
 use basil_core::schedule::DAY;
 
@@ -87,8 +87,8 @@ impl Sketch<'_> {
         let set = self.set;
         let (x, right) = (self.min[0] + 8.0 * k, self.column - 8.0 * k);
         let (bars, end) = (x + 98.0 * k, right - 22.0 * k);
-        let total = (last.0 - first.0).max(DAY) as f64 + DAY as f64;
-        let at = |t: Timestamp| bars + (t.0 - first.0) as f64 / total * (end - bars);
+        let total = between(first, last).max(DAY as f64) + DAY as f64;
+        let at = |t: Timestamp| bars + between(first, t) / total * (end - bars);
         let bottom = y + 6.0 * k + row * shown as f64;
 
         // A line at the start of each month, named where there is room.
@@ -97,7 +97,7 @@ impl Sketch<'_> {
         for i in 0..600 {
             let months = i64::from(month) - 1 + i;
             let (y0, m0) = (year + months / 12, (months % 12) as u32 + 1);
-            let t = Timestamp(days_from_civil(y0, m0, 1) * DAY);
+            let t = Timestamp(days_from_civil(y0, m0, 1).saturating_mul(DAY));
             if t > last {
                 break;
             }
@@ -141,7 +141,7 @@ impl Sketch<'_> {
             self.text([x + 57.0 * k, base], span(step.from, step.to), 2.4)
                 .color(GREY);
             let from = at(step.from);
-            let to = at(Timestamp(step.to.0 + DAY)).max(from + 0.8 * k);
+            let to = at(Timestamp(step.to.0.saturating_add(DAY))).max(from + 0.8 * k);
             let bar = row * 0.5;
             let pen = Pen::new([70; 3], 0.18 * k);
             self.page.rect(

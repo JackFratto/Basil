@@ -1,11 +1,11 @@
 //! Phase drawings: complete, to scale, the same every time, and safe to open. To look at them:
-//! `cargo test -p basil-session --test drawings gallery`, then `target/gallery/drawings/`.
+//! `cargo test -p basil-session --test drawings -- --ignored`, then `target/gallery/drawings/`.
 
 #![cfg(not(target_arch = "wasm32"))]
 #![expect(clippy::unwrap_used, reason = "test helpers: a panic is a failed test")]
 
 use basil_core::{
-    Command, Entity, EntityId, Group, GroupId, Lifespan, PropertyValue, Timestamp, props,
+    Command, Entity, EntityId, Geometry, Group, GroupId, Lifespan, PropertyValue, Timestamp, props,
 };
 use basil_sample::{DAY, PROJECT_START, Project, SURVEY_OFFSET, clinic_project, reference_project};
 use basil_session::drawings::page::Item;
@@ -307,6 +307,63 @@ fn text_from_the_model_stays_text() {
     assert!(pdf.contains(r"\("), "brackets are escaped");
 }
 
+/// Excel splits at semicolons where a comma is the decimal sign, and at tabs when pasted.
+#[test]
+fn no_value_in_the_table_runs_as_a_formula() {
+    for nasty in [
+        "=1+1",
+        " +1",
+        "x;=1+1",
+        "x\t=1+1",
+        "x\";\"=1+1",
+        "x\n=1+1",
+        "\0=1+1",
+    ] {
+        let mut s = clinic();
+        s.rename_group(GroupId(3), nasty).unwrap();
+        let csv = s.drawings(issued()).csv();
+        assert!(!csv.contains([';', '\t', '\0']), "{nasty:?}");
+        // A comma in quotes is part of the value.
+        let mut quoted = false;
+        let values = csv.split(|c| {
+            quoted ^= c == '"';
+            !quoted && matches!(c, ',' | '\n')
+        });
+        for value in values {
+            let value = value.trim_start_matches([' ', '"']);
+            assert!(
+                !value.starts_with(['=', '+', '-', '@']),
+                "{nasty:?}: {value}"
+            );
+        }
+    }
+}
+
+/// A file can say anything about size and dates. It mustn't hang the window or fill the memory.
+#[test]
+fn a_strange_file_still_draws() {
+    let (first, last) = (Some(Timestamp(i64::MIN)), Some(Timestamp(i64::MAX)));
+    for (start, end, split) in [
+        (None, Some(day(5)), Split::Phases),
+        (first, None, Split::Months),
+        (first, last, Split::Weeks),
+        (None, last, Split::Phases),
+    ] {
+        let mut huge = dated(1, 1, 0.0, None, None);
+        huge.lifespan = Lifespan { start, end };
+        huge.geometry = Geometry::Box {
+            size: DVec3::splat(1e12),
+        };
+        let small = dated(2, 1, 0.0, Some(3), None);
+        let options = Options { split, ..issued() };
+        let set = small_project(vec![huge, small]).drawings(options);
+        assert!(set.pdf().len() < 5_000_000, "{start:?} to {end:?}");
+        for i in 0..set.sheets().len() {
+            assert!(set.svg(i).len() < 5_000_000, "{start:?} to {end:?}, {i}");
+        }
+    }
+}
+
 /// Every object is where the PDF's table says, or a reader has to guess.
 #[test]
 fn the_pdf_is_well_formed() {
@@ -355,12 +412,18 @@ fn dated(id: u32, group: u32, at: f64, start: Option<i64>, end: Option<i64>) -> 
     }
 }
 
-fn checks(entities: Vec<Entity>) -> String {
+/// `entities` in up to three phases.
+fn small_project(entities: Vec<Entity>) -> Session {
     let mut s = Session::new();
     let groups = (1..=3).map(group).collect();
     s.dispatch(&Command::SetGroups { groups }).unwrap();
     s.dispatch(&Command::UpsertEntities { entities }).unwrap();
-    s.drawings(issued()).checks().join("\n")
+    s
+}
+
+fn checks(entities: Vec<Entity>) -> String {
+    let set = small_project(entities).drawings(issued());
+    set.checks().join("\n")
 }
 
 #[test]
@@ -495,6 +558,7 @@ fn show(name: &str, set: &Drawings) {
 }
 
 #[test]
+#[ignore = "writes files to look at"]
 fn gallery() {
     let building = session(reference_project(DVec3::ZERO));
     show("building", &building.drawings(issued()));
