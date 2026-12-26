@@ -1,9 +1,9 @@
 # Let agents work on the open project
 
-- Status: Draft, ready for approval (AGENT-01)
+- Status: Approved by Nick on 2026-12-25 (AGENT-01)
 - Owner: unassigned
 - Epic: [AGENT](../../backlog/agent.md)
-- Links: [ADR 0007](../../decisions/0007-ai-acts-through-commands.md) (proposed),
+- Links: [ADR 0007](../../decisions/0007-ai-acts-through-commands.md),
   [vision](../../vision.md)
 
 ## Goal

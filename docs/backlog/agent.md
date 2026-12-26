@@ -2,11 +2,11 @@
 
 Each collaborator can connect their own agent or work manually, as described in the
 [vision](../vision.md). The [plan](../plans/active/agent-command-surface.md) and
-[ADR 0007](../decisions/0007-ai-acts-through-commands.md) (both waiting for approval) set the
-direction: a few tools over MCP that act through the session, on the project open in the viewer,
-where the person keeps each change or not. Phasing tests promise 5 in the
-[roadmap](../roadmap.md). The [café plan](../plans/active/cafe-coordination.md) extends that test
-to component placement, route changes and fit review by each trade.
+[ADR 0007](../decisions/0007-ai-acts-through-commands.md) set the direction: a few tools over
+MCP that act through the session, on the project open in the viewer, where the person keeps each
+change or not. Phasing tests promise 5 in the [roadmap](../roadmap.md). The
+[café plan](../plans/active/cafe-coordination.md) extends that test to component placement,
+route changes and fit review by each trade.
 
 `basil mcp` already lets an agent outline and sequence a file
 ([README](../../README.md#let-your-agent-sequence-a-building)). It came with the
@@ -35,12 +35,12 @@ graph TD
 or revised.
 
 **Acceptance criteria**
-- [ ] The plan answers whether tools work at the session level, the engine level or both, and
+- [x] The plan answers whether tools work at the session level, the engine level or both, and
       how the tool list stays small enough for models to choose well
-- [ ] It names the crates it adds, if any
-- [ ] Provenance (who made a change) is answered, or left to AGENT-07
-- [ ] ADR 0007's status is Accepted, or a revised ADR replaces it
-- [ ] Must not: start implementation in the same change
+- [x] It names the crates it adds, if any
+- [x] Provenance (who made a change) is answered, or left to AGENT-07
+- [x] ADR 0007's status is Accepted, or a revised ADR replaces it
+- [x] Must not: start implementation in the same change
 
 **Out of scope.** A model picker inside the viewer. The [café tasks](layout.md)
 cover personal connections and automatic repair proposals.

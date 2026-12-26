@@ -1,6 +1,6 @@
 # 0007. AI acts through commands; models are pluggable
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-06, revised 2026-12-25
 
 ## Context

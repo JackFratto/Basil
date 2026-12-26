@@ -44,7 +44,7 @@ parts and project assets for the MVP. Revisit a curated asset library after the 
    by hand or with an agent. People decide whether to apply proposed repairs.
    A model acts through the same `Command`s and `Action`s as the UI, so the same invariants
    check its changes, undo reverts them, and they can be replayed
-   ([ADR 0007](decisions/0007-ai-acts-through-commands.md), proposed).
+   ([ADR 0007](decisions/0007-ai-acts-through-commands.md)).
 2. **Bring your own agent.** Each collaborator can connect a compatible agent of their
    choice, hosted or local, or work without one. Basil gives it a few tools, each
    a task, over an open protocol. The MVP needs no shared project agent.

@@ -207,7 +207,7 @@ sets it to `Done`.
 | [PHASE-06](phase.md) | Decide whether 1.0 needs durations and start-to-start links | needs-decision | S | USR-01 | Todo |
 | [PHASE-07](phase.md#phase-07-decide-how-to-link-storeys-at-building-scale) | Decide how to link storeys at building scale | needs-decision | S | none | Done |
 | [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome) | Replay a saved IFC sequence in Chrome | agent-ready | S | IFC-07, PHASE-04, SAVE-03, SAVE-04 | Done |
-| [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Todo |
+| [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Done (#31) |
 | [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Dropped |
 | [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Dropped |
 | [AGENT-04](agent.md) | Print a project's outline from the command line | agent-ready | S | AGENT-03, SAVE-02 | Dropped |
