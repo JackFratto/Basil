@@ -184,6 +184,12 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .wheel-item.hot { background: var(--field); color: var(--text); box-shadow: 0 0 0 2px var(--select), 0 4px 14px rgba(var(--ink-rgb), 0.18); }
 
 .tool.insert { gap: 5px; align-items: center; font-size: 12px; padding: 4px 9px 4px 6px; }
+/* The tools stay on one row beside the panel on a laptop. */
+@media (max-width: 1480px) {
+  .tool.drawings-button { padding: 4px 6px; }
+  .drawings-button span { display: none; }
+}
+@media (max-width: 1300px) { .modebar { gap: 2px; } }
 /* What a move or placement snapped to, beside the marker drawn in 3D. */
 .snap-label {
   position: absolute; left: 0; top: 0; pointer-events: none; z-index: 4; white-space: nowrap;
@@ -247,6 +253,58 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .file-dialog-actions button { padding: 6px 12px; }
 .file-dialog-actions .primary { background: #164d58; border-color: #123e47; color: white; }
 .file-dialog-actions [hidden] { display: none; }
+/* The phase drawings: the sheets on the left, the one that shows, and what goes on them. */
+.drawings {
+  width: calc(100vw - 2 * var(--gap)); height: calc(100vh - 2 * var(--gap)); max-width: none; max-height: none;
+  padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--tile-border);
+  border-radius: var(--radius); box-shadow: var(--tile-shadow); overflow: hidden;
+}
+.drawings[open] { display: grid; grid-template-columns: 230px minmax(0, 1fr) 290px; }
+.drawings::backdrop { background: rgba(30, 32, 36, 0.4); }
+.drawings nav { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+.drawings h2 { margin: 0; padding: 14px 14px 10px; font-size: 14px; }
+.drawings-list { overflow-y: auto; padding: 0 8px 8px; }
+.drawings-sheet {
+  display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 0 4px; width: 100%; padding: 6px 8px;
+  text-align: left; font-size: 12px; background: none; border-color: transparent;
+}
+.drawings-sheet .number { font-weight: 600; font-variant-numeric: tabular-nums; }
+.drawings-sheet .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawings-sheet .dates { grid-column: 2; font-size: 11px; }
+.drawings-sheet .dates:empty { display: none; }
+.drawings-sheet[aria-current] { background: var(--wash-strong); border-color: var(--border); }
+/* The sheet is white paper in every theme, on a desk. */
+.drawings-view { display: grid; place-items: center; min-width: 0; min-height: 0; padding: 18px; overflow: auto; background: var(--desk); }
+.drawings-view img { max-width: 100%; max-height: 100%; min-height: 0; background: white; box-shadow: 0 1px 3px rgba(20, 22, 26, 0.2), 0 6px 20px rgba(20, 22, 26, 0.12); cursor: zoom-in; }
+.drawings-view img[aria-busy] { opacity: 0.45; transition: opacity 120ms 120ms; }
+.drawings-view.close-up { place-items: start; }
+.drawings-view.close-up img { max-width: none; max-height: none; width: 230%; cursor: zoom-out; }
+.drawings aside { position: relative; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; border-left: 1px solid var(--border); font-size: 12px; }
+.drawings aside > .icon { position: absolute; top: 10px; right: 10px; }
+.drawings section { padding: 12px 14px; border-bottom: 1px solid var(--border); display: grid; gap: 7px; }
+.drawings h3 { margin: 0; font-size: 12px; }
+.drawings label { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--muted); }
+.drawings #drawings-phase label { grid-template-columns: 1fr; gap: 4px; }
+.drawings input, .drawings select, .drawings textarea {
+  font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border);
+  border-radius: 5px; padding: 4px 7px; width: 100%; min-width: 0;
+}
+.drawings textarea { resize: vertical; min-height: 64px; }
+.drawings ul { margin: 0; padding-left: 16px; display: grid; gap: 5px; overflow-wrap: anywhere; }
+.drawings ul:empty { display: none; }
+.drawings p { margin: 0; }
+.drawings footer { position: sticky; bottom: 0; margin-top: auto; padding: 12px 14px; display: grid; gap: 7px; background: var(--surface); border-top: 1px solid var(--border); }
+.drawings footer > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.drawings footer .primary { background: #164d58; border-color: #123e47; color: white; padding: 7px 12px; }
+.drawings #drawings-status:empty { display: none; }
+@media (max-width: 900px) {
+  .drawings[open] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(240px, 50vh) auto; overflow-y: auto; }
+  .drawings nav { border-right: 0; min-width: 0; }
+  .drawings-list { display: flex; overflow-x: auto; }
+  .drawings-sheet { width: 170px; flex: none; }
+  /* The close button goes to the corner of the window. */
+  .drawings aside { position: static; border-left: 0; overflow: visible; }
+}
 /* A file from another tool: how far it is read, then what became of its elements. */
 .reading {
   /* Clear of the button on the edge that opens the left slot. */
@@ -431,7 +489,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .detail-body .field { display: grid; grid-template-columns: 74px 1fr; gap: 8px; align-items: center; }
 .detail-body .field > label { color: var(--muted); }
 .detail-body .controls { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; min-width: 0; }
-.detail-body input, .detail-body select {
+.detail-body input, .detail-body select, .detail-body textarea {
   font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 5px;
   padding: 3px 6px; min-width: 0; flex: 1;
 }

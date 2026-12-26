@@ -3,10 +3,12 @@
 use basil_core::Timestamp;
 use basil_web::Listener;
 use basil_web::session::describe;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
-use web_sys::{Document, Element, HtmlElement, Window};
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{
+    Blob, BlobPropertyBag, Document, Element, HtmlAnchorElement, HtmlElement, Url, Window,
+};
 
 pub fn window() -> Window {
     web_sys::window().expect("the viewer runs in a browser window")
@@ -343,4 +345,44 @@ pub fn parse_hex(s: &str) -> Option<[f32; 3]> {
             .map(|v| v as f32 / 255.0)
     };
     Some([c(0)?, c(2)?, c(4)?])
+}
+
+/// The day it is here, at midnight UTC, as the date fields have it.
+pub fn today() -> Timestamp {
+    let now = js_sys::Date::new_0();
+    let days = describe::days_from_civil(
+        now.get_full_year().into(),
+        now.get_month() + 1,
+        now.get_date(),
+    );
+    Timestamp(days * 86_400)
+}
+
+/// Saves files. The last one is kept until the next: the browser reads it after the click.
+#[derive(Default)]
+pub struct Download {
+    last: RefCell<Option<String>>,
+}
+
+impl Download {
+    /// An address for bytes of a media type, until it is revoked.
+    pub fn link(bytes: &[u8], kind: &str) -> Result<String, JsValue> {
+        let options = BlobPropertyBag::new();
+        options.set_type(kind);
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
+        Url::create_object_url_with_blob(&blob)
+    }
+
+    pub fn save(&self, name: &str, kind: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let url = Download::link(bytes, kind)?;
+        let link: HtmlAnchorElement = create("a", "", "").dyn_into()?;
+        link.set_href(&url);
+        link.set_download(name);
+        link.click();
+        if let Some(old) = self.last.replace(Some(url)) {
+            Url::revoke_object_url(&old)?;
+        }
+        Ok(())
+    }
 }

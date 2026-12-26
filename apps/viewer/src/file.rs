@@ -4,20 +4,22 @@
 
 use crate::read::{Answer, Reader};
 use crate::ui::{
-    append, create, el, on_click, report, set_pressed, set_text, target_closest, window,
+    Download, append, create, el, on_click, report, set_pressed, set_text, target_closest, today,
+    window,
 };
 use basil_core::{Aabb, CameraCommand, Command, EngineError, ImportedModel, Timestamp};
-use basil_sample::{PROJECT_END, PROJECT_START, SURVEY_OFFSET, cafe_project, reference_project};
-use basil_web::session::{Session, describe, import, project};
+use basil_sample::{
+    DAY, PROJECT_END, PROJECT_START, SURVEY_OFFSET, cafe_project, clinic_project, reference_project,
+};
+use basil_web::session::{Session, import, project};
 use basil_web::{Listener, WebViewer};
 use glam::DVec3;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    Blob, BlobPropertyBag, Element, File, HtmlAnchorElement, HtmlDialogElement, HtmlElement,
-    HtmlInputElement, HtmlProgressElement, Url,
+    Element, File, HtmlDialogElement, HtmlElement, HtmlInputElement, HtmlProgressElement,
 };
 
 /// What Save calls a project that wasn't opened from a file.
@@ -26,6 +28,7 @@ const UNTITLED: &str = "basil-project.json";
 #[derive(Clone, Copy)]
 pub enum Sample {
     Reference,
+    Clinic,
     Cafe,
 }
 
@@ -34,6 +37,7 @@ impl Sample {
     pub fn named(id: Option<&str>) -> Sample {
         match id {
             Some("cafe") => Sample::Cafe,
+            Some("clinic") => Sample::Clinic,
             _ => Sample::Reference,
         }
     }
@@ -43,11 +47,13 @@ impl Sample {
     pub fn open(self, viewer: &WebViewer) -> Result<Command, EngineError> {
         let sample = match self {
             Sample::Reference => reference_project(DVec3::ZERO),
+            Sample::Clinic => clinic_project(DVec3::ZERO),
             Sample::Cafe => cafe_project(DVec3::ZERO),
         };
         let mut session = Session::new();
         // Groups first: entities reference them.
         for command in [
+            Command::SetProjectInfo { info: sample.info },
             Command::UpsertGroups {
                 groups: sample.groups,
             },
@@ -60,6 +66,7 @@ impl Sample {
         ] {
             session.dispatch(&command)?;
         }
+        session.hide_rooms()?;
         viewer.update(|s| s.open(&session))?;
         let (eye, target, parallel, frame) = match self {
             Sample::Reference => {
@@ -73,6 +80,16 @@ impl Sample {
                 (
                     DVec3::new(38.0, -46.0, 30.0),
                     DVec3::new(0.0, 0.0, 6.0),
+                    false,
+                    Command::FrameAll,
+                )
+            }
+            // While the west wing is being rebuilt, from the side of the entrance to come.
+            Sample::Clinic => {
+                viewer.set_time(Timestamp(PROJECT_START + 30 * DAY))?;
+                (
+                    DVec3::new(20.0, -34.0, 30.0),
+                    DVec3::new(0.0, -2.0, 0.0),
                     false,
                     Command::FrameAll,
                 )
@@ -149,8 +166,7 @@ struct Files {
     reader: RefCell<Option<Reader>>,
     /// What the last picked file was for, to pick another one after it failed.
     purpose: Cell<Purpose>,
-    /// The last download, kept until the next one: the browser reads it after the click.
-    download: RefCell<Option<String>>,
+    download: Download,
     /// Lets the panels drop what they remember about the old project.
     replaced: Box<dyn Fn()>,
 }
@@ -212,17 +228,6 @@ fn show_summary((text, problems): &Summary) {
     el::<HtmlElement>("reading-progress").set_hidden(true);
 }
 
-/// The day it is here, at midnight UTC, as the date fields have it.
-fn today() -> Timestamp {
-    let now = js_sys::Date::new_0();
-    let days = describe::days_from_civil(
-        now.get_full_year().into(),
-        now.get_month() + 1,
-        now.get_date(),
-    );
-    Timestamp(days * 86_400)
-}
-
 /// The name of an IFC file without its ending, or nothing for another file.
 fn ifc_stem(name: &str) -> Option<&str> {
     let (stem, ending) = name.rsplit_once('.')?;
@@ -245,18 +250,8 @@ impl Files {
     fn save(&self) -> Result<(), JsValue> {
         let bytes =
             project::save(&self.viewer.session()).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        let options = BlobPropertyBag::new();
-        options.set_type("application/json");
-        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice()));
-        let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &options)?;
-        let url = Url::create_object_url_with_blob(&blob)?;
-        let link: HtmlAnchorElement = crate::ui::create("a", "", "").dyn_into()?;
-        link.set_href(&url);
-        link.set_download(&self.name.borrow());
-        link.click();
-        if let Some(old) = self.download.replace(Some(url)) {
-            Url::revoke_object_url(&old)?;
-        }
+        let name = self.name.borrow();
+        self.download.save(&name, "application/json", &bytes)?;
         self.viewer.update(Session::mark_saved);
         Ok(())
     }
@@ -273,6 +268,7 @@ impl Files {
         }
         let what = match &next {
             Next::Sample(Sample::Reference) => "the three-storey sample".to_string(),
+            Next::Sample(Sample::Clinic) => "the clinic sample".to_string(),
             Next::Sample(Sample::Cafe) => "the café sample".to_string(),
             Next::File { name, .. } => format!("“{name}”"),
         };
@@ -457,7 +453,7 @@ pub fn install(
         pending: RefCell::default(),
         reader: RefCell::default(),
         purpose: Cell::new(Purpose::Open),
-        download: RefCell::default(),
+        download: Download::default(),
         replaced: Box::new(replaced),
     });
     let mut out = vec![
@@ -484,6 +480,10 @@ pub fn install(
     }));
     let f = files.clone();
     out.push(on_click("reading-close", move || f.stop_reading()));
+    out.push(on_click("file-drawings", || {
+        set_open(false);
+        el::<HtmlElement>("open-drawings").click();
+    }));
     let f = files.clone();
     out.push(on_click("file-save", move || {
         set_open(false);

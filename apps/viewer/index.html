@@ -25,6 +25,10 @@
           <section id="route-tools" aria-label="Service routes" aria-live="polite" hidden></section>
           <div class="panel modebar">
             <button id="file" type="button" class="chip" aria-haspopup="menu" aria-expanded="false" title="Open or save a project, import a model, or start from a sample">File</button>
+            <button id="open-drawings" type="button" class="tool insert drawings-button" aria-haspopup="dialog" aria-label="Phase drawings" title="Phase drawings: a sheet for each phase, to scale, to look through and download as PDF, DXF or SVG">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3z M15.5 5v14 M15.5 14.5H21" /><path d="M6 15.5V9h6.5v6.5z M9 9v3" /></svg>
+              <span>Drawings</span>
+            </button>
             <span class="divider" aria-hidden="true"></span>
             <div class="tools" role="group" aria-label="Tools">
               <button id="tool-select" type="button" class="tool" data-tool="select" aria-pressed="true" aria-label="Select" title="Select (1): click an element for its details, or drag a box around several (G cycles tools)">
@@ -146,8 +150,10 @@
           <button type="button" class="asset" role="menuitem" id="file-open">Open…</button>
           <button type="button" class="asset" role="menuitem" id="file-import">Import…</button>
           <button type="button" class="asset" role="menuitem" id="file-save">Save</button>
+          <button type="button" class="asset" role="menuitem" id="file-drawings" aria-haspopup="dialog">Phase drawings…</button>
           <h3>New from sample</h3>
           <button type="button" class="asset" role="menuitem" data-sample="reference">Three-storey building</button>
+          <button type="button" class="asset" role="menuitem" data-sample="clinic">Clinic renovation in phases</button>
           <button type="button" class="asset" role="menuitem" data-sample="cafe">Café</button>
           <hr>
           <button type="button" class="asset" role="menuitem" id="settings" aria-haspopup="dialog" aria-expanded="false">Settings…</button>
@@ -174,6 +180,74 @@
             <button type="button" id="file-retry" class="primary">Choose another file…</button>
             <button type="button" id="file-replace" class="primary">Replace project</button>
           </div>
+        </dialog>
+        <!-- The phase drawings: the sheets, the one that shows, and what goes on them. -->
+        <dialog id="drawings" class="drawings" aria-labelledby="drawings-title">
+          <nav aria-label="Sheets">
+            <h2 id="drawings-title">Phase drawings</h2>
+            <div id="drawings-list" class="drawings-list"></div>
+          </nav>
+          <div id="drawings-view" class="drawings-view">
+            <img id="drawings-page" alt="" title="Click for a closer look" hidden>
+            <p id="drawings-empty" hidden>There are no phases to draw yet. See what is missing on the right.</p>
+          </div>
+          <aside>
+            <button type="button" id="drawings-close" class="icon" aria-label="Close the drawings" title="Close (Esc)">×</button>
+            <section id="drawings-phase">
+              <h3>This phase</h3>
+              <label>Notes on this sheet
+                <textarea id="drawings-note" rows="4" maxlength="2000"></textarea>
+              </label>
+              <button type="button" id="drawings-model" title="Close the drawings and see the model on the last day of this phase">Show in the model</button>
+            </section>
+            <section>
+              <h3>Before you send them</h3>
+              <p id="drawings-clear" hidden>Nothing to fix.</p>
+              <ul id="drawings-checks"></ul>
+            </section>
+            <section id="drawings-options">
+              <h3>Sheets</h3>
+              <label>One for each
+                <select id="drawings-split">
+                  <option value="phases">Phase</option>
+                  <option value="months">Month</option>
+                  <option value="weeks">Week</option>
+                </select>
+              </label>
+              <label>Removal
+                <select id="drawings-removal" title="Where a phase takes out and puts in, draw both on one sheet or each on its own">
+                  <option value="together">With the new work</option>
+                  <option value="apart">On its own sheet</option>
+                </select>
+              </label>
+              <label>Paper <select id="drawings-paper"></select></label>
+              <label>Ink
+                <select id="drawings-ink">
+                  <option value="color">Color</option>
+                  <option value="mono">Black and white</option>
+                </select>
+              </label>
+            </section>
+            <section id="drawings-info">
+              <h3>Title block</h3>
+              <label>Project <input id="drawings-name" type="text" autocomplete="off" maxlength="120"></label>
+              <label>Address <input id="drawings-address" type="text" autocomplete="off" maxlength="160"></label>
+              <label>Client <input id="drawings-client" type="text" autocomplete="off" maxlength="80"></label>
+              <label>Architect <input id="drawings-architect" type="text" autocomplete="off" maxlength="80"></label>
+              <label>Number <input id="drawings-number" type="text" autocomplete="off" maxlength="40"></label>
+              <label>Status <input id="drawings-status-text" type="text" autocomplete="off" maxlength="40" placeholder="For review"></label>
+              <label>Revision <input id="drawings-revision" type="text" autocomplete="off" maxlength="16"></label>
+            </section>
+            <footer>
+              <button type="button" id="drawings-pdf" class="primary">Download PDF</button>
+              <div>
+                <button type="button" id="drawings-dxf" title="The plans on this sheet for CAD, at the model’s own coordinates in meters">DXF</button>
+                <button type="button" id="drawings-svg" title="This sheet as an SVG picture">SVG</button>
+                <button type="button" id="drawings-csv" title="What goes in and comes out in each phase, for a spreadsheet">Quantities</button>
+              </div>
+              <p id="drawings-status" role="status"></p>
+            </footer>
+          </aside>
         </dialog>
         <div id="catalog" class="panel catalog" role="menu" aria-label="Insert an element" hidden></div>
         <div id="draw-menu" class="panel catalog draw-menu" role="menu" aria-label="Draw an element" hidden></div>

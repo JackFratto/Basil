@@ -661,6 +661,7 @@ pub async fn run() -> Result<(), String> {
             blueprint.clear();
         }));
     }
+    listeners.extend(crate::drawings::install(&viewer));
     listeners.extend(crate::catalog::install(&viewer));
     listeners.extend(crate::draw::install(&viewer));
     listeners.extend(crate::theme::install(&viewer));
@@ -811,7 +812,7 @@ fn hotkeys(
                     modifiers: modifiers(&e),
                 });
             }
-            if typing(&e) || crate::file::dialog_open() {
+            if typing(&e) || dialog_open() {
                 return;
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
@@ -906,7 +907,7 @@ fn hotkeys(
                 alt_viewer.input(&InputEvent::KeyUp { code: e.code() });
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
-            if e.code() == "Space" && plain && !typing(&e) && !crate::file::dialog_open() {
+            if e.code() == "Space" && plain && !typing(&e) && !dialog_open() {
                 e.prevent_default();
             }
         }),
@@ -1523,4 +1524,9 @@ fn install_wheel_hook(wheel: &Rc<crate::wheel::Wheel>) {
         &"wheelOpen".into(),
         &Closure::<dyn Fn() -> bool>::new(move || w.is_open()).into_js_value(),
     );
+}
+
+/// True while a dialog is up: keys belong to it, not the view behind it.
+fn dialog_open() -> bool {
+    crate::file::dialog_open() || crate::drawings::is_open()
 }
