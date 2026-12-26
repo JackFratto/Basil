@@ -21,12 +21,19 @@ impl Folder {
         path.canonicalize().map(Folder)
     }
 
-    /// The file `name`, if it is in the folder, links followed.
+    /// The file `name`, if it is in the folder, links followed. A name that leads out is refused
+    /// before anything looks for it: on Windows it can be on another computer, and looking there
+    /// signs in to it.
     fn find(&self, name: &str) -> Result<PathBuf, String> {
+        let outside = || format!("{name:?} is outside the folder Basil was given");
+        let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+        if !Path::new(name).components().all(inside) {
+            return Err(outside());
+        }
         let path = self.0.join(name).canonicalize();
         let path = path.map_err(|e| format!("can't open {name:?}: {e}"))?;
         if !path.starts_with(&self.0) {
-            return Err(format!("{name:?} is outside the folder Basil was given"));
+            return Err(outside());
         }
         Ok(path)
     }

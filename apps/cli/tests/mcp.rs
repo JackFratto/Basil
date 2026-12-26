@@ -180,7 +180,15 @@ fn what_an_agent_may_not_do_changes_nothing() {
         assert!(said.contains(why), "{arguments}: {said}");
     };
     let save = |name: &str| json!({"file": "house.ifc", "saveAs": name});
-    refused(json!({"file": "../private.ifc"}), "outside the folder");
+    // The last is another computer on Windows: just looking there would sign in to it.
+    for file in [
+        "../private.ifc",
+        "../missing.ifc",
+        "/missing.ifc",
+        "//127.0.0.1/missing/x.ifc",
+    ] {
+        refused(json!({"file": file}), "outside the folder");
+    }
     refused(json!({"file": "missing.ifc"}), "can't open");
     refused(json!({"file": "."}), "Basil opens .ifc and .json");
     for name in [
