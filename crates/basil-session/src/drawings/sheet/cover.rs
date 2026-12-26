@@ -5,7 +5,7 @@ use crate::describe::{civil, days_from_civil, money};
 use crate::drawings::Split;
 use crate::drawings::check::PARTS;
 use crate::drawings::page::{At, BLACK, Look, Pen, WHITE, fit, wrap};
-use crate::drawings::steps::{MONTHS, Part, between};
+use crate::drawings::steps::{Half, MONTHS, Part, between};
 use basil_core::Timestamp;
 use basil_core::schedule::DAY;
 
@@ -231,7 +231,7 @@ impl Sketch<'_> {
         let step = &self.set.steps[index];
         let words = 15.0 * k;
         self.picture(
-            Some(index),
+            Some((index, Half::Both)),
             [x + 3.0 * k, y + 3.0 * k],
             [w - 6.0 * k, h - words - 3.0 * k],
         );

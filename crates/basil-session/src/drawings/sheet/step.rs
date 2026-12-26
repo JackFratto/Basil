@@ -418,7 +418,7 @@ impl Sketch<'_> {
         let top = self.min[1];
         let tall = 58.0 * k;
         self.picture(
-            Some(index),
+            Some((index, half)),
             [self.column + 1.0 * k, top + 1.0 * k],
             [self.max[0] - self.column - 2.0 * k, tall],
         );

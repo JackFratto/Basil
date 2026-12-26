@@ -508,6 +508,17 @@ fn removal_can_have_a_sheet_of_its_own() {
     let hoarding = hoarding.map(|(_, id)| id).next().unwrap();
     assert!(set.on_plans(3).contains(&(hoarding, Part::Temporary)));
     assert!(set.on_plans(4).contains(&(hoarding, Part::TakenDown)));
+    // Nor does the picture show the other half's work.
+    let shown = |sheet: usize, color: [u8; 3]| {
+        let page = set.page(sheet);
+        let pictures = page.items.iter().filter_map(|item| match item {
+            Item::Picture { picture, .. } => Some(picture),
+            _ => None,
+        });
+        pictures.flat_map(|p| &p.palette).any(|c| *c == color)
+    };
+    let new = [112, 158, 214];
+    assert!(!shown(3, new) && shown(4, new));
     // The price of the new work isn't what the removal costs.
     assert!(set.cost_on(3).is_none() && set.cost_on(4).is_some());
     assert!(!set.svg(3).contains("Cost of this work"));

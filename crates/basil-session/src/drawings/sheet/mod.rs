@@ -7,7 +7,7 @@ mod step;
 use super::axo::{self, Solid};
 use super::outline::triangles;
 use super::page::{At, BLACK, Item, Look, Page, Pen, Rgb, Text, WHITE, fit};
-use super::steps::{MONTHS, Part};
+use super::steps::{Half, MONTHS, Part};
 use super::{Content, Drawings, Sheet, Split};
 use crate::describe::civil;
 use basil_core::{EntityId, Timestamp, props};
@@ -284,16 +284,17 @@ impl Sketch<'_> {
     // -------------------------------------------------------------- pictures
 
     /// The building during a step, or all of it in its phases' colors.
-    fn picture(&mut self, step: Option<usize>, at: At, size: [f64; 2]) {
+    fn picture(&mut self, step: Option<(usize, Half)>, at: At, size: [f64; 2]) {
         let set = self.set;
         let mono = self.mono();
-        let top = set.top(step);
+        let top = set.top(step.map(|(i, _)| i));
         let above = |e: &basil_core::Entity| e.world_bounds().min.z > top - 0.5;
         let solids = set.drawable().filter_map(|e| {
             let (color, line, ghost) = match step {
-                Some(i) => {
+                Some((i, half)) => {
                     // Another phase's work would hide this one's, or look as if it came first.
-                    let part = set.steps[i].part(e).filter(|p| *p != Part::Other)?;
+                    let shows = |p: &Part| *p != Part::Other && half.shows(*p);
+                    let part = set.steps[i].part(e).filter(shows)?;
                     if part == Part::Existing && above(e) {
                         return None;
                     }
