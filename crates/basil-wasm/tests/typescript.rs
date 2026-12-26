@@ -6,7 +6,7 @@
 
 use basil_core::camera::{CameraError, CameraLimits, CameraObservation, Projection};
 use basil_core::input::{DragMode, KeyBindings};
-use basil_core::manipulator::Edit;
+use basil_core::manipulator::{Axis, Edit};
 use basil_core::voxels::{ColumnEdit, Edge, Material, Outlines, Rim, Run, Voxels};
 use basil_core::*;
 use basil_render::{ColorBy, GroundStyle, Theme, ViewMode};
@@ -77,6 +77,7 @@ fn render() -> String {
         Theme::decl(&cfg),
         Timestamp::decl(&cfg),
         Tool::decl(&cfg),
+        Axis::decl(&cfg),
         ViewMode::decl(&cfg),
         Viewport::decl(&cfg),
         Voxels::decl(&cfg),

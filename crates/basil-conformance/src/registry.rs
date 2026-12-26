@@ -285,15 +285,15 @@ pub const INVARIANTS: &[Invariant] = &[
         "SNP-001",
         Engine,
         "snp_001_snaps_meet_their_target",
-        "While an element is moved, whenever one of its snap points (corners, edge midpoints, face centers) comes within 10 px of another element's on screen, it snaps: the two points meet along every direction the handle allows, the element moves in no other direction, and the snap never drags it more than 20 px across the screen.",
-        "Snapping is how elements are placed exactly in a 3D view; it has to be predictable, complete and never yank the element somewhere unexpected."
+        "With snapping on, a moved element snaps whenever one of its snap points (corners, edge midpoints, face centers) comes within 6 px of another element's on screen and is close to it in space too (within a length that looks 12 px long there), and never otherwise: the two points meet along every direction the handle allows, and the element moves in no other direction and no farther than that length.",
+        "Snapping is how elements are placed exactly in a 3D view; it has to be predictable, offer only points the person is aiming at, not everything that happens to line up behind the element, and never yank the element somewhere unexpected."
     ),
     inv!(
         "SNP-002",
         Engine,
         "snp_002_otherwise_moves_round_to_the_grid",
-        "With no snap point in reach, a move rounds to the 0.1 m grid along the handle's directions, by at most half a step, and moves nowhere else.",
-        "Free-hand moves still land on clean dimensions."
+        "With snapping on and no snap point in reach, a move rounds to the 0.1 m grid along the handle's directions, by at most half a step, and moves nowhere else.",
+        "A snapping move always lands on clean dimensions."
     ),
     inv!(
         "SCL-001",

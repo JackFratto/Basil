@@ -296,12 +296,6 @@ fn the_details_extent_covers_the_selection_and_its_dimensions() {
         .map(|c| obs.project_to_screen(*c, &vp).unwrap())
         .collect::<Vec<_>>();
     inside.extend(s.dimension_labels().iter().map(|l| (l.x, l.y)));
-    // And the gizmo's arms, which the card must not cover either.
-    let g = s.gizmo().unwrap();
-    inside.push(
-        obs.project_to_screen(g.axis_point(Axis::X, g.length), &vp)
-            .unwrap(),
-    );
     for (x, y) in inside {
         assert!(
             x >= x0 && x <= x1 && y >= y0 && y <= y1,

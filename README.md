@@ -234,20 +234,23 @@ one-metre move, repair the waste connection alone, then restore both runs.
 | R / F | Move up / down |
 | Shift | Move faster (turning speed is unchanged) |
 | Home | Frame everything that exists at the current time ("zoom extents") |
-| Z | The display wheel under the pointer: Wireframe / Inspect / Render on top, Element / Systems / Install status colors below. Click a choice (or anywhere toward it), or hold Z, point and let go; Z again or Esc closes it |
+| Z (when nothing is being dragged) | The display wheel under the pointer: Wireframe / Inspect / Render on top, Element / Systems / Install status colors below. Click a choice (or anywhere toward it), or hold Z, point and let go; Z again or Esc closes it |
 | Space | Play / pause the 4D schedule |
 | V / Shift+V | Next / previous view mode (or use the display switcher, top right) |
-| 1 / 2 / 3 | Wireframe / Inspect / Render |
+| Shift+1 / 2 / 3 | Wireframe / Inspect / Render |
+| 1 / 2 / 3 / 4 | The tools, top left: **Select** / Move / Rotate / Scale. Picking one puts away Insert, Draw or a brush |
 | C | Color by building system, or back to element colors (any mode) |
 | Hover | Mark the element under the pointer (a touch more ink, and its row in the panel) |
 | Hold ⌥ (Alt) over an element | Show its dimensions |
-| Click | Select the element under the pointer (click empty space to clear); Shift+click adds or removes one |
-| G | With a selection: cycle Move → Rotate → Scale (or click the tool icons, top-left) |
-| Drag a handle | Move along an arrow, or in two axes with a square (XY, YZ, XZ), or the center disc in the view plane; rotate on a ring; scale by dragging a face's handle (every face has one): that face moves, the opposite face stays put, and only that dimension changes |
-| (while dragging) | Snaps on: moves (and stretched faces) click onto other elements' corners, edge midpoints and face centers, else 0.1 m steps; rotations 15°, sizes 0.1 m. Hold **Alt** to drag freely |
+| Click | Select the element under the pointer (click empty space to clear); Shift+click adds or removes one. Works with any tool; with Select it shows the element's details card |
+| G | Cycle Select → Move → Rotate → Scale (skipping what the selection can't use) |
+| Drag a handle | Move along an arrow, or in the view plane with the ring in the center; rotate on a ring; scale by dragging a face's handle (every face has one): that face moves, the opposite face stays put, and only that dimension changes |
+| M | Turn snapping on or off (or click the magnet beside Draw). It starts off: elements go exactly where you put them. On, moves (and stretched faces) click onto other elements' corners, edge midpoints and face centers, else go in 0.1 m steps; rotations step by 15°, sizes by 0.1 m |
+| Hold Ctrl or ⌘ (while dragging, inserting or drawing) | Snap just for now, or with snapping on, move freely |
+| X / Y / Z, Shift+X / Y / Z (while moving) | Lock the move to that axis, or with Shift to the plane across it: **Shift+Z** keeps the height. The same key again unlocks it. Works from any handle, once the element has begun to move |
 | ← → ↑ ↓ / Page Up, Page Down | Nudge the selection 0.1 m (Shift: 1 m) across the view / up and down |
 | I | Insert another of the last element chosen from the Insert catalog (a 1 m block at first); click to place it (Esc cancels) |
-| B | Draw another of the last element chosen from the Draw menu (a floor slab at first): click a corner, the opposite corner, then the height (Esc cancels at any step; hold Alt to draw freely) |
+| B | Draw another of the last element chosen from the Draw menu (a floor slab at first): click a corner, the opposite corner, then the height (Esc cancels at any step) |
 | Delete / Backspace | Delete the selected elements (in the sequence: the selected link) |
 | ⌘D / Ctrl+D | Duplicate the selected element beside itself (again for a row); the copy is selected |
 | Ctrl/⌘+Z, Ctrl/⌘+Shift+Z | Undo / redo an edit (one whole drag, or one run of nudges, per step) |
@@ -292,7 +295,8 @@ columns 0.5 m square at the first edit, their heights kept to the millimetre
 (`basil_core::Voxels`: runs of solid ground per column, each in one material, so overhangs are
 possible), with a 4 m base under them to dig into. Columns beside something drawn also keep their
 distance to its outline, so a cut is one upright face along the curve drawn, and paint ends on it,
-not on the columns' square sides. Every terrain tool edits those columns
+not on the columns' square sides. The ground keeps its slope right up to an outline, so contours
+run on across it. Every terrain tool edits those columns
 (`Command::EditVoxels`, one undo step per edit), and an edit rebuilds only the chunks of the mesh
 it reaches. Clicking, zooming, orbiting and inserting land on the surface as drawn, and in Render
 mode the buildings' shadows fall on it as hatching. The sample site is neutral on purpose: a
@@ -312,7 +316,7 @@ in perspective: every camera invariant is checked in both projections
 **Display: how it's drawn, and how it's colored**, chosen independently from the switcher at the
 top right of the viewport or the **Z** wheel under the pointer.
 
-How it's drawn (1 / 2 / 3, or V to cycle):
+How it's drawn (Shift+1 / 2 / 3, or V to cycle):
 
 - **Wireframe**: a pencil line drawing; edges hidden behind other elements are dashed and
   lighter.
@@ -331,9 +335,11 @@ How it's colored, in any of those modes (REN-018):
   muted red, at the timeline's current date, so 4D playback sweeps the work front across the
   model (`ColorBy::status`).
 
-**Click** an element (in any mode) to select it and pin its details card (name, group, system,
-cost, placement order, 4D status) beside it; it stays with the element as the view moves and
-follows the timeline, and goes when you deselect (Esc, or click empty space). **Drag a box** to
+**Click** an element (in any mode) to select it. With the **Select** tool (**1**, the one you start
+with) that pins its details card (name, group, system, cost, placement order, 4D status) beside
+it; it stays with the element as the view moves and follows the timeline, and goes when you
+deselect (Esc, or click empty space) or take up another tool. The other tools select too, but show
+their handles instead of the card. **Drag a box** to
 select several: left to right catches what lies wholly inside it, right to left everything it
 touches, as in CAD tools (SEL-001); Shift adds to the selection, and Shift+click adds or removes
 one element (SEL-002). Each selected element is marked by one solid black outline around its
@@ -342,7 +348,7 @@ Zoom to act on them all (one undo step), and the panel shows how many and what t
 Rotate and Scale work on one element at a time. **Hold ⌥ (Alt) over an element** to see its
 **dimensions**: width, depth and height as solid dimension strings (extension lines, a
 dimension line with arrowheads, labels in DotGothic16) on the sides facing you; they follow the
-element live while you Alt-drag it with the gizmo (DIM-001 to DIM-003). Selection, dimension
+element live if you hold it while dragging the gizmo (DIM-001 to DIM-003). Selection, dimension
 geometry and where the card goes come from `basil-session` (`Session::selected`, `marquee`,
 `dimensions`, `dimension_labels`, `details_extent`), so every host shows the same.
 
@@ -416,26 +422,33 @@ Project: an element is pushed later if a predecessor requires it, and moving one
 downstream (never earlier). Loops are refused. The engine enforces this for every command (SCH
 invariants), so imports, scripts and plugins can't break it either.
 
-**The edit gizmo** (Move, Rotate, Scale; G cycles) follows one visual language. Hue is
+**The edit gizmo** (Move **2**, Rotate **3**, Scale **4**; G cycles) follows one visual language. Hue is
 identity: X red, Y green, Z blue, always; a hovered or held handle gets heavier, never another
-color. Every stroke sits on a thin paper halo, so handles read over any element. A handle
-turning to point at you fades out (and stops being grabbable) instead of popping. The far half
-of each rotate ring thins to a hairline, so you can see which side faces you, and scale grips
-on faces turned away are small and hollow. While you drag, only the handle you hold stays, with
-a dashed ghost of where the element started, a guide along the constraint, and a readout beside
-the pointer (`X +1.20 m`, `Z +30°`, `W +450 mm`; `Session::gizmo_readout`). Move has arrows
-with cone heads, squares between them for moving in a plane, and a center disc for moving in
-the view plane. Rotate has a ring per axis; dragging one shows the swept wedge and its 15°
-stops. Scale puts a grip just outside the middle of each face: hover one and that face lights
-up. Tests and scripts can find any handle with `Manipulator::grab_point` / `drag_point`.
+color. Handles are thin, flat lines in full color with nothing around them, drawn by their own
+shader from their exact shapes (`basil_core::sketch::Mark`), so they stay smooth at any size. A
+handle turning to point at you fades out (and stops being grabbable) instead of popping. The
+far half of each rotate ring thins to a hairline, so you can see which side faces you, and
+scale grips on faces turned away are small and hollow. While you drag, only the handle you hold
+stays, with a dashed ghost of where the element started, a guide along the constraint, and a
+readout beside the pointer (`X +1.20 m`, `Z +30°`, `W +450 mm`; `Session::gizmo_readout`). Move
+has an arrow per axis and a ring in the center for moving in the view plane. Planes have no
+handles: once a move is under way, Shift+X, Y or Z locks it to the plane across that axis, and
+X, Y or Z alone to the axis (`Action::LockMove`), whichever handle it started from. Rotate has
+a ring per axis; dragging one shows the swept wedge, with a mark every 15°. Scale puts a grip just
+outside the middle of each face: hover one and that face lights up. Tests and scripts can find
+any handle with `Manipulator::grab_point` / `drag_point`.
 
-**Moving and snapping.** While an element moves, its **snap points** (corners,
-edge midpoints, face centers) click onto any other element's within 10 px on screen: exactly for
-a free move, flush along the arrow or square otherwise. An orange marker (square = corner,
-triangle = midpoint, circle = face center) and a label show what it caught, and a guide line
-runs along the arrow being dragged. With nothing in reach, the move steps by 0.1 m. Hold Alt to
-move freely. The arrow keys nudge the selection 0.1 m (1 m with Shift) along the horizontal axes
-closest to the view, Page Up / Page Down vertically (SNP invariants).
+**Moving and snapping.** Elements go exactly where the pointer puts them, until you turn
+**snapping** on: the magnet beside Draw, **M**, or `{ type: "toggleSnapping" }` from scripts. Holding
+Ctrl or ⌘ switches it for as long as the key is down, also in the middle of a drag. It covers moves,
+rotations, scaling, Insert and Draw alike. While it is on, a moving element's **snap points**
+(corners, edge midpoints, face centers) click onto another element's that is within 6 px on screen
+and close to it in the model too, not merely in line with it from where you look: exactly for a free
+move, flush along the axis or plane otherwise. A thin red box marks the point it caught
+and a label names it (corner, midpoint or face center), and a guide line runs along
+each axis the move is held to. With nothing in reach, the move steps by 0.1 m. The arrow keys
+nudge the selection 0.1 m (1 m with Shift) along the horizontal axes closest to the view, Page Up /
+Page Down vertically, whether snapping is on or not (SNP invariants).
 
 **Insert** (the button next to the tools) opens a catalog of ready-made construction elements:
 concrete and steel columns, steel beams, a diagonal steel strut, concrete walls, slab panels, pad
@@ -445,8 +458,8 @@ and site hoarding (plus a plain 1 m block). Each comes with a typical size, buil
 material, render material and unit rate, so its quantity (each, m, m² or m³) and cost follow from
 its size (`basil_session::catalog`, or `{ type: "insertAsset", asset: "doorway" }` from
 scripts). The chosen element follows the pointer, resting on whatever surface is under it (any
-face of an element, or the ground; a leaning strut rests on its lowest corner), sliding onto snap
-points and the 0.1 m grid as it goes; I places another of the same. Click to place it; it's
+face of an element, or the ground; a leaning strut rests on its lowest corner), and with snapping
+on it slides onto snap points and the 0.1 m grid as it goes; I places another of the same. Click to place it; it's
 numbered after its kind ("Doorway 2"), installs on the current date, joins the selected group (or
 the group of what it was placed on), and is selected with the move tool, so its size (W × D × H,
 which keeps it resting where it is), system, material, dates and group are right there in the
@@ -456,26 +469,26 @@ editor.
 pick a floor, roof, wall, column, beam or plain mass from its menu, then click a corner on
 whatever is under the pointer (an element's top, the terrain or the ground), the opposite corner
 of its footprint on that level, and finally its height, measured up the vertical through that
-corner. A grid fades in around the pointer and every point snaps to it, or to other elements'
-corners, edge midpoints and face centers; the cell grows as you zoom out so it stays a
+corner. With snapping on, a grid fades in around the pointer and every point snaps to it, or to
+other elements' corners, edge midpoints and face centers; the cell grows as you zoom out so it stays a
 comfortable size on screen (0.1 m to 10 m), and is fixed, lined up with the first corner, once
 you click. The outline always shows what the next click makes, and a readout beside the pointer
-gives the grid, then the footprint ("6.00 m × 4.50 m"), then the height. A footprint drawn as a
+gives the grid (while snapping), then the footprint ("6.00 m × 4.50 m"), then the height. A footprint drawn as a
 line is as narrow as the element goes, its thinnest standard side, centered on the line (a wall's
 200 mm, a floor's 250 mm), and one drawn as a point is that wide both ways (a 400 × 400 column);
 a third click without lifting the height gives its standard height (a slab's thickness). The new
 element is priced like an inserted one, selected, and one undo step; the tool stays on for the
-next. **Esc** cancels at any step; Alt draws freely (`basil_session::draw`, or
+next. **Esc** cancels at any step (`basil_session::draw`, or
 `{ type: "drawAsset", asset: "wall" }` from scripts).
 
 **Terrain tools** are in the same menu: pick a color (grass, earth, sand, water, paving, card, or
-any), then a tool.
+any), then a tool. Each works on the sheet or the ground drawn under the pointer.
 
 - **Pad:** level ground, its sides graded to meet the site. Click points for an outline, a smooth
   curve through them (Shift+click for a sharp corner, Backspace to take a point back), then click
   the first point again or press **Enter** to close it. Its level starts flush with the ground
-  where you began; move up to fill or down to cut, in whole sheets of card (0.1 m on smooth
-  ground; Alt: freely), and click. The bar sets the slope of its **sides**, from 1:1 to 1:4 or
+  where you began; move up to fill or down to cut, in whole sheets of card (on smooth
+  ground freely, or by 0.1 m with snapping on), and click. The bar sets the slope of its **sides**, from 1:1 to 1:4 or
   vertical (cut straight up and down), and a line on the ground shows where they will end (`{ type: "drawTerrain" }`,
   `{ type: "padSides", sides: "oneToThree" }`; with no site yet it makes one).
 - **Brushes:** drag over the ground. On the card model, **Raise** lays one more sheet over all a
@@ -492,8 +505,8 @@ whatever one tool makes the others can rework.
 **Scaling stretches one face** (SCL-001): the Scale tool has a grip on each of the six faces,
 along the element's own axes. Dragging one moves that face only; the opposite face stays exactly
 where it was, so a beam stretched to meet a column doesn't pull away from the one it already
-meets, and a column stretched upward keeps its base. The dragged face snaps flush to other
-elements' snap points, else the size steps by 0.1 m. There is no uniform scaling.
+meets, and a column stretched upward keeps its base. With snapping on, the dragged face
+clicks flush to other elements' snap points, else the size steps by 0.1 m. There is no uniform scaling.
 
 **An element can be a triangle mesh** (`{ type: "mesh", positions, triangles }`, MSH-001 to
 MSH-003) as well as a box. It is clicked where its triangles are, moves and turns without changing

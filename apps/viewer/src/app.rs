@@ -660,6 +660,7 @@ pub async fn run() -> Result<(), String> {
     }
     listeners.push(on_click("undo", perform(Action::Undo)));
     listeners.push(on_click("redo", perform(Action::Redo)));
+    listeners.push(on_click("snapping", perform(Action::ToggleSnapping)));
     for tool in basil_core::Tool::ALL {
         listeners.push(on_click(
             tool_button(tool),
@@ -763,15 +764,16 @@ fn hotkeys(
     let release = wheel.clone();
     let (alt_viewer, blur_viewer) = (viewer.clone(), viewer.clone());
     vec![
-        // Leaving the window with ⌥ down never delivers its key-up: let it go.
+        // Leaving the window with a modifier down never delivers its key-up: let it go.
         Listener::new(window.as_ref(), "blur", None, move |_| {
-            blur_viewer.input(&InputEvent::KeyUp {
-                code: "AltLeft".into(),
-            });
+            for code in ["AltLeft", "MetaLeft"] {
+                blur_viewer.input(&InputEvent::KeyUp { code: code.into() });
+            }
         }),
         Listener::typed(window.as_ref(), "keydown", None, move |e: KeyboardEvent| {
-            // ⌥ shows dimensions wherever focus is (the canvas only hears keys when focused).
-            if matches!(e.code().as_str(), "AltLeft" | "AltRight") && !e.repeat() {
+            // ⌥ shows dimensions, and Ctrl or ⌘ switches snapping, wherever focus is (the canvas
+            // only hears keys when focused).
+            if is_held_modifier(&e.code()) && !e.repeat() {
                 viewer.input(&InputEvent::KeyDown {
                     code: e.code(),
                     modifiers: modifiers(&e),
@@ -782,8 +784,9 @@ fn hotkeys(
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
             match e.code().as_str() {
-                // Z: the display wheel under the pointer (Z again closes it).
-                "KeyZ" if plain => {
+                // Z: the display wheel under the pointer (Z again closes it). During a drag it is
+                // the session's: it locks a move to that axis.
+                "KeyZ" if plain && !viewer.session().is_editing() => {
                     e.prevent_default();
                     if !e.repeat() {
                         wheel.toggle();
@@ -867,7 +870,7 @@ fn hotkeys(
             if e.code() == "KeyZ" {
                 release.release();
             }
-            if matches!(e.code().as_str(), "AltLeft" | "AltRight") {
+            if is_held_modifier(&e.code()) {
                 alt_viewer.input(&InputEvent::KeyUp { code: e.code() });
             }
             let plain = !e.ctrl_key() && !e.meta_key() && !e.alt_key();
@@ -876,6 +879,13 @@ fn hotkeys(
             }
         }),
     ]
+}
+
+/// The keys that do something for as long as they are held: Alt, Ctrl and ⌘.
+fn is_held_modifier(code: &str) -> bool {
+    ["Alt", "Control", "Meta"]
+        .iter()
+        .any(|k| code.starts_with(k))
 }
 
 /// `window.__basil`: read-only state for the WebDriver end-to-end tests and console use.
@@ -1043,7 +1053,7 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
         Closure::<dyn Fn() -> String>::new(move || v.tool().label().to_string()).into_js_value(),
     );
     // Screen position for grabbing a handle of the selected entity's gizmo, and dragging it:
-    // "x" | "y" | "z" (move arrows), "plane-x" | ... (the square across that axis),
+    // "x" | "y" | "z" (move arrows),
     // "ring-x" | ... (rotate rings), "face+x" | "face-x" | ... (scale grips) or "center" (the
     // element's middle, in any tool), moved by `along` (meters, or radians around a ring; 0 is where to take hold). Returns
     // [x, y, armLength], or null if that handle can't be grabbed from here.
@@ -1063,7 +1073,6 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
             let last = handle.chars().last();
             let h = match handle.as_str() {
                 "center" => Handle::Center,
-                h if h.starts_with("plane-") => Handle::Plane(axis(last)),
                 h if h.starts_with("face") => Handle::Face {
                     axis: axis(last),
                     positive: !h.starts_with("face-"),
@@ -1250,6 +1259,11 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
             })
         })
         .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "snapping",
+        Closure::<dyn Fn() -> bool>::new(move || v.session().snapping()).into_js_value(),
     );
     let v = viewer.clone();
     set(

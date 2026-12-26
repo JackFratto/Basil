@@ -284,8 +284,9 @@ impl Viewer {
         self.inner.set_show_grid(show);
     }
 
-    /// Select an entity (`undefined` clears): it is highlighted, gets the move/rotate/scale
-    /// gizmo, and becomes the orbit pivot. Dragging the gizmo edits it with `setPose` commands.
+    /// Select an entity (`undefined` clears): it is highlighted and becomes the orbit pivot. With
+    /// the move, rotate or scale tool it gets a gizmo; dragging that edits it with `setPose`
+    /// commands.
     pub fn select(&self, entity: Option<u32>) {
         self.inner.select(entity.map(basil_core::EntityId));
     }
@@ -295,7 +296,7 @@ impl Viewer {
         self.inner.selection().map(|id| id.0)
     }
 
-    /// The gizmo's edit tool.
+    /// The tool in use: `"select"` (at first), `"move"`, `"rotate"` or `"scale"`.
     #[wasm_bindgen(js_name = setTool)]
     pub fn set_tool(
         &self,
@@ -303,6 +304,11 @@ impl Viewer {
     ) -> Result<(), JsError> {
         self.inner.set_tool(from_js(tool, "tool")?);
         Ok(())
+    }
+
+    /// Whether snapping is turned on (off at first; `{ type: "toggleSnapping" }` switches it).
+    pub fn snapping(&self) -> bool {
+        self.inner.session().snapping()
     }
 
     #[wasm_bindgen(unchecked_return_type = "Tool")]

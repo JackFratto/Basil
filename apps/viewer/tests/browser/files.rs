@@ -286,7 +286,7 @@ async fn a_mesh_opens_moves_undoes_and_saves_but_does_not_resize() {
     let before = page.pose("Ramp").await;
     let (x, y, _) = page.handle_point("x", 0.0).await;
     let (to_x, to_y, _) = page.handle_point("x", 1.0).await;
-    page.drag_canvas((x, y), (to_x, to_y), false).await;
+    page.drag_canvas((x, y), (to_x, to_y)).await;
     let moved = page.pose("Ramp").await;
     assert!((moved.origin - before.origin).length() > 0.5, "{moved:?}");
     assert_eq!((moved.size, moved.rotation), (before.size, before.rotation));

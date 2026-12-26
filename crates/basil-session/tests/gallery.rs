@@ -172,9 +172,12 @@ fn gallery() {
     };
     for tool in Tool::ALL {
         s.set_tool(tool);
-        let g = s.gizmo().unwrap();
+        let Some(g) = s.gizmo() else {
+            assert_eq!(tool, Tool::Select);
+            continue;
+        };
         let (handle, along) = match tool {
-            Tool::Move => (Handle::Axis(Axis::X), 1.2),
+            Tool::Select | Tool::Move => (Handle::Axis(Axis::X), 1.2),
             Tool::Rotate => (Handle::Axis(Axis::Z), 0.8),
             Tool::Scale => (
                 Handle::Face {

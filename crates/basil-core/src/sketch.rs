@@ -1,6 +1,9 @@
 //! Flat overlay geometry: world-space triangles a renderer draws on top of the scene, unlit and
-//! without depth testing, farthest first. Tool handles, snap markers and placement previews are
-//! built from it. Widths and radii given in pixels stay the same size on screen at any distance.
+//! without depth testing, farthest first. Washes, guides and placement previews are built from it.
+//! Widths and radii given in pixels stay the same size on screen at any distance.
+//!
+//! Tool handles, and what the drawing tools draw with a [`Pen`], are [`Mark`]s instead: exact
+//! shapes the renderer draws pixel by pixel.
 //!
 //! Pure geometry of the camera observation, so what a tool draws is testable without a GPU.
 
@@ -21,6 +24,52 @@ impl FlatTri {
     pub fn centroid(&self) -> Vec3 {
         (self.vertices[0] + self.vertices[1] + self.vertices[2]) / 3.0
     }
+}
+
+/// One stroke or shape of a tool's overlay, always the same size on screen. The renderer works it
+/// out from its exact outline, so its edges are smooth without an outline around them. Marks are
+/// drawn in order, over every [`FlatTri`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub shape: MarkShape,
+    /// sRGB and opacity.
+    pub color: [f32; 4],
+}
+
+/// The outline of a [`Mark`]. Widths, radii and heads are in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MarkShape {
+    /// A stroke cut off square at its ends. Where the line comes from `before` or goes on to
+    /// `after`, it is cut along the bend instead, so the strokes of a curve meet without a gap or
+    /// an overlap.
+    Line {
+        a: Vec3,
+        b: Vec3,
+        width: f64,
+        before: Option<Vec3>,
+        after: Option<Vec3>,
+    },
+    /// From `a` to its point at `b`.
+    Arrow {
+        a: Vec3,
+        b: Vec3,
+        width: f64,
+        head_length: f64,
+        head_width: f64,
+    },
+    /// A disc, or with a `ring` width only its rim.
+    Disc {
+        c: Vec3,
+        radius: f64,
+        ring: Option<f64>,
+    },
+    /// A square upright on the screen, `half` from its center to its sides, or only its rim (on
+    /// whole pixels, so a thin one is sharp all round).
+    Square {
+        c: Vec3,
+        half: f64,
+        ring: Option<f64>,
+    },
 }
 
 /// Builds [`FlatTri`]s for one camera.
@@ -89,20 +138,9 @@ impl<'a> Sketch<'a> {
     /// A stroke `width` px wide from `a` to `b`, turned to face the camera. The part behind
     /// the camera is cut off.
     pub fn line(&mut self, a: Vec3, b: Vec3, width: f64, color: [f32; 4]) {
-        let near = self.obs.near * 2.0;
-        let depth = |p: Vec3| (p - self.obs.eye).dot(self.obs.forward);
-        let (da, db) = (depth(a), depth(b));
-        if da < near && db < near {
+        let Some((a, b)) = in_front(self.obs, a, b) else {
             return;
-        }
-        let cut = |p: Vec3, dp: f64, q: Vec3, dq: f64| {
-            if dp < near {
-                p + (q - p) * ((near - dp) / (dq - dp))
-            } else {
-                p
-            }
         };
-        let (a, b) = (cut(a, da, b, db), cut(b, db, a, da));
         let dir = b - a;
         let side = |p: Vec3| {
             let s = dir.cross(self.obs.eye - p).normalize_or_zero();
@@ -177,76 +215,6 @@ impl<'a> Sketch<'a> {
         }
     }
 
-    /// A screen-facing regular polygon outline (`n` = 3 triangle, 4 square, more ≈ circle).
-    pub fn outline(
-        &mut self,
-        c: Vec3,
-        radius: f64,
-        n: usize,
-        phase: f64,
-        width: f64,
-        color: [f32; 4],
-    ) {
-        let pts = self.around(c, radius, n, phase);
-        self.polyline(&pts, true, width, color);
-    }
-
-    /// A cone from a circular base (`radius` meters) to `tip`, shaded so it reads as solid.
-    pub fn cone(&mut self, base: Vec3, tip: Vec3, radius: f64, color: [f32; 4]) {
-        let axis = (tip - base).normalize_or_zero();
-        if axis == Vec3::ZERO {
-            return;
-        }
-        let (b1, b2) = axis.any_orthonormal_pair();
-        let toward = (self.obs.eye - base).normalize_or_zero();
-        let n = 16;
-        let ring: Vec<Vec3> = (0..n)
-            .map(|i| {
-                let a = i as f64 * TAU / n as f64;
-                b1 * a.cos() + b2 * a.sin()
-            })
-            .collect();
-        for i in 0..n {
-            let (u, v) = (ring[i], ring[(i + 1) % n]);
-            let mid = (u + v).normalize_or_zero();
-            let normal = (mid + axis * 0.6).normalize_or_zero();
-            let k = 0.72 + 0.4 * normal.dot(toward).max(0.0) as f32;
-            self.tri(base + u * radius, base + v * radius, tip, shade(color, k));
-            self.tri(
-                base,
-                base + v * radius,
-                base + u * radius,
-                shade(color, 0.62),
-            );
-        }
-    }
-
-    /// A cone like [`Sketch::cone`] but flat, grown by `spread` px all round: the halo drawn
-    /// under one so it reads over any drawing.
-    pub fn cone_halo(&mut self, base: Vec3, tip: Vec3, radius: f64, spread: f64, color: [f32; 4]) {
-        let axis = (tip - base).normalize_or_zero();
-        if axis == Vec3::ZERO {
-            return;
-        }
-        let (base, tip) = (
-            base - axis * (spread * self.pixel(base)),
-            tip + axis * (spread * 1.6 * self.pixel(tip)),
-        );
-        let radius = radius + spread * 1.6 * self.pixel(base);
-        let (b1, b2) = axis.any_orthonormal_pair();
-        let n = 16;
-        let ring: Vec<Vec3> = (0..n)
-            .map(|i| {
-                let a = i as f64 * TAU / n as f64;
-                base + (b1 * a.cos() + b2 * a.sin()) * radius
-            })
-            .collect();
-        for i in 0..n {
-            self.tri(ring[i], ring[(i + 1) % n], tip, color);
-            self.tri(base, ring[(i + 1) % n], ring[i], color);
-        }
-    }
-
     /// A box (scale handle), its faces shaded by how they face the viewer.
     pub fn cuboid(&mut self, center: Vec3, size: Vec3, rotation: DQuat, color: [f32; 4]) {
         let toward = (self.obs.eye - center).normalize_or_zero();
@@ -273,77 +241,115 @@ impl<'a> Sketch<'a> {
     }
 }
 
-/// Paper white: the halo under marks drawn over the model.
-pub const PAPER: [f32; 3] = [0.975, 0.975, 0.965];
-/// How far a halo extends past its mark on each side (px).
-pub const HALO_PX: f64 = 1.5;
-
-/// A pen that draws each mark twice, a paper halo in one layer and the mark in the layer
-/// above it, so marks stay legible over any drawing, element color or each other. Fills
-/// ([`Sketch::quad`] and friends on [`Inked::ink`]) take no halo.
-pub struct Inked<'a> {
-    pub halo: Sketch<'a>,
-    pub ink: Sketch<'a>,
-    /// The halo's color: the sheet the drawing is on.
-    paper: [f32; 3],
+/// Draws a tool's overlay in [`Mark`]s: thin exact lines, discs and squares, over everything.
+pub struct Pen<'a> {
+    obs: &'a CameraObservation,
+    vp: &'a Viewport,
+    pub marks: Vec<Mark>,
 }
 
-impl<'a> Inked<'a> {
-    /// A pen with [`PAPER`] halos.
+impl<'a> Pen<'a> {
     pub fn new(obs: &'a CameraObservation, vp: &'a Viewport) -> Self {
-        Self::on(obs, vp, PAPER)
-    }
-
-    /// A pen whose halos are `paper` (sRGB), the sheet the drawing is on (the theme's).
-    pub fn on(obs: &'a CameraObservation, vp: &'a Viewport, paper: [f32; 3]) -> Self {
-        Inked {
-            halo: Sketch::new(obs, vp),
-            ink: Sketch::new(obs, vp),
-            paper,
+        Pen {
+            obs,
+            vp,
+            marks: Vec::new(),
         }
     }
 
-    fn paper(&self, color: [f32; 4]) -> [f32; 4] {
-        rgba(self.paper, color[3] * 0.9)
+    pub fn observation(&self) -> &CameraObservation {
+        self.obs
     }
 
+    /// World size of one logical pixel at `p`'s depth.
+    pub fn pixel(&self, p: Vec3) -> f64 {
+        pixel_size(self.obs, self.vp, p)
+    }
+
+    /// A stroke `width` px wide from `a` to `b`, without the part behind the camera.
     pub fn line(&mut self, a: Vec3, b: Vec3, width: f64, color: [f32; 4]) {
-        let paper = self.paper(color);
-        self.halo.line(a, b, width + 2.0 * HALO_PX, paper);
-        self.ink.line(a, b, width, color);
+        self.stroke([None, Some(a), Some(b), None], width, color);
     }
 
+    /// Strokes through `points`, joined into one line (closing back to the first if `closed`).
     pub fn polyline(&mut self, points: &[Vec3], closed: bool, width: f64, color: [f32; 4]) {
-        let paper = self.paper(color);
-        self.halo
-            .polyline(points, closed, width + 2.0 * HALO_PX, paper);
-        self.ink.polyline(points, closed, width, color);
+        let n = points.len();
+        let closed = closed && n > 2;
+        let at = |i: usize| {
+            // (`i` counts from one before the first.)
+            if closed {
+                Some(points[(i + n - 1) % n])
+            } else {
+                points.get(i.checked_sub(1)?).copied()
+            }
+        };
+        for i in 1..if closed { n + 1 } else { n } {
+            self.stroke([at(i - 1), at(i), at(i + 1), at(i + 2)], width, color);
+        }
     }
 
+    /// From the second point to the third, on a line that comes from the first and goes on to the
+    /// last.
+    fn stroke(&mut self, [before, a, b, after]: [Option<Vec3>; 4], width: f64, color: [f32; 4]) {
+        let (Some(a), Some(b)) = (a, b) else {
+            return;
+        };
+        if !(a.is_finite() && b.is_finite()) {
+            return;
+        }
+        let Some((p, q)) = in_front(self.obs, a, b) else {
+            return;
+        };
+        self.marks.push(Mark {
+            shape: MarkShape::Line {
+                a: p,
+                b: q,
+                width,
+                before: before.filter(|_| p == a),
+                after: after.filter(|_| q == b),
+            },
+            color,
+        });
+    }
+
+    /// A disc of `radius` px.
     pub fn disc(&mut self, c: Vec3, radius: f64, color: [f32; 4]) {
-        let paper = self.paper(color);
-        self.halo.disc(c, radius + HALO_PX, paper);
-        self.ink.disc(c, radius, color);
+        let ring = None;
+        let shape = MarkShape::Disc { c, radius, ring };
+        self.marks.push(Mark { shape, color });
     }
 
-    /// A filled regular polygon (see [`Sketch::polygon`]) on a halo of the same shape.
-    pub fn polygon(&mut self, c: Vec3, radius: f64, n: usize, phase: f64, color: [f32; 4]) {
-        let grow = HALO_PX / (std::f64::consts::PI / n as f64).cos();
-        let paper = self.paper(color);
-        self.halo.polygon(c, radius + grow, n, phase, paper);
-        self.ink.polygon(c, radius, n, phase, color);
+    /// A circle of `radius` px, drawn `width` px wide inside it.
+    pub fn ring(&mut self, c: Vec3, radius: f64, width: f64, color: [f32; 4]) {
+        let ring = Some(width);
+        let shape = MarkShape::Disc { c, radius, ring };
+        self.marks.push(Mark { shape, color });
     }
 
-    pub fn cone(&mut self, base: Vec3, tip: Vec3, radius: f64, color: [f32; 4]) {
-        let paper = self.paper(color);
-        self.halo.cone_halo(base, tip, radius, HALO_PX, paper);
-        self.ink.cone(base, tip, radius, color);
+    /// A square upright on the screen, `half` px from its center to its sides.
+    pub fn square(&mut self, c: Vec3, half: f64, color: [f32; 4]) {
+        let ring = None;
+        let shape = MarkShape::Square { c, half, ring };
+        self.marks.push(Mark { shape, color });
     }
+}
 
-    /// Halo layer first, then ink.
-    pub fn layers(self) -> [Vec<FlatTri>; 2] {
-        [self.halo.tris, self.ink.tris]
+/// The part of the way from `a` to `b` in front of the camera, if any is.
+fn in_front(obs: &CameraObservation, a: Vec3, b: Vec3) -> Option<(Vec3, Vec3)> {
+    let near = obs.near * 2.0;
+    let depth = |p: Vec3| (p - obs.eye).dot(obs.forward);
+    let (da, db) = (depth(a), depth(b));
+    if da < near && db < near {
+        return None;
     }
+    let cut = |p: Vec3, dp: f64, q: Vec3, dq: f64| {
+        if dp < near {
+            p + (q - p) * ((near - dp) / (dq - dp))
+        } else {
+            p
+        }
+    };
+    Some((cut(a, da, b, db), cut(b, db, a, da)))
 }
 
 /// World size of one logical pixel at `p` ([`CameraObservation::pixel_size`]).
@@ -413,6 +419,64 @@ mod tests {
             [0.0; 4],
         );
         assert_eq!(s.tris.len(), 2, "wholly behind: nothing");
+    }
+
+    #[test]
+    fn a_pen_joins_the_strokes_of_a_line() {
+        let (obs, vp) = camera();
+        let p = [
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let ink = [0.0, 0.0, 0.0, 1.0];
+        let strokes = |closed: bool| {
+            let mut pen = Pen::new(&obs, &vp);
+            pen.polyline(&p, closed, 1.5, ink);
+            let around = |m: &Mark| match m.shape {
+                MarkShape::Line {
+                    a,
+                    b,
+                    before,
+                    after,
+                    ..
+                } => [before, Some(a), Some(b), after],
+                _ => panic!("{m:?}"),
+            };
+            pen.marks.iter().map(around).collect::<Vec<_>>()
+        };
+        let at = |k: [usize; 4]| k.map(|i| p.get(i).copied());
+        let none = 9;
+        assert_eq!(
+            strokes(false),
+            [at([none, 0, 1, 2]), at([0, 1, 2, 3]), at([1, 2, 3, none])]
+        );
+        assert_eq!(
+            strokes(true),
+            [
+                at([3, 0, 1, 2]),
+                at([0, 1, 2, 3]),
+                at([1, 2, 3, 0]),
+                at([2, 3, 0, 1])
+            ]
+        );
+        // One that passes the camera is cut where it does.
+        let mut pen = Pen::new(&obs, &vp);
+        pen.line(obs.eye - obs.forward, obs.eye + obs.forward * 5.0, 1.5, ink);
+        let [
+            Mark {
+                shape: MarkShape::Line { a, .. },
+                ..
+            },
+        ] = pen.marks[..]
+        else {
+            panic!("{:?}", pen.marks);
+        };
+        assert!((a - obs.eye).dot(obs.forward) >= obs.near * 1.99);
+        pen.marks.clear();
+        pen.line(obs.eye - obs.forward * 5.0, obs.eye - obs.forward, 1.5, ink);
+        assert!(pen.marks.is_empty(), "wholly behind: nothing");
     }
 
     #[test]

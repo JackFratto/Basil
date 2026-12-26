@@ -4,6 +4,7 @@
 //! fields; the session decides what a key does. Plugins and scripts can perform the same actions
 //! directly ([`Session::perform`](crate::Session::perform)).
 
+use basil_core::manipulator::Axis;
 use basil_core::{Modifiers, Tool};
 use basil_render::{Theme, ViewMode};
 use serde::{Deserialize, Serialize};
@@ -32,10 +33,20 @@ pub enum Action {
     SetTheme {
         theme: Theme,
     },
-    /// Move → Rotate → Scale (only with a selection).
+    /// Select → Move → Rotate → Scale, skipping what the selection can't use.
     NextTool,
+    /// Take up a tool, putting away Insert, Draw, a brush or a route being drawn.
     SetTool {
         tool: Tool,
+    },
+    /// Turn snapping on or off (it starts off): onto other elements' corners, edge midpoints and
+    /// face centers, else in steps. Holding Ctrl or ⌘ reverses it meanwhile.
+    ToggleSnapping,
+    /// Lock the move under way to an axis, or to the plane across it (`z` with `plane`: keep the
+    /// height). The same lock again lets go of it. Does nothing before a drag has moved.
+    LockMove {
+        axis: Axis,
+        plane: bool,
     },
     ClearSelection,
     /// Sketch a replacement path on the selected pipe or tray.
@@ -224,6 +235,8 @@ impl Action {
         !matches!(
             self,
             Action::TogglePlayback
+                | Action::ToggleSnapping
+                | Action::LockMove { .. }
                 | Action::ToggleAxonometric
                 | Action::Axonometric { .. }
                 | Action::Insert
@@ -347,9 +360,11 @@ pub struct Keymap {
 }
 
 impl Default for Keymap {
-    /// Space play/pause · V / Shift+V cycle view mode · 1–3 pick a mode · C color by system ·
+    /// 1–4 pick a tool (select, move, rotate, scale) · Space play/pause · V / Shift+V cycle view
+    /// mode · Shift+1–3 pick a mode · C color by system ·
     /// O axonometric / perspective · Shift+O isometric · (Z, the display wheel, is the host's) ·
-    /// G cycle edit tool · I insert · B draw (Enter closes a terrain outline) · [ ] flip through
+    /// G cycle edit tool · M snapping on or off · while moving, X Y Z lock to an axis and Shift+X Y Z to the plane across
+    /// it · I insert · B draw (Enter closes a terrain outline) · [ ] flip through
     /// design options (with a brush on, size it; with Shift, its strength) · K keep one · arrows /
     /// Page Up / Page Down
     /// nudge the selection (Shift: 1 m) · Delete or Backspace delete it · Ctrl/⌘+D duplicate it ·
@@ -371,29 +386,26 @@ impl Default for Keymap {
             [false, true]
                 .map(|large| bind(k(code).shift(large), Action::Nudge { direction, large }))
         });
+        let locks = [("KeyX", Axis::X), ("KeyY", Axis::Y), ("KeyZ", Axis::Z)]
+            .into_iter()
+            .flat_map(|(code, axis)| {
+                [false, true]
+                    .map(|plane| bind(k(code).shift(plane), Action::LockMove { axis, plane }))
+            });
+        let digits = ["Digit1", "Digit2", "Digit3", "Digit4"];
+        let tools = digits
+            .into_iter()
+            .zip(Tool::ALL)
+            .map(|(code, tool)| bind(k(code).shift(false), Action::SetTool { tool }));
+        let modes = digits
+            .into_iter()
+            .zip(ViewMode::ALL)
+            .map(|(code, mode)| bind(k(code).shift(true), Action::SetViewMode { mode }));
         Keymap {
             bindings: vec![
                 bind(k("Space"), Action::TogglePlayback),
                 bind(k("KeyV").shift(false), Action::NextViewMode),
                 bind(k("KeyV").shift(true), Action::PreviousViewMode),
-                bind(
-                    k("Digit1"),
-                    Action::SetViewMode {
-                        mode: ViewMode::Wireframe,
-                    },
-                ),
-                bind(
-                    k("Digit2"),
-                    Action::SetViewMode {
-                        mode: ViewMode::Inspect,
-                    },
-                ),
-                bind(
-                    k("Digit3"),
-                    Action::SetViewMode {
-                        mode: ViewMode::Render,
-                    },
-                ),
                 bind(k("KeyC"), Action::ToggleSystemColors),
                 bind(k("KeyO").shift(false), Action::ToggleAxonometric),
                 bind(
@@ -403,6 +415,7 @@ impl Default for Keymap {
                     },
                 ),
                 bind(k("KeyG"), Action::NextTool),
+                bind(k("KeyM"), Action::ToggleSnapping),
                 bind(k("Escape"), Action::ClearSelection),
                 bind(k("KeyH").shift(false), Action::HideSelection),
                 bind(k("KeyH").shift(true), Action::ShowAll),
@@ -429,6 +442,9 @@ impl Default for Keymap {
             ]
             .into_iter()
             .chain(nudges)
+            .chain(locks)
+            .chain(tools)
+            .chain(modes)
             .collect(),
         }
     }
@@ -467,6 +483,20 @@ mod tests {
     fn default_bindings() {
         let k = Keymap::default();
         assert_eq!(k.lookup("Space", NONE, false), Some(Action::TogglePlayback));
+        for (code, tool) in [
+            ("Digit1", Tool::Select),
+            ("Digit2", Tool::Move),
+            ("Digit3", Tool::Rotate),
+            ("Digit4", Tool::Scale),
+        ] {
+            assert_eq!(k.lookup(code, NONE, false), Some(Action::SetTool { tool }));
+        }
+        assert_eq!(
+            k.lookup("Digit3", with(|m| m.shift = true), false),
+            Some(Action::SetViewMode {
+                mode: ViewMode::Render
+            })
+        );
         assert_eq!(k.lookup("KeyV", NONE, false), Some(Action::NextViewMode));
         assert_eq!(
             k.lookup("KeyV", with(|m| m.shift = true), false),
@@ -495,8 +525,19 @@ mod tests {
             k.lookup("KeyY", with(|m| m.ctrl = true), false),
             Some(Action::Redo)
         );
-        // Plain Z is camera navigation (frame all), not undo; Alt chords are left to the OS.
-        assert_eq!(k.lookup("KeyZ", NONE, false), None);
+        // Plain Z is not undo: it locks a move (and is the host's key otherwise, which
+        // `Session::key_action` sees to). Alt chords are left to the OS.
+        let lock = |plane| {
+            Some(Action::LockMove {
+                axis: Axis::Z,
+                plane,
+            })
+        };
+        assert_eq!(k.lookup("KeyZ", NONE, false), lock(false));
+        assert_eq!(
+            k.lookup("KeyZ", with(|m| m.shift = true), false),
+            lock(true)
+        );
         assert_eq!(k.lookup("KeyV", with(|m| m.alt = true), false), None);
         // Shift-agnostic bindings accept Shift.
         assert_eq!(

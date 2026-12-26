@@ -7,7 +7,7 @@
 
 use basil_core::{
     CameraCommand, CameraObservation, Command, Entity, EntityId, InputEvent, Lifespan, Modifiers,
-    PointerButton, Timestamp, Viewport,
+    PointerButton, Timestamp, Tool, Viewport,
 };
 use basil_render::ViewMode;
 use basil_session::{Action, SelectMode, Session, select};
@@ -46,6 +46,8 @@ fn boxes() -> impl Strategy<Value = ((f64, f64), (f64, f64))> {
 fn session(specs: &[Spec], camera: (f64, f64, f64, bool), inspect: bool) -> Session {
     let mut s = Session::new();
     s.set_viewport(W, H).unwrap();
+    // With handles in the way, as well as elements.
+    s.set_tool(Tool::Move);
     let entities: Vec<Entity> = specs
         .iter()
         .enumerate()

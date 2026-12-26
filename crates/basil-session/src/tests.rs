@@ -53,6 +53,7 @@ fn session() -> Session {
         entities: vec![a, b],
     })
     .unwrap();
+    s.set_tool(Tool::Move);
     s.take_outbox();
     s
 }
@@ -292,25 +293,131 @@ fn alt() -> Modifiers {
     }
 }
 
+/// Ctrl (or ⌘) held: snapping on while it is off, off while it is on.
+fn ctrl() -> Modifiers {
+    Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    }
+}
+
+/// A [`session`] with snapping turned on.
+fn snapping_session() -> Session {
+    let mut s = session();
+    s.set_snapping(true).unwrap();
+    s
+}
+
 fn origin(s: &Session, id: u32) -> DVec3 {
     s.engine().scene().get(EntityId(id)).unwrap().origin
 }
 
 #[test]
-fn gizmo_moves_snap_to_the_grid_unless_alt() {
+fn moves_are_free_until_snapping_is_turned_on() {
     let mut s = session();
     s.select(Some(EntityId(1)));
-    drag_x_handle(&mut s, 1.234, none());
-    let x = origin(&s, 1).x;
-    assert!((x - 1.2).abs() < 1e-9, "snapped to 0.1 m: {x}");
-    drag_x_handle(&mut s, 1.234, alt());
-    let x = origin(&s, 1).x - 1.2;
-    assert!((x - 1.234).abs() < 1e-6, "Alt moves freely: {x}");
+    let moved = |s: &mut Session, m| {
+        let before = origin(s, 1).x;
+        drag_x_handle(s, 1.234, m);
+        origin(s, 1).x - before
+    };
+    assert!(!s.snapping(), "off at first");
+    let free = moved(&mut s, none());
+    assert!((free - 1.234).abs() < 1e-6, "where the pointer is: {free}");
+    // Ctrl or ⌘ held: this once.
+    let once = moved(&mut s, ctrl());
+    assert!((once - 1.2).abs() < 1e-9, "in 0.1 m steps: {once}");
+    // The button (or M) turns it on, and tells hosts; then the same key frees a drag.
+    assert_eq!(
+        s.key_action("KeyM", none(), false),
+        Some(Action::ToggleSnapping)
+    );
+    s.take_outbox();
+    s.perform(&Action::ToggleSnapping).unwrap();
+    assert!(s.snapping() && s.take_outbox().changes.tool);
+    let on = moved(&mut s, none());
+    assert!((on - 1.2).abs() < 1e-9, "{on}");
+    let free = moved(&mut s, ctrl());
+    assert!((free - 1.234).abs() < 1e-6, "{free}");
+    // Alt only shows dimensions.
+    let measured = moved(&mut s, alt());
+    assert!((measured - 1.2).abs() < 1e-9, "{measured}");
+    s.perform(&Action::ToggleSnapping).unwrap();
+    assert!(!s.snapping());
+}
+
+#[test]
+fn a_drag_follows_the_snap_key_and_button_at_once() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let start = origin(&s, 1).x;
+    let g = s.gizmo().unwrap();
+    let hold = g.length * 0.75;
+    let grab = screen(&s, g.axis_point(Axis::X, hold));
+    let to = screen(&s, g.axis_point(Axis::X, hold + 1.234));
+    let key = |code: &str, down: bool| match (code.to_string(), down) {
+        (code, true) => InputEvent::KeyDown {
+            code,
+            modifiers: none(),
+        },
+        (code, false) => InputEvent::KeyUp { code },
+    };
+    mv(&mut s, grab, none());
+    down(&mut s, grab, none());
+    s.input(&key("MetaLeft", true)).unwrap();
+    s.input(&key("MetaLeft", false)).unwrap();
+    assert_eq!(origin(&s, 1).x, start, "nothing moves before the pointer");
+    mv(&mut s, to, none());
+    let moved = |s: &Session| origin(s, 1).x - start;
+    assert!((moved(&s) - 1.234).abs() < 1e-6);
+    // The pointer still: down it snaps, up it lets go.
+    for code in ["ControlLeft", "MetaRight"] {
+        s.input(&key(code, true)).unwrap();
+        assert!((moved(&s) - 1.2).abs() < 1e-9, "{code}: {}", moved(&s));
+        s.input(&key(code, false)).unwrap();
+        assert!((moved(&s) - 1.234).abs() < 1e-6, "{code}: {}", moved(&s));
+    }
+    s.perform(&Action::ToggleSnapping).unwrap();
+    assert!((moved(&s) - 1.2).abs() < 1e-9, "{}", moved(&s));
+    up(&mut s);
+    assert!((moved(&s) - 1.2).abs() < 1e-9);
+    s.undo().unwrap();
+    assert_eq!(origin(&s, 1).x, start, "one step");
+}
+
+#[test]
+fn sizes_and_turns_are_free_until_snapping_is_turned_on() {
+    use basil_core::Handle;
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    let mut read = |tool: Tool, h: Handle, along: f64, m: Modifiers| {
+        s.set_tool(tool);
+        let g = s.gizmo().unwrap();
+        let (obs, vp) = (s.engine().observe(), s.engine().viewport());
+        let grab = screen(&s, g.drag_point(h, &obs, &vp, 0.0).unwrap());
+        let to = screen(&s, g.drag_point(h, &obs, &vp, along).unwrap());
+        mv(&mut s, grab, none());
+        down(&mut s, grab, none());
+        mv(&mut s, to, m);
+        let text = s.gizmo_readout().unwrap().text;
+        up(&mut s);
+        s.undo().unwrap();
+        text
+    };
+    let z = Handle::Axis(Axis::Z);
+    let top = Handle::Face {
+        axis: Axis::Z,
+        positive: true,
+    };
+    assert_eq!(read(Tool::Rotate, z, 0.5, none()), "Z +28.6°");
+    assert_eq!(read(Tool::Rotate, z, 0.5, ctrl()), "Z +30°");
+    assert_eq!(read(Tool::Scale, top, 0.537, none()), "H +537 mm");
+    assert_eq!(read(Tool::Scale, top, 0.537, ctrl()), "H +500 mm");
 }
 
 #[test]
 fn gizmo_moves_snap_flush_to_other_elements() {
-    let mut s = session();
+    let mut s = snapping_session();
     // B (x 5..7) exists from day 10.
     s.dispatch(&Command::SetTime {
         time: Timestamp(20 * DAY),
@@ -333,16 +440,16 @@ fn gizmo_moves_snap_flush_to_other_elements() {
         "flush against B: {}",
         origin(&s, 1).x
     );
-    let marked = |s: &mut Session| {
-        s.frame()
-            .sketch
-            .iter()
-            .any(|v| v.color == rgba(super::SNAP_COLOR, 1.0))
+    let boxes = |s: &mut Session| {
+        let red = rgba(super::SNAP_COLOR, 1.0);
+        let f = s.frame();
+        assert!(f.sketch.iter().all(|v| v.color != red), "nothing under it");
+        f.marks.iter().filter(|m| m.color == red).count()
     };
-    assert!(marked(&mut s), "the snap marker is drawn");
+    assert_eq!(boxes(&mut s), 1, "one box on the point");
     up(&mut s);
     assert_eq!(s.snap_indicator(), None, "the marker goes with the drag");
-    assert!(!marked(&mut s));
+    assert_eq!(boxes(&mut s), 0);
     assert!((origin(&s, 1).x - 4.0).abs() < 1e-9);
     // Hidden elements aren't snapped to.
     s.undo().unwrap();
@@ -360,7 +467,7 @@ fn gizmo_moves_snap_flush_to_other_elements() {
 #[test]
 fn gizmo_drags_read_out_what_they_did() {
     use basil_core::Handle;
-    let mut s = session();
+    let mut s = snapping_session();
     s.select(Some(EntityId(1)));
     // Hold a handle, drag it `along`, read the readout, let go.
     let readout = |s: &mut Session, tool: Tool, h: Handle, along: f64, m: Modifiers| {
@@ -382,17 +489,13 @@ fn gizmo_drags_read_out_what_they_did() {
     };
     let x = Handle::Axis(Axis::X);
     assert_eq!(
-        readout(&mut s, Tool::Move, x, 1.2, alt()),
+        readout(&mut s, Tool::Move, x, 1.2, ctrl()),
         ("X +1.20 m".into(), Some(0))
     );
     assert_eq!(
-        readout(&mut s, Tool::Move, x, -0.45, alt()),
+        readout(&mut s, Tool::Move, x, -0.45, ctrl()),
         ("X \u{2212}450 mm".into(), Some(0)),
         "a true minus sign, millimeters under a meter"
-    );
-    assert_eq!(
-        readout(&mut s, Tool::Move, Handle::Plane(Axis::Z), 0.5, alt()),
-        ("X +500 mm  Y +500 mm".into(), None)
     );
     let z = Handle::Axis(Axis::Z);
     assert_eq!(
@@ -401,7 +504,7 @@ fn gizmo_drags_read_out_what_they_did() {
         "rotations snap to 15°"
     );
     assert_eq!(
-        readout(&mut s, Tool::Rotate, z, -0.5, alt()).0,
+        readout(&mut s, Tool::Rotate, z, -0.5, ctrl()).0,
         "Z \u{2212}28.6°"
     );
     let top = Handle::Face {
@@ -409,30 +512,189 @@ fn gizmo_drags_read_out_what_they_did() {
         positive: true,
     };
     assert_eq!(
-        readout(&mut s, Tool::Scale, top, 0.5, alt()),
+        readout(&mut s, Tool::Scale, top, 0.5, ctrl()),
         ("H +500 mm".into(), Some(2))
     );
 }
 
 #[test]
-fn plane_handles_move_in_two_axes() {
+fn only_the_select_tool_shows_details() {
+    let mut s = Session::new();
+    assert_eq!(s.tool(), Tool::Select, "at first");
+    s = session();
+    let key = |s: &mut Session, code: &str| {
+        let action = s.key_action(code, none(), false).unwrap();
+        s.perform(&action).unwrap();
+    };
+    // 1 selects: a click shows what an element is, with no handles on it.
+    key(&mut s, "Digit1");
+    let at = screen(&s, DVec3::new(0.0, 0.0, 2.0));
+    click(&mut s, at);
+    assert_eq!(s.selection(), Some(EntityId(1)));
+    assert!(s.details_extent().is_some());
+    assert!(s.gizmo().is_none() && s.frame().marks.is_empty());
+    // 2, 3 and 4 put handles on it, and the details away.
+    for (code, tool) in [
+        ("Digit2", Tool::Move),
+        ("Digit3", Tool::Rotate),
+        ("Digit4", Tool::Scale),
+    ] {
+        key(&mut s, code);
+        assert_eq!(s.tool(), tool);
+        assert_eq!(s.gizmo().unwrap().tool, tool);
+        assert!(!s.frame().marks.is_empty());
+        assert_eq!(s.details_extent(), None, "{tool:?}");
+        // It still selects.
+        s.select(None);
+        mv(&mut s, at, none());
+        click(&mut s, at);
+        assert_eq!(s.selection(), Some(EntityId(1)), "{tool:?}");
+    }
+    key(&mut s, "Digit1");
+    assert!(s.details_extent().is_some());
+    // Not while something is being drawn; and picking a tool puts that away.
+    s.perform(&Action::Draw).unwrap();
+    assert_eq!(s.details_extent(), None);
+    key(&mut s, "Digit1");
+    assert!(!s.is_drawing());
+    assert!(s.details_extent().is_some());
+    s.perform(&Action::Insert).unwrap();
+    key(&mut s, "Digit2");
+    assert!(!s.is_inserting());
+    assert_eq!(s.tool(), Tool::Move);
+}
+
+/// Press X, Y or Z (with Shift for the plane across it), as a host does.
+fn lock(s: &mut Session, code: &str, m: Modifiers) -> bool {
+    let action = s.key_action(code, m, false);
+    if let Some(a) = &action {
+        s.perform(a).unwrap();
+    }
+    action.is_some()
+}
+
+#[test]
+fn a_move_locks_to_a_plane_once_it_has_begun() {
     let mut s = session();
     s.select(Some(EntityId(1)));
+    let start = origin(&s, 1);
+    // Nothing to lock before a drag (the keys are the host's), nor while the pointer hasn't
+    // moved yet.
+    for m in [none(), shift(), alt()] {
+        assert!(!lock(&mut s, "KeyZ", m));
+    }
     let g = s.gizmo().unwrap();
-    let c = g.pose.origin;
-    let at = c + (DVec3::X + DVec3::Y) * (0.34 * g.length);
-    let grab = screen(&s, at);
+    let grab = screen(&s, g.axis_point(Axis::X, g.length * 0.6));
     mv(&mut s, grab, none());
-    assert_eq!(s.cursor(), Cursor::Handle);
     down(&mut s, grab, none());
-    let to = screen(&s, at + DVec3::new(2.0, -1.0, 0.0));
-    mv(&mut s, to, none());
-    up(&mut s);
-    let o = origin(&s, 1);
-    assert!(
-        (o - (c + DVec3::new(2.0, -1.0, 0.0))).length() < 1e-9,
-        "{o:?}"
+    mv(&mut s, grab, none());
+    assert!(!lock(&mut s, "KeyZ", shift()));
+    assert!(!lock(&mut s, "KeyX", none()));
+
+    // Along the X arrow first, then across the ground: the element goes there at once.
+    let (at, there) = (
+        screen(&s, start),
+        screen(&s, start + DVec3::new(2.0, -1.0, 0.0)),
     );
+    let to = (grab.0 + there.0 - at.0, grab.1 + there.1 - at.1);
+    mv(&mut s, to, alt());
+    let along = origin(&s, 1) - start;
+    assert!(along.x != 0.0 && along.y == 0.0 && along.z == 0.0);
+    assert!(lock(&mut s, "KeyZ", shift()));
+    let moved = origin(&s, 1) - start;
+    assert!(
+        (moved - DVec3::new(2.0, -1.0, 0.0)).length() < 1e-6,
+        "{moved:?}"
+    );
+    assert_eq!(
+        s.gizmo_readout().unwrap().text,
+        "X +2.00 m  Y \u{2212}1.00 m"
+    );
+
+    // Another plane or axis replaces it; the same one again goes back to the arrow.
+    assert!(lock(&mut s, "KeyX", shift()));
+    assert_eq!(origin(&s, 1).x, start.x);
+    assert!(lock(&mut s, "KeyY", none()));
+    let moved = origin(&s, 1) - start;
+    assert!(moved.x == 0.0 && moved.y != 0.0 && moved.z == 0.0);
+    assert!(lock(&mut s, "KeyY", none()));
+    assert!((origin(&s, 1) - start - along).length() < 1e-9);
+
+    // The whole drag is one step, and the next one starts unlocked.
+    assert!(lock(&mut s, "KeyZ", shift()));
+    up(&mut s);
+    assert!((origin(&s, 1) - start).y != 0.0);
+    assert!(!lock(&mut s, "KeyZ", shift()));
+    s.undo().unwrap();
+    assert_eq!(origin(&s, 1), start);
+    down(&mut s, grab, none());
+    mv(&mut s, to, alt());
+    assert!((origin(&s, 1) - start - along).length() < 1e-9);
+    up(&mut s);
+}
+
+#[test]
+fn a_locked_move_snaps_like_any_other() {
+    let mut s = snapping_session();
+    s.select(Some(EntityId(1)));
+    let start = origin(&s, 1);
+    let grab = screen(&s, start);
+    mv(&mut s, grab, none());
+    down(&mut s, grab, none());
+    let to = (grab.0 - 63.0, grab.1 + 41.0);
+    let on_grid = |v: f64| ((v * 10.0) - (v * 10.0).round()).abs() < 1e-6;
+    mv(&mut s, to, none());
+    assert!(lock(&mut s, "KeyZ", shift()));
+    let moved = origin(&s, 1) - start;
+    assert_eq!(s.snap_indicator(), None, "nothing in reach");
+    assert!(moved.length() > 0.1 && moved.z == 0.0, "{moved:?}");
+    assert!(on_grid(moved.x) && on_grid(moved.y), "{moved:?}");
+    // The locks work with Ctrl down too, and leave the element off the grid.
+    let free = Modifiers {
+        shift: true,
+        ..ctrl()
+    };
+    mv(&mut s, to, free);
+    let moved = origin(&s, 1) - start;
+    assert!(moved.z == 0.0 && !(on_grid(moved.x) && on_grid(moved.y)));
+    assert!(lock(&mut s, "KeyX", free));
+    let moved = origin(&s, 1) - start;
+    assert!(moved.x == 0.0 && !(on_grid(moved.y) && on_grid(moved.z)));
+    up(&mut s);
+}
+
+#[test]
+fn only_moves_lock() {
+    let mut s = session();
+    s.select(Some(EntityId(1)));
+    for tool in [Tool::Rotate, Tool::Scale] {
+        s.set_tool(tool);
+        let g = s.gizmo().unwrap();
+        let h = match tool {
+            Tool::Rotate => Handle::Axis(Axis::Z),
+            _ => Handle::Face {
+                axis: Axis::Z,
+                positive: true,
+            },
+        };
+        let (obs, vp) = (s.engine().observe(), s.engine().viewport());
+        let grab = screen(&s, g.grab_point(h, &obs, &vp).unwrap());
+        let to = screen(&s, g.drag_point(h, &obs, &vp, 0.5).unwrap());
+        mv(&mut s, grab, none());
+        down(&mut s, grab, none());
+        mv(&mut s, to, none());
+        assert!(s.is_editing());
+        assert!(!lock(&mut s, "KeyX", none()), "{tool:?}");
+        // A script can still ask: it changes nothing.
+        let before = s.engine().scene().get(EntityId(1)).unwrap().pose();
+        s.perform(&Action::LockMove {
+            axis: Axis::X,
+            plane: true,
+        })
+        .unwrap();
+        assert_eq!(s.engine().scene().get(EntityId(1)).unwrap().pose(), before);
+        up(&mut s);
+    }
 }
 
 #[test]
@@ -477,8 +739,8 @@ fn arrow_keys_nudge_the_selection_in_one_undo_step() {
 
 #[test]
 fn insert_places_a_new_element_on_what_is_under_the_pointer() {
-    let mut s = session();
-    // Close enough that the new element's snap points are well over 10 px from A's.
+    let mut s = snapping_session();
+    // Close enough that the new element's snap points are out of A's reach.
     s.dispatch(&Command::Camera {
         command: CameraCommand::LookAt {
             eye: DVec3::new(3.0, -5.0, 7.0),
@@ -543,7 +805,7 @@ fn insert_places_a_new_element_on_what_is_under_the_pointer() {
 
 #[test]
 fn inserting_snaps_to_corners_and_joins_the_selected_group() {
-    let mut s = session();
+    let mut s = snapping_session();
     let g = s.create_group("Plant", None).unwrap();
     s.select_group(Some(g));
     s.perform(&Action::Insert).unwrap();
@@ -558,9 +820,14 @@ fn inserting_snaps_to_corners_and_joins_the_selected_group() {
         (p.origin - DVec3::new(1.0, 1.0, 2.5)).length() < 1e-9,
         "{p:?}"
     );
-    // Alt places freely.
-    mv(&mut s, near, alt());
+    // Ctrl places it freely: still resting on A, right under the pointer.
+    mv(&mut s, near, ctrl());
     assert_eq!(s.snap_indicator(), None);
+    let p = s.placement().unwrap();
+    assert!(
+        (p.origin - DVec3::new(0.98, 0.97, 2.5)).length() < 1e-6,
+        "{p:?}"
+    );
     mv(&mut s, near, none());
     click(&mut s, near);
     let e = s.engine().scene().get(EntityId(3)).unwrap();
@@ -605,7 +872,7 @@ fn draw_start(s: &mut Session) -> (DVec3, f64) {
 
 #[test]
 fn draw_shapes_an_element_in_three_clicks() {
-    let mut s = session();
+    let mut s = snapping_session();
     draw_view(&mut s);
     assert_eq!(s.key_action("KeyB", none(), false), Some(Action::Draw));
     s.perform(&Action::Draw).unwrap();
@@ -788,8 +1055,44 @@ fn lines_and_points_draw_standard_walls_and_columns() {
 }
 
 #[test]
-fn draw_corners_snap_to_elements_and_alt_draws_freely() {
+fn drawing_is_free_until_snapping_is_turned_on() {
     let mut s = session();
+    draw_view(&mut s);
+    assert!(s.begin_draw_asset("wall"));
+    // Where the pointer is, with no grid shown or read out.
+    let start = DVec3::new(-4.03, -3.07, 0.0);
+    mv_at(&mut s, start, none());
+    assert!((s.draw_state().unwrap().point.unwrap() - start).length() < 1e-6);
+    assert_eq!(s.gizmo_readout(), None);
+    let shapes = |s: &mut Session| s.frame().sketch.len();
+    let free = shapes(&mut s);
+    mv_at(&mut s, start, ctrl());
+    assert!(shapes(&mut s) > free, "the grid shows while it snaps");
+    assert!(s.gizmo_readout().unwrap().text.ends_with("grid"));
+    click_at(&mut s, start);
+    // A line as straight as a hand draws it is a wall of the standard thickness, and hardly
+    // raised it takes the standard height.
+    let end = start + DVec3::new(4.321, 0.0, 0.0);
+    let at = screen(&s, end);
+    click(&mut s, (at.0, at.1 - 3.0));
+    let b = s.draw_state().unwrap().bounds.unwrap();
+    assert!((b.size().y - 0.2).abs() < 1e-9, "{b:?}");
+    assert!((b.size().x - 4.321).abs() < 0.05, "{b:?}");
+    let corner = s.draw_state().unwrap().point.unwrap();
+    let standard = corner.z;
+    let base = screen(&s, DVec3::new(corner.x, corner.y, 0.0));
+    mv(&mut s, (base.0, base.1 - 3.0), none());
+    assert_eq!(s.draw_state().unwrap().point.unwrap().z, standard);
+    // Any other height is just that.
+    let up = DVec3::new(corner.x, corner.y, 2.345);
+    mv_at(&mut s, up, none());
+    let h = s.draw_state().unwrap().bounds.unwrap().size().z;
+    assert!((h - 2.345).abs() < 1e-6, "{h}");
+}
+
+#[test]
+fn draw_corners_snap_to_elements_while_snapping() {
+    let mut s = snapping_session();
     s.perform(&Action::Draw).unwrap();
     // Near A's top corner (1, 1, 2): the draw starts on it, at its level.
     let near = screen(&s, DVec3::new(0.97, 0.98, 2.0));
@@ -799,16 +1102,25 @@ fn draw_corners_snap_to_elements_and_alt_draws_freely() {
         s.draw_state().unwrap().point,
         Some(DVec3::new(1.0, 1.0, 2.0))
     );
-    // Alt: no snapping, and a click with Alt held still counts.
-    mv(&mut s, near, alt());
+    // The snap's box marks it, and not the Draw tool's ring as well.
+    let marks = |s: &mut Session| {
+        s.frame();
+        let square = |m: &&Mark| matches!(m.shape, MarkShape::Square { .. });
+        let boxes = s.view.marks.iter().filter(square).count();
+        (boxes, s.view.marks.len() - boxes)
+    };
+    assert_eq!(marks(&mut s), (1, 0));
+    // Ctrl: no snapping, and a click with it held still counts.
+    mv(&mut s, near, ctrl());
+    assert_eq!(marks(&mut s), (0, 2), "a dot in a ring");
     assert_eq!(s.snap_indicator(), None);
     let free = s.draw_state().unwrap().point.unwrap();
     assert!((free - DVec3::new(1.0, 1.0, 2.0)).length() > 1e-3, "{free}");
-    down(&mut s, near, alt());
+    down(&mut s, near, ctrl());
     up(&mut s);
     assert_eq!(step(&s), Some(DrawStep::Footprint));
     s.perform(&Action::ClearSelection).unwrap();
-    // Without Alt, the corner on A it is.
+    // Without it, the corner on A it is.
     s.perform(&Action::Draw).unwrap();
     click(&mut s, near);
     let far = screen(&s, DVec3::new(4.0, 3.0, 2.0));
@@ -828,7 +1140,7 @@ fn draw_corners_snap_to_elements_and_alt_draws_freely() {
 
 #[test]
 fn draw_terrain_in_a_curved_outline_then_its_level() {
-    let mut s = session();
+    let mut s = snapping_session();
     draw_view(&mut s);
     s.perform(&Action::DrawTerrain {
         color: Some("water".into()),
@@ -871,16 +1183,21 @@ fn draw_terrain_in_a_curved_outline_then_its_level() {
     assert_eq!(d.step, DrawStep::Level);
     assert!(d.point.unwrap().z.abs() < 1e-9, "{:?}", d.point);
     assert_eq!(s.gizmo_readout().unwrap().text, "H +0 mm");
-    // Up the screen: steps of 0.1 m. On card, whole sheets.
+    // Up the screen: steps of 0.1 m, or anywhere without snapping. On card, always whole sheets.
     let up_at = |k: f64| pts[0] + DVec3::Z * k;
     let card = basil_render::GroundStyle::Card { step: 500 };
     s.perform(&Action::SetGroundStyle { style: card }).unwrap();
-    mv_at(&mut s, up_at(1.63), none());
-    let top = s.draw_state().unwrap().point.unwrap().z;
-    assert!((top - 1.5).abs() < 1e-9, "{top}");
+    for m in [none(), ctrl()] {
+        mv_at(&mut s, up_at(1.63), m);
+        let top = s.draw_state().unwrap().point.unwrap().z;
+        assert!((top - 1.5).abs() < 1e-9, "{top}");
+    }
     let smooth = basil_render::GroundStyle::Smooth;
     s.perform(&Action::SetGroundStyle { style: smooth })
         .unwrap();
+    mv_at(&mut s, up_at(1.52), ctrl());
+    let top = s.draw_state().unwrap().point.unwrap().z;
+    assert!((top - 1.52).abs() < 1e-6, "{top}");
     mv_at(&mut s, up_at(1.52), none());
     let top = s.draw_state().unwrap().point.unwrap().z;
     assert!((top - 1.5).abs() < 1e-9, "{top}");
@@ -973,9 +1290,15 @@ fn ground(s: &Session, p: DVec3) -> f64 {
 }
 
 /// Press on the ground at `path[0]`, drag over the rest and let go.
+/// Where the ground at `p` is seen: on card, on its sheet.
+fn seen(s: &Session, p: DVec3) -> (f64, f64) {
+    screen(s, p.with_z(s.ground_style().drawn_at(ground(s, p))))
+}
+
+/// A stroke of the brush along `path`, over the ground as it is before it.
 fn stroke(s: &mut Session, path: &[DVec3]) {
-    for (k, p) in path.iter().enumerate() {
-        let at = screen(s, DVec3::new(p.x, p.y, ground(s, *p)));
+    let path: Vec<_> = path.iter().map(|p| seen(s, *p)).collect();
+    for (k, at) in path.into_iter().enumerate() {
         mv(s, at, none());
         if k == 0 {
             down(s, at, none());
@@ -1012,7 +1335,7 @@ fn paint_recolors_the_ground_under_a_stroke_and_leaves_its_shape() {
         b.at.is_some_and(|p| (p - c).truncate().length() < 0.05),
         "{b:?}"
     );
-    assert!(!s.frame().sketch.is_empty(), "its ring is drawn");
+    assert!(!s.frame().marks.is_empty(), "its ring is drawn");
     assert_eq!(s.gizmo_readout().unwrap().text, "Paint 2.00 m");
     stroke(&mut s, &[c, c + DVec3::X * 3.0]);
     let v = s.engine().scene().terrain().unwrap().voxels.clone();
@@ -1154,6 +1477,101 @@ fn smooth_relaxes_bumps_and_flatten_reaches_its_level() {
     assert_eq!(s.undo_label(), Some("Flatten terrain"));
 }
 
+/// The terrain tools go where the pointer is on what is drawn: on card, the sheet, which lies up to
+/// its thickness under the ground's surface.
+#[test]
+fn terrain_tools_go_on_the_sheet_under_the_pointer() {
+    let slope = |x: f64, y: f64| 0.04 * x - 0.07 * y + 0.21;
+    let mut s = on_site(DVec3::ZERO, slope);
+    let look = |s: &mut Session, height: f64| {
+        s.dispatch(&Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: DVec3::new(3.0, -16.0, height),
+                target: DVec3::ZERO,
+            },
+        })
+        .unwrap();
+    };
+    for style in [
+        basil_render::GroundStyle::Card { step: 500 },
+        basil_render::GroundStyle::Card { step: 2000 },
+        basil_render::GroundStyle::Smooth,
+    ] {
+        drawn(&mut s, style);
+        brush(&mut s, BrushKind::Raise);
+        for height in [5.0, 14.0, 40.0] {
+            look(&mut s, height);
+            for (x, y) in [(0.0, 0.0), (2.3, 1.1), (-3.7, 2.9), (4.4, -4.1)] {
+                let p = DVec3::new(x, y, style.drawn_at(slope(x, y)));
+                mv_at(&mut s, p, none());
+                let at = s.brush_state().unwrap().at.unwrap();
+                // (Unless the edge of a sheet in front hides it: then it is on that one.)
+                if at.z <= p.z + 1e-6 {
+                    assert!((at - p).length() < 0.02, "{at}, not {p}, {style:?}");
+                }
+                assert_eq!(at.z, style.drawn_at(at.z), "on a sheet");
+            }
+        }
+        s.perform(&Action::ClearSelection).unwrap();
+    }
+    // So does a pad's outline: its first point is on the sheet it was clicked on.
+    drawn(&mut s, basil_render::GroundStyle::default());
+    look(&mut s, 14.0);
+    s.perform(&Action::DrawTerrain { color: None }).unwrap();
+    let p = DVec3::new(-3.7, 2.9, 0.0);
+    mv_at(&mut s, p.with_z(-0.5), none());
+    let at = s.draw_state().unwrap().point.unwrap();
+    assert!((at - p.with_z(-0.5)).length() < 0.02, "{at}");
+}
+
+/// However low the view, a stroke straight across the screen is straight on the ground: the sheet it
+/// lays doesn't push it toward the viewer. And its ring is a whole one over any edge.
+#[test]
+fn a_stroke_goes_straight_and_its_ring_stays_whole() {
+    let radius = brush::DEFAULT_BRUSH_RADIUS;
+    for kind in [BrushKind::Raise, BrushKind::Lower, BrushKind::Flatten] {
+        let mut s = on_site(DVec3::ZERO, |_, _| 0.0);
+        s.dispatch(&Command::Camera {
+            command: CameraCommand::LookAt {
+                eye: DVec3::new(0.0, -20.0, 7.0),
+                target: DVec3::ZERO,
+            },
+        })
+        .unwrap();
+        brush(&mut s, kind);
+        let path: Vec<DVec3> = (0..=20)
+            .map(|k| DVec3::new(-5.0 + f64::from(k) * 0.5, 1.0, 0.0))
+            .collect();
+        stroke(&mut s, &path);
+        for p in &path {
+            for (out, moved) in [(radius - 0.05, true), (radius + 0.05, false)] {
+                for side in [-out, out] {
+                    let h = ground(&s, *p + DVec3::Y * side);
+                    let sheet = match kind {
+                        BrushKind::Raise => 0.5,
+                        BrushKind::Lower => -0.5,
+                        _ => 0.0,
+                    };
+                    let expect = if moved { sheet } else { 0.0 };
+                    assert!((h - expect).abs() < 1e-9, "{kind:?}: {h} at {side}");
+                }
+            }
+        }
+        // Over the edge it left, the ring is still a flat circle.
+        mv_at(&mut s, DVec3::new(0.0, 1.0 + radius, 0.0), none());
+        let c = s.brush_state().unwrap().at.unwrap();
+        s.frame();
+        let mut points = 0;
+        for m in &s.view.marks {
+            if let MarkShape::Line { a, .. } = m.shape {
+                points += 1;
+                assert!((a.z - c.z).abs() < 1e-9 && (a.distance(c) - radius).abs() < 1e-9);
+            }
+        }
+        assert_eq!(points, 64);
+    }
+}
+
 #[test]
 fn on_card_a_stroke_lays_cuts_or_levels_whole_sheets() {
     let radius = brush::DEFAULT_BRUSH_RADIUS;
@@ -1288,13 +1706,9 @@ fn draw_pad(s: &mut Session, c: DVec3, half: f64, up_by: f64, sides: PadSides) -
     let first = c + DVec3::new(-half, -half, 0.0);
     let z = ground(s, first);
     for (x, y) in corners {
-        // (On the first one's level, as the outline is; Shift: sharp corners. Alt: no snapping.)
+        // (On the first one's level, as the outline is; Shift: sharp corners.)
         let p = screen(s, DVec3::new(c.x + x * half, c.y + y * half, z));
-        let held = Modifiers {
-            shift: true,
-            alt: true,
-            ..Modifiers::default()
-        };
+        let held = shift();
         mv(s, p, held);
         down(s, p, held);
         up(s);
@@ -1871,11 +2285,19 @@ fn schedule_range_defaults_to_the_scene() {
 #[test]
 fn actions() {
     let mut s = session();
-    s.perform(&Action::NextTool).unwrap();
-    assert_eq!(s.tool(), Tool::Move, "no tool cycling without a selection");
+    for next in [Tool::Rotate, Tool::Scale, Tool::Select, Tool::Move] {
+        s.perform(&Action::NextTool).unwrap();
+        assert_eq!(s.tool(), next);
+    }
+    // Several elements only move together, or are just selected.
+    s.set_tool(Tool::Scale);
+    s.select_many(&[EntityId(1), EntityId(2)], SelectMode::Replace);
+    assert_eq!(s.tool(), Tool::Move);
+    for next in [Tool::Select, Tool::Move] {
+        s.perform(&Action::NextTool).unwrap();
+        assert_eq!(s.tool(), next);
+    }
     s.select(Some(EntityId(1)));
-    s.perform(&Action::NextTool).unwrap();
-    assert_eq!(s.tool(), Tool::Rotate);
 
     s.perform(&Action::ToggleSystemColors).unwrap();
     assert!(s.color_by().is_some());
@@ -1981,9 +2403,11 @@ fn changes_that_change_nothing_are_not_reported() {
 #[test]
 fn frames_include_the_gizmo() {
     let mut s = session();
-    assert!(s.frame().sketch.is_empty());
+    assert!(s.frame().marks.is_empty());
     s.select(Some(EntityId(1)));
-    assert!(!s.frame().sketch.is_empty());
+    let f = s.frame();
+    assert_eq!(f.marks.len(), 4, "three arrows and the center");
+    assert!(f.sketch.is_empty(), "nothing else, and no outlines");
 }
 
 #[test]

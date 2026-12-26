@@ -163,6 +163,33 @@ a column, one of them gives way there; and in a square where a material ends on 
 drawn and what is picked differ by up to 4 cm. Where the survey itself lies within a millimetre of
 a sheet's level, as beside the sample building, a contour can still waver a little.
 
+## Using the tools on the card model
+
+Jack: "We also need to fix the terrain tool." Trying each tool on the sample site found these:
+
+- **They worked beside the pointer, not under it.** A card sheet is drawn up to 0.5 m under the ground
+  it stands for, and the tools aimed at the ground. They aim at the sheet now, and a stroke keeps to
+  the sheets as they were when it began, so it goes straight and doesn't climb its own work.
+- **The ring and the guide lines were heavy, and tore at every step.** The ring is one thin line that
+  stays whole, and so are the outline, the level and the line where a pad's sides end, without the
+  white border. Routes are drawn the same way.
+- **An edit broke the site's contours.** Beside an outline, the ground was taken as level up to it, so a
+  sheet's edge jogged up to 0.4 m where a stroke crossed it. It now carries on at its own slope from
+  both sides. A pad's sides end on an outline on any ground, not only on level ground.
+- **Specks and gaps on nearly level ground,** where the heights' rounding to millimetres put ground on the
+  wrong sheet for part of an edge. Rises that may be only rounding no longer count.
+- **The toolbar lit the wrong button:** Select with a brush on, and Insert while drawing.
+
+| # | Measure | Before | Target | Now |
+|---|---|---|---|---|
+| M6 | How far a sheet's edge strays from the exact contour beside a stroke, on slopes of 3% and 8% | up to 0.39 m, 0.16 m on average | ≤ 0.10 m, 0.02 m on average | 0.02 m, 0.011 m on average |
+| M6 | The same around a pad | up to 0.31 m, 0.11 m on average | ≤ 0.15 m, 0.02 m on average | 0.02 m, 0.015 m on average |
+| M7 | On nearly level ground: the widest gap in a stroke's edge | not comparable: the stroke lay beside where it was drawn | ≤ 2 mm | 0 |
+| M7 | Corners around three pads shaded as at a step where there is none | 0, 7 and 23 | no more than the site has without the pad: 0, 4 and 4 | 0, 4 and 0 |
+
+Known limit: where a stroke's outline crosses a contour within a millimetre or two of level, the
+two can meet with a kink of a few centimetres.
+
 ## Risks and open questions
 
 - **Spec changes.**

@@ -148,6 +148,7 @@ struct Pipelines {
     hull: wgpu::RenderPipeline,
     /// Flat overlay triangles (tool handles, snap markers), last and on top.
     sketch: wgpu::RenderPipeline,
+    marks: wgpu::RenderPipeline,
 }
 
 /// The pipelines that draw the edges of one kind of mesh.
@@ -177,6 +178,8 @@ enum Inputs {
     Positions,
     /// `SketchVertex`es: position and color.
     Sketch,
+    /// `MarkInstance`s (quad corners from the vertex index).
+    Marks,
     /// `TerrainVertex`es: position and normal.
     Terrain,
 }
@@ -246,6 +249,8 @@ pub struct WgpuRenderer {
     hull_capacity: usize,
     sketch_buf: wgpu::Buffer,
     sketch_capacity: usize,
+    mark_buf: wgpu::Buffer,
+    mark_capacity: usize,
     terrain: Vec<TerrainBuffers>,
     shapes: Shapes,
     msaa_view: Option<wgpu::TextureView>,
@@ -531,6 +536,15 @@ impl WgpuRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &sketch_attrs,
         })];
+        let mark_attrs = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x3,
+            5 => Float32x3
+        ];
+        let mark_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::MarkInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &mark_attrs,
+        })];
         let terrain_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
         let terrain_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<crate::TerrainVertex>() as u64,
@@ -615,6 +629,7 @@ impl WgpuRenderer {
                         Inputs::Lines => &line_buffers,
                         Inputs::Positions => &position_buffers,
                         Inputs::Sketch => &sketch_buffers,
+                        Inputs::Marks => &mark_buffers,
                         Inputs::Terrain => &terrain_buffers,
                     },
                 },
@@ -835,6 +850,12 @@ impl WgpuRenderer {
                 depth_compare: wgpu::CompareFunction::Always,
                 ..spec("sketch", "vs_sketch", "fs_sketch")
             }),
+            marks: make(PipelineSpec {
+                inputs: Inputs::Marks,
+                blend,
+                depth_compare: wgpu::CompareFunction::Always,
+                ..spec("marks", "vs_mark", "fs_mark")
+            }),
         };
 
         let (cube_vertices, cube_indices) = unit_cube();
@@ -856,6 +877,8 @@ impl WgpuRenderer {
         let hull_buf = Self::hull_buffer(&device, hull_capacity);
         let sketch_capacity = 1024;
         let sketch_buf = Self::sketch_buffer(&device, sketch_capacity);
+        let mark_capacity = 16;
+        let mark_buf = Self::mark_buffer(&device, mark_capacity);
 
         let info = adapter.get_info();
         let max_dim = device.limits().max_texture_dimension_2d;
@@ -889,6 +912,8 @@ impl WgpuRenderer {
             hull_capacity,
             sketch_buf,
             sketch_capacity,
+            mark_buf,
+            mark_capacity,
             terrain: Vec::new(),
             shapes,
             msaa_view,
@@ -943,6 +968,15 @@ impl WgpuRenderer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sketch triangles"),
             size: (capacity * std::mem::size_of::<crate::SketchVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn mark_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("marks"),
+            size: (capacity * std::mem::size_of::<crate::MarkInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -1172,6 +1206,15 @@ impl WgpuRenderer {
             self.queue
                 .write_buffer(&self.sketch_buf, 0, bytemuck::cast_slice(&frame.sketch));
         }
+        let marks = frame.marks.len();
+        if marks > self.mark_capacity {
+            self.mark_capacity = marks.next_power_of_two();
+            self.mark_buf = Self::mark_buffer(&self.device, self.mark_capacity);
+        }
+        if marks > 0 {
+            self.queue
+                .write_buffer(&self.mark_buf, 0, bytemuck::cast_slice(&frame.marks));
+        }
 
         self.draws.set(0);
         if self.shapes.prepare(&self.device, &self.queue, frame) {
@@ -1389,6 +1432,12 @@ impl WgpuRenderer {
                 pass.set_pipeline(&p.sketch);
                 pass.set_vertex_buffer(0, self.sketch_buf.slice(..bytes));
                 pass.draw(0..sketch_vertices as u32, 0..1);
+            }
+            if marks > 0 {
+                let bytes = (marks * std::mem::size_of::<crate::MarkInstance>()) as u64;
+                pass.set_pipeline(&p.marks);
+                pass.set_vertex_buffer(0, self.mark_buf.slice(..bytes));
+                pass.draw(0..6, 0..marks as u32);
             }
         }
         self.queue.submit([encoder.finish()]);

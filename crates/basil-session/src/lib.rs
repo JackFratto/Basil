@@ -4,13 +4,14 @@
 //! opposed to what the model is. It owns
 //!
 //! - **selection** (highlighted in 3D, orbit pivot moves to it) and **click-to-select**,
-//! - the **transform gizmo** on the selection (move / rotate / scale drags), with **object
-//!   snaps** (corners, edge midpoints, face centers) and grid snapping unless Alt is held, and
-//!   arrow-key **nudges**,
+//! - the **transform gizmo** on the selection (move / rotate / scale drags), and arrow-key
+//!   **nudges**,
+//! - **snapping**, off until it is turned on (or while Ctrl or ⌘ is held): object snaps
+//!   (corners, edge midpoints, face centers) and steps, for the gizmo, Insert and Draw alike,
 //! - the **Insert** tool: a ready-made element from the [`catalog`] (doorway, column, strut,
-//!   duct, ...) follows the pointer over surfaces, snapping, until a click places it,
+//!   duct, ...) follows the pointer over surfaces until a click places it,
 //! - the **Draw** tool ([`draw`]): shape a floor, roof, wall, column or mass in three clicks
-//!   (a corner, the opposite corner, the height) on a snapping grid, or a pad on the terrain (a
+//!   (a corner, the opposite corner, the height), or a pad on the terrain (a
 //!   curved outline, then its level, with sides graded to meet the ground),
 //! - **terrain brushes** ([`brush`]): paint, raise, lower, smooth and flatten the ground by
 //!   dragging over it, and the cut and fill of every change to it ([`ground`]),
@@ -59,7 +60,7 @@ pub use select::{Marquee, SelectMode};
 
 use basil_core::input::PointerButton;
 use basil_core::manipulator::{Axis, Focus, Handle, MOVE_SNAP, Manipulator};
-use basil_core::sketch::{FlatTri, Inked, Sketch, rgba};
+use basil_core::sketch::{FlatTri, Mark, MarkShape, Pen, Sketch, rgba};
 use basil_core::snap::{self, Freedom, Snap, SnapPoint};
 use basil_core::{
     CameraCommand, Command, Edit, Engine, EngineError, Entity, EntityId, EntityPatch, EntityPose,
@@ -82,8 +83,11 @@ pub const MEASUREMENT_FONT_FAMILY: &str = "DotGothic16";
 /// Arrow-key nudge (meters); with Shift, [`NUDGE_LARGE`].
 pub const NUDGE_STEP: f64 = 0.1;
 pub const NUDGE_LARGE: f64 = 1.0;
-/// sRGB of snap markers.
-const SNAP_COLOR: [f32; 3] = [0.92, 0.40, 0.06];
+/// The box around the point a snap caught: its sRGB color, and in logical pixels its size from
+/// center to side and its line.
+const SNAP_COLOR: [f32; 3] = [0.91, 0.13, 0.13];
+const SNAP_HALF: f64 = 5.5;
+const SNAP_LINE: f64 = 1.0;
 
 /// Default 4D playback speed: 20 schedule days per second.
 pub const DEFAULT_PLAYBACK_RATE: f64 = 20.0 * 86_400.0;
@@ -92,7 +96,8 @@ pub const DEFAULT_PLAYBACK_RATE: f64 = 20.0 * 86_400.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub selection: bool,
-    /// The edit tool, the Insert or Draw tool starting or stopping, or the Draw tool's step.
+    /// The edit tool, the Insert or Draw tool starting or stopping, the Draw tool's step, or
+    /// snapping turned on or off.
     pub tool: bool,
     /// View mode, system colors, grid, theme or background.
     pub view: bool,
@@ -196,11 +201,24 @@ struct Placement {
 /// A gizmo drag in progress.
 #[derive(Clone, Copy, Debug)]
 struct Drag {
-    handle: Handle,
+    /// The handle taken hold of.
+    grabbed: Handle,
+    /// What the move was locked to since.
+    lock: Option<Handle>,
     /// The gizmo as it was when the drag started (drags are absolute from here: no drift).
     gizmo: Manipulator,
     from: (f64, f64),
+    /// Where the pointer is now, and whether it has moved at all.
+    to: (f64, f64),
+    moved: bool,
     before: Pose,
+}
+
+impl Drag {
+    /// What the drag moves along now.
+    fn handle(&self) -> Handle {
+        self.lock.unwrap_or(self.grabbed)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -212,14 +230,24 @@ struct Pointer {
     press: Option<(f64, f64)>,
     /// Shift was held at that press (the click or box adds to the selection).
     press_shift: bool,
-    /// Alt held, from the last pointer or Alt key event (turns snapping off; shows the
-    /// dimensions of the element under the pointer).
+    /// Alt held, from the last pointer or Alt key event (shows the dimensions of the element
+    /// under the pointer).
     alt: bool,
+    /// Ctrl or ⌘ held, likewise (turns snapping on, or off if it is on).
+    command: bool,
 }
 
 /// `KeyboardEvent.code` of either Alt (⌥) key.
 fn is_alt(code: &str) -> bool {
     matches!(code, "AltLeft" | "AltRight")
+}
+
+/// `KeyboardEvent.code` of either Ctrl or ⌘ key.
+fn is_command(code: &str) -> bool {
+    matches!(
+        code,
+        "ControlLeft" | "ControlRight" | "MetaLeft" | "MetaRight"
+    )
 }
 
 fn bit(button: PointerButton) -> u8 {
@@ -364,9 +392,11 @@ pub struct Session {
     /// Each selected element's pose when the gizmo drag in progress started.
     dragging: Vec<(EntityId, Pose)>,
     /// What that drag can snap to: every other shown element's snap points, found and
-    /// projected once when it starts (only the dragged elements move while it lasts), and
+    /// projected once when it first snaps (only the dragged elements move while it lasts), and
     /// again only if the camera moves.
     drag_snap: Option<snap::SnapIndex>,
+    /// Whether moves, sizes, turns, Insert and Draw snap (see [`Session::set_snapping`]).
+    snapping: bool,
     /// The selected group (shown as the box around its members).
     group: Option<GroupId>,
     /// The selected group's box, computed when first drawn after a change.
@@ -436,6 +466,7 @@ impl Session {
             marquee: None,
             dragging: Vec::new(),
             drag_snap: None,
+            snapping: false,
             group: None,
             hull: None,
             tool: Tool::default(),
@@ -655,6 +686,11 @@ impl Session {
     /// to the [`Outbox`].
     pub fn input(&mut self, event: &InputEvent) -> Result<(), EngineError> {
         self.track_pointer(event);
+        // Holding (or letting go of) the snap key takes effect at once, the pointer still.
+        if matches!(event, InputEvent::KeyDown { code, .. } | InputEvent::KeyUp { code } if is_command(code))
+        {
+            self.follow_pointer()?;
+        }
         if let InputEvent::PointerDown { .. } = event {
             self.set_hover(None, None);
         }
@@ -674,7 +710,7 @@ impl Session {
                 modifiers,
             } => {
                 // Alt + the primary button orbits instead, except that a click still places or
-                // draws (freely, as Alt turns snapping off).
+                // draws.
                 let clicks =
                     button == PointerButton::Primary && (!modifiers.alt || self.building());
                 self.pointer.press = clicks.then_some((x, y));
@@ -775,18 +811,23 @@ impl Session {
                 p.buttons |= bit(button);
                 p.at = Some((x, y));
                 p.alt = modifiers.alt;
+                p.command = modifiers.ctrl || modifiers.meta;
             }
             InputEvent::PointerMove { x, y, modifiers } => {
                 p.at = Some((x, y));
                 p.alt = modifiers.alt;
+                p.command = modifiers.ctrl || modifiers.meta;
             }
             InputEvent::PointerUp { button } => p.buttons &= !bit(button),
             InputEvent::KeyDown { ref code, .. } if is_alt(code) => p.alt = true,
             InputEvent::KeyUp { ref code } if is_alt(code) => p.alt = false,
+            InputEvent::KeyDown { ref code, .. } if is_command(code) => p.command = true,
+            InputEvent::KeyUp { ref code } if is_command(code) => p.command = false,
             InputEvent::Blur => {
                 p.buttons = 0;
                 p.press = None;
                 p.alt = false;
+                p.command = false;
                 if self.marquee.take().is_some() {
                     self.outbox.changes.marquee = true;
                 }
@@ -1045,7 +1086,7 @@ impl Session {
         self.engine.request_redraw();
     }
 
-    /// The tool in use: the one chosen, or Move while the selected element can't use it.
+    /// The tool in use: the one chosen, or Move while the selection can't use it.
     pub fn tool(&self) -> Tool {
         if self.can_use(self.tool) {
             self.tool
@@ -1054,13 +1095,20 @@ impl Session {
         }
     }
 
-    /// Whether `tool` works on the selected element. A mesh can't be scaled.
+    /// Whether `tool` works on what is selected. Rotating and scaling are for one element at a
+    /// time, and a mesh can't be scaled.
     pub fn can_use(&self, tool: Tool) -> bool {
-        tool != Tool::Scale
-            || self
-                .selection()
-                .and_then(|id| self.engine.scene().get(id))
-                .is_none_or(Entity::is_resizable)
+        let one = self.selected.len() <= 1;
+        match tool {
+            Tool::Select | Tool::Move => true,
+            Tool::Rotate => one,
+            Tool::Scale => {
+                one && self
+                    .selection()
+                    .and_then(|id| self.engine.scene().get(id))
+                    .is_none_or(Entity::is_resizable)
+            }
+        }
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -1092,14 +1140,13 @@ impl Session {
         }
     }
 
-    /// The gizmo on the selection, sized for the current camera. With several elements
-    /// selected it is the move gizmo on the box around them all.
+    /// The gizmo on the selection, sized for the current camera: none with the Select tool. With
+    /// several elements selected it is the move gizmo on the box around them all.
     pub fn gizmo(&self) -> Option<Manipulator> {
-        let tool = if self.selected.len() > 1 {
-            Tool::Move
-        } else {
-            self.tool()
-        };
+        let tool = self.tool();
+        if tool == Tool::Select {
+            return None;
+        }
         Some(Manipulator::new(
             tool,
             self.selection_pose()?,
@@ -1140,12 +1187,14 @@ impl Session {
                     .iter()
                     .filter_map(|id| Some((*id, self.engine.scene().get(*id)?.pose())))
                     .collect();
-                let ids: Vec<EntityId> = self.dragging.iter().map(|m| m.0).collect();
-                self.drag_snap = Some(snap::SnapIndex::new(self.snap_targets(&ids), &obs, &vp));
+                self.drag_snap = None;
                 self.drag = Some(Drag {
-                    handle,
+                    grabbed: handle,
+                    lock: None,
                     gizmo,
                     from: (x, y),
+                    to: (x, y),
+                    moved: false,
                     before: gizmo.pose,
                 });
                 self.handle_hover = Some(handle);
@@ -1154,35 +1203,11 @@ impl Session {
                 self.engine.request_redraw();
                 Some(Ok(()))
             }
-            InputEvent::PointerMove { x, y, modifiers } => match self.drag {
+            InputEvent::PointerMove { x, y, .. } => match &mut self.drag {
                 Some(d) => {
-                    // Snapping is on unless Alt is held: moves click onto other elements' snap
-                    // points (else the 0.1 m grid); rotations and sizes round to their steps.
-                    let snapping = !modifiers.alt;
-                    if let Some(index) = &mut self.drag_snap
-                        && !index.fits(&obs, &vp)
-                    {
-                        *index = snap::SnapIndex::new(index.targets().to_vec(), &obs, &vp);
-                    }
-                    let none = snap::SnapIndex::new(Vec::new(), &obs, &vp);
-                    let targets = self.drag_snap.as_ref().unwrap_or(&none);
-                    let (pose, snap) = match d.gizmo.tool {
-                        Tool::Move if snapping && d.gizmo.freedom(d.handle).is_some() => {
-                            let raw = d.gizmo.drag(d.handle, &obs, &vp, d.from, (x, y), false);
-                            snap::snap_move(&d.gizmo, d.handle, raw, targets, &obs, &vp)
-                        }
-                        // Stretching: the dragged face clicks flush onto other elements.
-                        Tool::Scale if snapping => {
-                            let raw = d.gizmo.drag(d.handle, &obs, &vp, d.from, (x, y), false);
-                            snap::snap_stretch(&d.gizmo, d.handle, raw, targets, &obs, &vp)
-                        }
-                        _ => (
-                            d.gizmo.drag(d.handle, &obs, &vp, d.from, (x, y), snapping),
-                            None,
-                        ),
-                    };
-                    self.set_snap(snap);
-                    Some(self.drag_to(pose))
+                    d.to = (x, y);
+                    d.moved |= d.to != d.from;
+                    Some(self.follow_pointer())
                 }
                 None => {
                     let handle = gizmo.hit_test(&obs, &vp, x, y);
@@ -1205,6 +1230,69 @@ impl Session {
             }
             _ => None,
         }
+    }
+
+    /// Move the dragged elements to where the pointer now has them. While snapping, moves click
+    /// onto other elements' snap points (else the 0.1 m grid), and rotations and sizes round to
+    /// their steps. Nothing to do before the pointer has moved.
+    fn follow_pointer(&mut self) -> Result<(), EngineError> {
+        let Some(d) = self.drag.filter(|d| d.moved) else {
+            return Ok(());
+        };
+        let (obs, vp) = (self.engine.observe(), self.engine.viewport());
+        let snapping = self.snaps();
+        if snapping && !self.drag_snap.as_ref().is_some_and(|i| i.fits(&obs, &vp)) {
+            let targets = match self.drag_snap.take() {
+                Some(index) => index.targets().to_vec(),
+                None => {
+                    let ids: Vec<EntityId> = self.dragging.iter().map(|m| m.0).collect();
+                    self.snap_targets(&ids)
+                }
+            };
+            self.drag_snap = Some(snap::SnapIndex::new(targets, &obs, &vp));
+        }
+        let targets = self.drag_snap.as_ref().filter(|_| snapping);
+        let handle = d.handle();
+        let drag = |snapping| match d.lock {
+            Some(lock) => d.gizmo.drag_locked(lock, &obs, &vp, d.from, d.to),
+            None => d.gizmo.drag(handle, &obs, &vp, d.from, d.to, snapping),
+        };
+        let (pose, snap) = match (d.gizmo.tool, targets) {
+            (Tool::Move, Some(targets)) if d.gizmo.freedom(handle).is_some() => {
+                snap::snap_move(&d.gizmo, handle, drag(false), targets, &obs, &vp)
+            }
+            // Stretching: the dragged face clicks flush onto other elements.
+            (Tool::Scale, Some(targets)) => {
+                snap::snap_stretch(&d.gizmo, handle, drag(false), targets, &obs, &vp)
+            }
+            _ => (drag(snapping), None),
+        };
+        self.set_snap(snap);
+        self.drag_to(pose)
+    }
+
+    /// Whether a move has begun: from then on it can be locked to an axis or a plane.
+    fn is_moving(&self) -> bool {
+        self.drag
+            .is_some_and(|d| d.moved && d.gizmo.tool == Tool::Move)
+    }
+
+    /// Lock the move under way to `axis`, or to the plane across it; the same lock again lets go
+    /// of it. The element goes at once to where it would be had the drag been locked all along.
+    fn lock_move(&mut self, axis: Axis, plane: bool) -> Result<(), EngineError> {
+        if !self.is_moving() {
+            return Ok(());
+        }
+        let obs = self.engine.observe();
+        let Some(d) = &mut self.drag else {
+            return Ok(());
+        };
+        let Some(lock) = d.gizmo.lock(axis, plane, &obs) else {
+            return Ok(());
+        };
+        d.lock = (d.lock != Some(lock)).then_some(lock);
+        self.engine.request_redraw();
+        self.follow_pointer()
     }
 
     /// Put the dragged elements where the gizmo now is: the one element at `pose`, or every
@@ -1765,10 +1853,11 @@ impl Session {
     }
 
     /// Screen-space box `[min_x, min_y, max_x, max_y]` (viewport px) around the selected
-    /// element, any dimension strings and its gizmo, so hosts can pin its details card beside
-    /// them, not on top. `None` unless one element is selected and some of it is in front.
+    /// element and any dimension strings, so hosts can pin its details card beside them, not on
+    /// top. `None`, for no card, unless the Select tool is in use, one element is selected and
+    /// some of it is in front: while it is being changed, the card would be in the way.
     pub fn details_extent(&self) -> Option<[f64; 4]> {
-        if self.routing.is_some() {
+        if self.tool() != Tool::Select || self.building() {
             return None;
         }
         let e = self.engine.scene().get(self.selection()?)?;
@@ -1778,17 +1867,6 @@ impl Session {
             .flat_map(Pose::world_corners)
             .filter_map(|c| obs.project_to_screen(c, &vp))
             .collect();
-        // The gizmo's arms or rings reach out from the middle.
-        if self.placing.is_none()
-            && let Some(g) = self.gizmo()
-        {
-            for a in basil_core::manipulator::Axis::ALL {
-                for sign in [1.0, -1.0] {
-                    let tip = g.pose.origin + g.axis_dir(a) * (g.length * sign);
-                    points.extend(obs.project_to_screen(tip, &vp));
-                }
-            }
-        }
         // Its dimension strings, when they are shown (⌥ held over it).
         let measured = self.dimension_target() == Some(e.id);
         for d in self.dimensions().iter().filter(|_| measured) {
@@ -1822,7 +1900,19 @@ impl Session {
     /// The action bound to a key press. Hosts call this for keys pressed anywhere in the app
     /// (except text fields) and [`perform`](Session::perform) the result.
     pub fn key_action(&self, code: &str, modifiers: Modifiers, repeat: bool) -> Option<Action> {
-        self.keymap.lookup(code, modifiers, repeat)
+        // X, Y and Z lock a move under way, whatever else is held with them: Ctrl or ⌘ to snap,
+        // Alt to show dimensions.
+        let moving = self.is_moving();
+        let locks = |a: &Action| matches!(a, Action::LockMove { .. });
+        let only_shift = Modifiers {
+            shift: modifiers.shift,
+            ..Modifiers::default()
+        };
+        self.keymap
+            .lookup(code, only_shift, repeat)
+            .filter(|a| moving && locks(a))
+            .or_else(|| self.keymap.lookup(code, modifiers, repeat))
+            .filter(|a| moving || !locks(a))
     }
 
     pub fn perform(&mut self, action: &Action) -> Result<(), EngineError> {
@@ -1834,20 +1924,25 @@ impl Session {
             Action::ToggleSystemColors => self.toggle_system_colors(),
             Action::SetColoring { coloring } => self.set_coloring(*coloring),
             Action::ToggleGrid => self.set_show_grid(!self.view.show_grid),
+            Action::ToggleSnapping => self.set_snapping(!self.snapping)?,
             Action::SetTheme { theme } => self.set_theme(*theme),
             Action::SetGroundStyle { style } => self.set_ground_style(*style)?,
             Action::NextTool => {
-                // Rotating and scaling are for one element at a time.
-                if self.selection().is_some() {
-                    let mut next = self.tool().next();
-                    while !self.can_use(next) {
-                        next = next.next();
-                    }
-                    self.set_tool(next);
+                let mut next = self.tool().next();
+                while !self.can_use(next) {
+                    next = next.next();
                 }
+                self.set_tool(next);
             }
             Action::Select { ids, mode } => self.select_many(ids, *mode),
-            Action::SetTool { tool } => self.set_tool(*tool),
+            Action::SetTool { tool } => {
+                self.cancel_insert();
+                self.cancel_draw();
+                self.cancel_brush();
+                self.cancel_route();
+                self.set_tool(*tool);
+            }
+            Action::LockMove { axis, plane } => self.lock_move(*axis, *plane)?,
             Action::SketchRoute => self.begin_route(None)?,
             Action::PickRouteEnd => self.pick_route_end()?,
             Action::MoveRouteBend { index } => self.begin_route(Some(*index))?,
@@ -2030,7 +2125,9 @@ impl Session {
                 hull,
                 color: basil_render::GROUP_COLOR,
             });
-        self.view.sketch = self.sketch();
+        (self.view.sketch, self.view.marks) = self.sketch();
+        self.view.marks.extend(self.handles());
+        self.view.marks.extend(self.snap.map(|s| snap_box(&s)));
         self.view.annotations = self
             .dimensions()
             .iter()
@@ -2039,9 +2136,33 @@ impl Session {
         FrameData::from_engine(&self.engine, &self.view)
     }
 
-    /// Flat overlay layers: placement preview or drawing, drag guide, gizmo, snap marker.
-    fn sketch(&self) -> Vec<Vec<FlatTri>> {
+    /// What the pointer is doing with the gizmo.
+    fn focus(&self) -> Focus {
+        match (self.drag, self.handle_hover) {
+            (Some(d), _) => Focus::Drag(d.handle()),
+            (None, Some(h)) => Focus::Hover(h),
+            (None, None) => Focus::Idle,
+        }
+    }
+
+    /// The gizmo's handles.
+    fn handles(&self) -> Vec<Mark> {
+        match self.gizmo() {
+            Some(gizmo) if !self.building() => gizmo.marks(
+                self.focus(),
+                self.view.palette.ink,
+                &self.engine.observe(),
+                &self.engine.viewport(),
+            ),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The overlay under the handles: flat layers (placement preview or drawing, drag guide), and
+    /// over them the lines and points of what is being drawn.
+    fn sketch(&self) -> (Vec<Vec<FlatTri>>, Vec<Mark>) {
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
+        let mut pen = Pen::new(&obs, &vp);
         let mut layers = Vec::new();
         let layer = |layers: &mut Vec<Vec<FlatTri>>, f: &dyn Fn(&mut Sketch<'_>)| {
             let mut s = Sketch::new(&obs, &vp);
@@ -2055,41 +2176,54 @@ impl Session {
             layer(&mut layers, &|s| preview_box(s, &pose, ink));
         }
         layer(&mut layers, &|s| self.sketch_designs(s));
-        layers.extend(self.draw_layers(&obs, &vp));
-        layers.extend(self.brush_layers(&obs, &vp));
+        layers.extend(self.draw_layers(&obs, &vp, &mut pen));
+        self.sketch_brush(&mut pen);
         if self.routing.is_some() || (!self.building() && !self.broken_connections().is_empty()) {
-            let mut pen = Inked::new(&obs, &vp);
             self.sketch_route(&mut pen);
-            layers.extend(pen.layers().into_iter().filter(|l| !l.is_empty()));
         }
         if !self.building()
             && let Some(gizmo) = self.gizmo()
         {
-            let mut pen = Inked::on(&obs, &vp, self.view.palette.paper);
-            let focus = match (self.drag, self.handle_hover) {
-                (Some(d), _) => Focus::Drag(d.handle),
-                (None, Some(h)) => Focus::Hover(h),
-                (None, None) => Focus::Idle,
-            };
-            // Dragging: where it started, the constraint, and what has been swept.
-            if let Some(d) = self.drag {
-                d.gizmo.sketch_drag(d.handle, &gizmo.pose, d.from, &mut pen);
-            }
-            gizmo.sketch(focus, &mut pen);
-            layers.extend(pen.layers().into_iter().filter(|l| !l.is_empty()));
-        }
-        if let Some(snap) = self.snap {
-            // A paper halo under the marker so it reads over any drawing.
-            let paper = rgba(self.view.palette.paper, 0.9);
-            layer(&mut layers, &|s| snap_marker(s, &snap.target, paper, 4.5));
+            let ink = self.view.palette.ink;
             layer(&mut layers, &|s| {
-                snap_marker(s, &snap.target, rgba(SNAP_COLOR, 1.0), 2.0);
+                // Dragging: where it started, the constraint, and what has been swept.
+                if let Some(d) = self.drag {
+                    d.gizmo.sketch_drag(d.handle(), &gizmo.pose, d.from, ink, s);
+                }
+                gizmo.sketch(self.focus(), s);
             });
         }
-        layers
+        (layers, pen.marks)
     }
 
     // ------------------------------------------------------------------ snapping
+
+    /// Whether snapping is turned on (see [`set_snapping`](Session::set_snapping)). Holding Ctrl
+    /// or ⌘ reverses it for as long as the key is down, which this doesn't show.
+    pub fn snapping(&self) -> bool {
+        self.snapping
+    }
+
+    /// Turn snapping on or off, for the gizmo, Insert and Draw alike. It starts off: elements go
+    /// exactly where the pointer puts them. On, moves and drawn points click onto the snap points
+    /// of other elements, else onto a grid, and sizes and turns go in steps. Whatever is under way
+    /// follows at once.
+    pub fn set_snapping(&mut self, on: bool) -> Result<(), EngineError> {
+        if on == self.snapping {
+            return Ok(());
+        }
+        self.snapping = on;
+        self.outbox.changes.tool = true;
+        self.engine.request_redraw();
+        self.update_placement();
+        self.update_draw();
+        self.follow_pointer()
+    }
+
+    /// Whether things snap right now: the setting, reversed while Ctrl or ⌘ is held.
+    fn snaps(&self) -> bool {
+        self.snapping != self.pointer.command
+    }
 
     /// Snap points of every element that exists now and is shown, except `exclude`.
     fn snap_targets(&self, exclude: &[EntityId]) -> Vec<(EntityId, SnapPoint)> {
@@ -2115,7 +2249,7 @@ impl Session {
     }
 
     /// What the gizmo drag in progress has done so far, as text for a readout beside the
-    /// pointer: "X +1.20 m" along an arrow, both axes for a plane square, "Z +30°" around a
+    /// pointer: "X +1.20 m" along an arrow, both axes of a plane it is locked to, "Z +30°" around a
     /// ring, "W +450 mm" for a stretched face (W, D, H: the element's own X, Y, Z sizes). With
     /// the Draw tool, its grid ("500 mm grid"), footprint ("6.00 m × 4.50 m") or height
     /// ("H +3.00 m").
@@ -2132,7 +2266,7 @@ impl Session {
         let start = d.gizmo.pose;
         let moved = now.origin - start.origin;
         let along = |a: Axis| format!("{} {}", a.letter(), signed_length(moved[a.index()]));
-        let (text, axis) = match (d.gizmo.tool, d.handle) {
+        let (text, axis) = match (d.gizmo.tool, d.handle()) {
             (Tool::Move, Handle::Axis(a)) => (along(a), Some(a)),
             (Tool::Move, Handle::Plane(n)) => {
                 let (u, v) = n.others();
@@ -2343,7 +2477,7 @@ impl Session {
         let found = self
             .pointer
             .at
-            .and_then(|(x, y)| self.placement_at(x, y, p.asset, !self.pointer.alt));
+            .and_then(|(x, y)| self.placement_at(x, y, p.asset));
         let preview = found.map(|f| f.0);
         if preview != p.preview {
             self.engine.request_redraw();
@@ -2357,14 +2491,13 @@ impl Session {
     /// Where a new `asset` goes for the pointer at (`x`, `y`): resting on the shown element
     /// under it (on whichever face), or on the ground: upright on the terrain, its base at the
     /// highest ground under its footprint (so it never sinks into a slope), else on the plane
-    /// z = 0. With `snapping`, it slides within that surface onto a nearby snap point, else onto
+    /// z = 0. While snapping, it slides within that surface onto a nearby snap point, else onto
     /// the 0.1 m grid.
     fn placement_at(
         &self,
         x: f64,
         y: f64,
         asset: &Asset,
-        snapping: bool,
     ) -> Option<(Pose, Option<EntityId>, Option<Snap>)> {
         let (size, rotation) = (asset.size(), asset.rotation());
         use basil_core::Vec3;
@@ -2427,7 +2560,7 @@ impl Session {
             }
         };
         let pose = rest(point);
-        if !snapping {
+        if !self.snaps() {
             return Some((pose, host, None));
         }
         let targets = self.snap_targets(&[]);
@@ -2454,7 +2587,7 @@ impl Session {
         let Some(p) = self.placing else {
             return Ok(None);
         };
-        let Some((pose, host, _)) = self.placement_at(x, y, p.asset, !self.pointer.alt) else {
+        let Some((pose, host, _)) = self.placement_at(x, y, p.asset) else {
             return Ok(None);
         };
         self.insert(p.asset, pose, host).map(Some)
@@ -2798,15 +2931,16 @@ fn box_outline(s: &mut Sketch<'_>, pose: &Pose, ink: [f32; 3], wash: f32, line: 
     }
 }
 
-/// CAD-style snap marker: a square on a corner, a triangle on a midpoint, a circle on a face
-/// center.
-fn snap_marker(s: &mut Sketch<'_>, target: &SnapPoint, color: [f32; 4], width: f64) {
-    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
-    let p = target.point;
-    match target.kind {
-        SnapKind::Corner => s.outline(p, 7.5, 4, FRAC_PI_4, width, color),
-        SnapKind::Midpoint => s.outline(p, 8.5, 3, FRAC_PI_2, width, color),
-        SnapKind::FaceCenter => s.outline(p, 6.5, 24, 0.0, width, color),
+/// A thin box around the point a snap caught, whatever kind of point it is (hosts name it:
+/// [`Session::snap_indicator`]).
+fn snap_box(snap: &Snap) -> Mark {
+    Mark {
+        shape: MarkShape::Square {
+            c: snap.target.point,
+            half: SNAP_HALF,
+            ring: Some(SNAP_LINE),
+        },
+        color: rgba(SNAP_COLOR, 1.0),
     }
 }
 

@@ -17,8 +17,8 @@ mod wgpu_backend;
 
 pub use frame::{
     AnnotationLine, BoxInstance, ColorBy, DEFAULT_SURFACE, FrameData, FrameOptions, GROUP_COLOR,
-    GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkerParams, MeshPen, OverlayBox,
-    SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw, ViewMode,
+    GridParams, HIGHLIGHT_PX, HullOverlay, LineInstance, MarkInstance, MarkerParams, MeshPen,
+    OverlayBox, SUN_DIRECTION, ShadowParams, ShapeRun, SketchVertex, Solids, TerrainDraw, ViewMode,
     hull_outline,
 };
 pub use terrain::{CHUNK, GroundStyle, SITE_COLOR, TerrainChunk, TerrainMesh, TerrainVertex};
