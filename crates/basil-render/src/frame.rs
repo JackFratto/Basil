@@ -62,10 +62,10 @@ impl ViewMode {
 
 /// Color entities by the text value of one of their properties (for example `"system"`), in
 /// every view mode. The key [`ColorBy::STATUS`] colors by install status at the current time
-/// instead (see [`ColorBy::status`]).
+/// instead (see [`ColorBy::status`]), and [`ColorBy::PHASE`] by phase (see [`ColorBy::phases`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct ColorBy {
-    /// Property key to read, or [`ColorBy::STATUS`].
+    /// Property key to read, [`ColorBy::STATUS`] or [`ColorBy::PHASE`].
     pub key: String,
     /// sRGB color per property value.
     pub colors: BTreeMap<String, [f32; 3]>,
@@ -86,6 +86,33 @@ impl ColorBy {
     /// Removed again (temporary works; ghosted in Inspect).
     pub const REMOVED: &'static str = "removed";
     pub const NEW_DAYS: i64 = 7;
+    /// Pseudo-key: color by phase. The values are the IDs of the groups in one.
+    pub const PHASE: &'static str = "@phase";
+
+    /// A color for each of a scene's phases ([`basil_core::Scene::phases`]), which every group in
+    /// it shares. It depends only on the phase's ID, so renaming or reordering changes none.
+    pub fn phases(scene: &basil_core::Scene) -> ColorBy {
+        let phases = scene.phases().into_iter();
+        ColorBy {
+            key: ColorBy::PHASE.into(),
+            colors: phases
+                .map(|(group, phase)| (group.0.to_string(), ColorBy::phase_color(phase)))
+                .collect(),
+            fallback: [0.55, 0.55, 0.55],
+        }
+    }
+
+    /// The color of the phase that is group `id`: hues a golden angle apart, so neighbors differ
+    /// and none repeats.
+    pub fn phase_color(id: basil_core::GroupId) -> [f32; 3] {
+        let hue = (f64::from(id.0) * 137.508 + 75.0) % 360.0 / 60.0;
+        let channel = |offset: f64| {
+            let k = (hue + offset) % 6.0;
+            let ramp = (k - 3.0).abs() - 1.0;
+            (0.36 + 0.44 * ramp.clamp(0.0, 1.0)) as f32
+        };
+        [channel(0.0), channel(4.0), channel(2.0)]
+    }
 
     /// The install-status palette: in place green, the last week's work amber, upcoming
     /// blue-grey, removed muted red. Recomputed every frame, so 4D playback sweeps through it.
@@ -139,6 +166,10 @@ impl ColorBy {
 
     /// The color of `e` at time `t` (only status coloring depends on time).
     pub fn color_of(&self, e: &Entity, t: basil_core::Timestamp) -> [f32; 3] {
+        if self.key == ColorBy::PHASE {
+            let group = e.group.and_then(|g| self.colors.get(&g.0.to_string()));
+            return group.copied().unwrap_or(self.fallback);
+        }
         let value = if self.key == ColorBy::STATUS {
             Some(ColorBy::status_of(e, t))
         } else {

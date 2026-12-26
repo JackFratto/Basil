@@ -112,6 +112,8 @@ impl Session {
             id: root,
             name: name.into(),
             parent: None,
+            elevation: None,
+            predecessors: vec![],
         }];
         for own in model.groups {
             groups.push(Group {

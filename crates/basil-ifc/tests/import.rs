@@ -79,6 +79,17 @@ fn walls_have_their_documented_size_place_group_and_properties() {
         assert_eq!(wall.lifespan.end, None);
         assert!(wall.predecessors.is_empty());
     }
+    // In meters, though the file is in millimeters.
+    let elevations = model.groups.iter().map(|g| (g.name.as_str(), g.elevation));
+    assert_eq!(
+        elevations.collect::<Vec<_>>(),
+        [
+            ("Courtyard", None),
+            ("Studio", None),
+            ("Ground", Some(0.0)),
+            ("Upper", Some(3.0))
+        ]
+    );
     let lobby = element(&model, "Lobby wall");
     assert_eq!(
         text(lobby, props::GLOBAL_ID),

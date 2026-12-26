@@ -1,7 +1,7 @@
 //! The display wheel (Z) and the display switcher (top right).
 //!
 //! Z opens a pie under the pointer: the top half picks how the model is drawn (wireframe,
-//! inspect, render), the bottom half how it's colored (element, systems, install status). Move
+//! inspect, render), the bottom half how it's colored (element, systems, phase, install status). Move
 //! toward a choice and click, or hold Z, point and let go. Z again, Esc or a click in the middle
 //! closes it. The switcher offers the same choices as buttons, in any mode.
 
@@ -23,13 +23,14 @@ enum Choice {
 }
 
 /// Choices and their directions (degrees, screen space: 0 = right, 90 = down).
-const ITEMS: [(Choice, f64); 6] = [
+const ITEMS: [(Choice, f64); 7] = [
     (Choice::Mode(ViewMode::Wireframe), -150.0),
     (Choice::Mode(ViewMode::Inspect), -90.0),
     (Choice::Mode(ViewMode::Render), -30.0),
-    (Choice::Coloring(Coloring::Status), 30.0),
-    (Choice::Coloring(Coloring::Systems), 90.0),
-    (Choice::Coloring(Coloring::Element), 150.0),
+    (Choice::Coloring(Coloring::Status), 20.0),
+    (Choice::Coloring(Coloring::Phase), 62.0),
+    (Choice::Coloring(Coloring::Systems), 118.0),
+    (Choice::Coloring(Coloring::Element), 160.0),
 ];
 /// Distance of the choices from the center (px).
 const RADIUS: f64 = 98.0;
@@ -43,6 +44,7 @@ const ICON_INSPECT: &str = r#"<path d="M10 3 3 7v8l7 4 7-4V7z" /><path d="m13.5 
 const ICON_RENDER: &str = r#"<circle cx="12" cy="12" r="4.2" class="filled" /><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7" />"#;
 const ICON_ELEMENT: &str = r#"<rect x="4" y="4" width="7" height="7" rx="1.5" class="filled" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" class="filled" />"#;
 const ICON_SYSTEMS: &str = r#"<path d="M3 6.5h18M3 12h18M3 17.5h18" /><circle cx="8" cy="6.5" r="1.8" class="filled" /><circle cx="15" cy="12" r="1.8" class="filled" /><circle cx="10" cy="17.5" r="1.8" class="filled" />"#;
+const ICON_PHASE: &str = r#"<path d="M4 20.5h16v-4.6H4z" class="filled" /><path d="M4 13.8h16V9.6H4zM4 7.5h16V3.5H4z" />"#;
 const ICON_STATUS: &str = r#"<rect x="3.5" y="5" width="17" height="15.5" rx="2" /><path d="M3.5 10h17M8 3v4M16 3v4" /><path d="m8.5 15 2.3 2.2 4.7-4.6" />"#;
 
 impl Choice {
@@ -60,6 +62,7 @@ impl Choice {
             Choice::Mode(ViewMode::Render) => ICON_RENDER,
             Choice::Coloring(Coloring::Element) => ICON_ELEMENT,
             Choice::Coloring(Coloring::Systems) => ICON_SYSTEMS,
+            Choice::Coloring(Coloring::Phase) => ICON_PHASE,
             Choice::Coloring(Coloring::Status) => ICON_STATUS,
         }
     }

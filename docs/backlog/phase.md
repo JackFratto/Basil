@@ -34,13 +34,13 @@ graph TD
 and one undo restores the previous tree.
 
 **Acceptance criteria**
-- [ ] A new `Action`, `GroupBy { property }`, creates one group per distinct value of the
+- [x] A new `Action`, `GroupBy { property }`, creates one group per distinct value of the
       property (`type`, `system` or a storey property), named after the value
-- [ ] Elements without the property go into a group named "Other"
-- [ ] It applies as one edit (`Session::edit`), a single undo restores the previous groups
+- [x] Elements without the property go into a group named "Other"
+- [x] It applies as one edit (`Session::edit`), a single undo restores the previous groups
       exactly, and GRP-001 holds
-- [ ] Must not: change any date, link or pose (a test compares every entity's lifespan and pose
-      before and after)
+- [x] Must not: change any date, pose or link between elements (a test compares every entity
+      before and after). Links between the old groups go with them, and the viewer says how many
 
 **Out of scope.** The panel (PHASE-02); nesting by two properties.
 
@@ -62,11 +62,11 @@ says the API gained an `Action`.
 storey.
 
 **Acceptance criteria**
-- [ ] The menu lists the properties at least one element has, starting with type, system and
-      storey
-- [ ] Choosing one performs `GroupBy`, and the panel's tree updates
-- [ ] A WebDriver test groups the sample by type, checks the group names, and undoes it
-- [ ] Must not: change the panel's other controls
+- [x] The menu lists type, system and storey, each if at least one element has it. An imported
+      building can have hundreds of other properties
+- [x] Choosing one performs `GroupBy`, and the panel's tree updates
+- [x] A WebDriver test groups the sample by type, checks the group names, and undoes it
+- [x] Must not: change the panel's other controls
 
 **Out of scope.** Saving groupings as presets.
 
@@ -84,18 +84,19 @@ pass, and the pull request shows a screenshot.
 - Why: opportunity 1. Bottom-up by storey is the first sequence nearly every building gets.
 
 **Outcome.** A session action links a group's child groups lowest first, so playback builds
-them one after another.
+them one after another ([ADR 0015](../decisions/0015-link-groups.md)).
 
 **Acceptance criteria**
-- [ ] A serializable `Action` sequences sibling groups by elevation with the tie rules
-      from PHASE-07, or by panel order when asked
-- [ ] Use the chosen lag (default one day) and PHASE-07's approved link rules. Check
-      the link count on the design example and the outcome after a later edit
-- [ ] One undo restores the exact links and dates. Repeating an identical sequence adds
+- [x] A serializable `Action` sequences sibling groups by the median height of their elements'
+      undersides, or by panel order when asked. Heights that match to the centimeter keep their
+      listed order, and empty groups are skipped
+- [x] Use the chosen lag (default one day) and one link per pair of neighbors. Each group moves as
+      a block, earlier if need be. A new lag or order replaces the links between those groups
+- [x] One undo restores the exact links and dates. Repeating an identical sequence adds
       no history entry. SCH-001 to SCH-005 hold
-- [ ] Test a building with two child storeys in reverse file order and multiple
+- [x] Test a building with two child storeys in reverse file order and multiple
       elements per storey. Also exercise a nested group in the sample
-- [ ] Must not: remove or overwrite user links or lags. Refuse conflicts and cycles with
+- [x] Must not: remove or overwrite links between elements. Refuse conflicts and cycles with
       a reason and no partial changes to dates, links or history (SCH-002)
 
 **Out of scope.** The panel (PHASE-04); durations (PHASE-06).
@@ -118,13 +119,13 @@ before and after dates and note the additive action in the pull request.
 shows the result.
 
 **Acceptance criteria**
-- [ ] A **Sequence** button appears for a selected group with at least two eligible
+- [x] A **Sequence** button appears for a selected group with at least two eligible
       child groups, including an imported building. No regrouping is required
-- [ ] It asks for the lag in days, with one day as the default
-- [ ] A WebDriver test sequences a level group in the sample, plays the timeline, and checks
+- [x] It asks for the lag in days, with one day as the default
+- [x] A WebDriver test sequences a level group in the sample, plays the timeline, and checks
       the install order in the sequence drawer
-- [ ] A conflict shows the session's reason and leaves the previous sequence visible
-- [ ] Must not: appear for a single element
+- [x] A conflict shows the session's reason and leaves the previous sequence visible
+- [x] Must not: appear for a single element
 
 **Out of scope.** Editing the order before applying it.
 
@@ -142,15 +143,17 @@ pass and the pull request shows the control and the resulting timeline.
 - Why: architects present phasing as colors ("phase 1 blue, phase 2 green"). Install status
   shows progress at a date, not which phase an element belongs to.
 
-**Outcome.** A **Phase** coloring colors each element by its top-level group, in every view
-mode, with a legend.
+**Outcome.** A **Phase** coloring colors each element by its phase, in every view mode, with a
+legend. An imported building's top-level group is its site, so a phase is the outermost group
+with a link to or from another or, with no such links, a group at the first level that has two
+or more.
 
 **Acceptance criteria**
-- [ ] A new coloring key, alongside the existing `@status` pseudo-key, colors by top-level
-      group, with a palette that stays stable when groups are renamed
-- [ ] REN-018 holds: the coloring applies in every view mode (a render test)
-- [ ] The display wheel (Z) and the switcher offer it, with a legend naming each group
-- [ ] Must not: change the existing colorings or their palettes
+- [x] A new coloring key, alongside the existing `@status` pseudo-key, colors by phase,
+      with a palette that stays stable when groups are renamed
+- [x] REN-018 holds: the coloring applies in every view mode (a render test)
+- [x] The display wheel (Z) and the switcher offer it, with a legend naming each group
+- [x] Must not: change the existing colorings or their palettes
 
 **Out of scope.** Editing phase colors in the legend.
 
@@ -199,16 +202,16 @@ adds durations and other link types.
 delayed after sequencing.
 
 **Acceptance criteria**
-- [ ] Work through two floors with two elements each, one existing link and a one-day
+- [x] Work through two floors with two elements each, one existing link and a one-day
       lag. List resulting links and dates, then delay a different lower-floor element
       and give the expected dates again
-- [ ] Compare the link count and editing cost of the proposed rule with linking every
+- [x] Compare the link count and editing cost of the proposed rule with linking every
       pair for 1,000 elements on each floor. State what appears in the timeline
-- [ ] Specify how to order nested, empty and equal-elevation groups, and which source
+- [x] Specify how to order nested, empty and equal-elevation groups, and which source
       of elevation to use for imported storeys and the sample
-- [ ] Preserve user lags, one-step undo and SCH-001 to SCH-005. Explain conflict handling
+- [x] Preserve user lags, one-step undo and SCH-001 to SCH-005. Explain conflict handling
       and update PHASE-03 and PHASE-04 to match the decision
-- [ ] Must not: implement the action or silently introduce a new link type. If the
+- [x] Must not: implement the action or silently introduce a new link type. If the
       decision requires a spec change, split it out for approval first
 
 **Out of scope.** Calendars, resources, durations and manual sequence editing.
@@ -232,13 +235,13 @@ with the worked example and link counts.
 the viewer and opening the saved project.
 
 **Acceptance criteria**
-- [ ] Open IFC-15 through the file picker, select the building and sequence it with
+- [x] Open IFC-15 through the file picker, select the building and sequence it with
       the default lag. Check the two walls install exactly one UTC day apart
-- [ ] Scrub to each install date and check the walls' statuses, first one in place,
+- [x] Scrub to each install date and check the walls' statuses, first one in place,
       then both. One undo restores the original dates and links, redo restores the sequence
-- [ ] Save, open the downloaded project in a fresh page and compare the walls' GlobalIds,
-      storeys, dates and predecessor lag. Scrub again and get the same statuses
-- [ ] Must not: inject a prepared scene, inspect private state, wait a fixed number of
+- [x] Save, open the downloaded project in a fresh page and compare the walls' GlobalIds,
+      storeys, dates and the link between the storeys. Scrub again and get the same statuses
+- [x] Must not: inject a prepared scene, inspect private state, wait a fixed number of
       seconds or depend on a client's file
 
 **Out of scope.** New controls, visual baselines and re-importing a revised IFC.

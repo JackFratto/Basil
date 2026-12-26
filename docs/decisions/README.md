@@ -28,3 +28,4 @@ convention, a protocol, a rule that `cargo xtask lint` or the invariants enforce
 | [0012](0012-meshes-in-entities.md) | Meshes live in their entities, centered on the origin | Accepted |
 | [0013](0013-write-each-shape-once.md) | Project files write each shape once | Accepted |
 | [0014](0014-read-files-in-a-worker.md) | Read files from other tools in a worker | Accepted |
+| [0015](0015-link-groups.md) | Install links can join groups | Accepted |

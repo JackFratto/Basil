@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 /// Written by the last build that wrote version 1, from [`everything`].
 const VERSION_1: &[u8] = include_bytes!("data/version-1.json");
+/// The same, for version 2.
+const VERSION_2: &[u8] = include_bytes!("data/version-2.json");
 
 fn wedge(length: f32) -> Mesh {
     let x = length * 0.5;
@@ -95,6 +97,8 @@ fn everything() -> Session {
         id: GroupId(id),
         name: name.into(),
         parent,
+        elevation: None,
+        predecessors: vec![],
     };
     session(&[
         Command::SetGroups {
@@ -133,9 +137,24 @@ fn mesh(session: &Session, id: u32) -> &Mesh {
 }
 
 #[test]
-fn a_version_1_file_still_opens() {
-    let opened = load(VERSION_1).unwrap();
-    assert_eq!(opened.engine().scene(), everything().engine().scene());
+fn files_of_older_versions_still_open() {
+    for file in [VERSION_1, VERSION_2] {
+        let opened = load(file).unwrap();
+        assert_eq!(opened.engine().scene(), everything().engine().scene());
+    }
+}
+
+#[test]
+fn a_file_with_a_loop_between_groups_is_refused() {
+    let mut bad = document(&everything());
+    let groups = bad["scene"]["groups"].as_array_mut().unwrap();
+    let mut other = groups[0].clone();
+    other["id"] = json!(3);
+    other["predecessors"] = json!([{ "id": 1, "lag": 0 }]);
+    groups.push(other);
+    assert!(open(&bad).is_ok());
+    bad["scene"]["groups"][0]["predecessors"] = json!([{ "id": 3, "lag": 0 }]);
+    assert!(open(&bad).err().unwrap().contains("loop"));
 }
 
 #[test]
@@ -143,7 +162,7 @@ fn each_shape_is_written_once() {
     // Opened from version 1, the two walls of one shape each have their own copy of it.
     for session in [everything(), load(VERSION_1).unwrap()] {
         let document = document(&session);
-        assert_eq!(document["version"], 2);
+        assert_eq!(document["version"], 3);
         let shapes = document["shapes"].as_array().unwrap();
         let elements: Vec<_> = shapes.iter().map(|s| s["elements"].clone()).collect();
         assert_eq!(elements, [json!([1, 2]), json!([3])]);
@@ -169,8 +188,8 @@ fn a_file_whose_shapes_do_not_fit_its_elements_is_refused() {
         assert!(open(&bad).is_err(), "it opened with {what}");
     }
     let mut newer = good;
-    newer["version"] = json!(3);
-    assert!(open(&newer).err().unwrap().contains("version 3"));
+    newer["version"] = json!(4);
+    assert!(open(&newer).err().unwrap().contains("version 4"));
 }
 
 fn numbers(range: f64) -> impl Strategy<Value = DVec3> {
@@ -219,7 +238,7 @@ fn element() -> impl Strategy<Value = (Entity, usize, usize)> {
         proptest::option::of(1i64..1_000_000),
     );
     let properties = proptest::collection::btree_map(any::<String>(), value(), 0..4);
-    let group = proptest::option::of((1..4u32).prop_map(GroupId));
+    let group = proptest::option::of((1..5u32).prop_map(GroupId));
     let entity = (looks, place, dates, properties, group).prop_map(
         |((name, color, glass), (origin, axis, angle, size), dates, properties, group)| {
             let start = dates.0.map(Timestamp);
@@ -293,6 +312,8 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
                 id: GroupId(id),
                 name: format!("Group {id}"),
                 parent,
+                elevation: None,
+                predecessors: vec![],
             };
             vec![
                 Command::SetGroups {
@@ -300,6 +321,7 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
                         group(1, None),
                         group(2, Some(GroupId(1))),
                         group(3, Some(GroupId(2))),
+                        group(4, None),
                     ],
                 },
                 Command::SetSystems {
@@ -319,7 +341,13 @@ fn save_001_a_saved_project_opens_exactly_as_it_was() {
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     runner
         .run(&project(), |commands| {
-            let session = session(&commands);
+            let mut session = session(&commands);
+            // Refused when elements are already linked the other way.
+            let _ = session.dispatch(&Command::LinkGroups {
+                from: GroupId(3),
+                to: GroupId(4),
+                lag: Some(90_000),
+            });
             let opened = load(&save(&session).unwrap()).map_err(TestCaseError::fail)?;
             prop_assert_eq!(opened.engine().scene(), session.engine().scene());
             Ok(())

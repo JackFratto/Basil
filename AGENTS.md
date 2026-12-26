@@ -33,6 +33,7 @@ purpose, re-record it with `cargo xtask bless` and say why in the PR.
 | `crates/basil-conformance` | The spec: invariant registry, property suites, fixture replay | core |
 | `crates/basil-sample` | The demo project | core |
 | `apps/viewer` | Browser demo (Trunk), its worker that reads IFC files ([ADR 0014](docs/decisions/0014-read-files-in-a-worker.md)) and its WebDriver tests | web, ifc, sample, core |
+| `apps/cli` | `basil mcp`: functions coding agents call on model files, over MCP | session, ifc, core |
 | `apps/desktop` | Native demo (gpui, macOS only) | session, render, sample, core |
 | `xtask` | All automation (`cargo xtask help`) | |
 

@@ -53,6 +53,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
 
 ## Done
 
+- [Phase a building](done/phase-a-building.md): sequence a building storey by storey with one link
+  per pair of groups, on a timeline that stays readable, by hand or through an agent (#30)
 - [Design with your agent](done/design-with-your-agent.md): ask in words, flip through ghost
   options in the building and keep one (#25)
 - [IFC metadata](done/ifc-metadata.md): element types, properties and materials from an IFC file

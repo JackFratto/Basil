@@ -32,7 +32,7 @@ fn round_trip(s: &Session) {
     let bytes = save(s).unwrap();
     let doc: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(doc.as_object().unwrap().len(), 3);
-    assert_eq!(doc["version"], 2);
+    assert_eq!(doc["version"], 3);
     assert_eq!(doc["shapes"], serde_json::json!([]));
     let scene = serde_json::to_vec(s.engine().scene()).unwrap();
     assert_eq!(
@@ -105,10 +105,10 @@ fn route_free_sample_and_unsupported_or_inconsistent_files() {
     let s = session(reference_project(DVec3::ZERO));
     round_trip(&s);
     assert!(
-        load(br#"{"version":3,"scene":false}"#)
+        load(br#"{"version":4,"scene":false}"#)
             .err()
             .unwrap()
-            .contains("version 3")
+            .contains("version 4")
     );
     assert!(load(br#"{"scene":{}}"#).is_err());
     let mut doc: Value = serde_json::from_slice(&save(&s).unwrap()).unwrap();

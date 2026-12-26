@@ -13,25 +13,52 @@
 //! - Drag from a node's ● onto another node: that node installs after this one (dates follow).
 //! - Drag a node sideways: reschedule it (successors follow).
 //! - Click a link, then Delete: remove it.
+//! - A group's arrow: show it as one bar, or what is in it. Its bar links to others the same way.
 //! - Hover or click a node: highlight or select the element in 3D.
 //! - ⌘/Ctrl + wheel: zoom the time axis.
 
 use crate::dock;
 use crate::ui::{append, create, data_u32, document, el, hex, report, svg, target_closest, with};
-use basil_core::EntityId;
-use basil_web::session::sequence::{self, LANE_TOP, LEFT, Layout, NODE_H, ROW, RULER_H};
+use basil_core::{EngineError, EntityId, GroupId};
+use basil_web::session::phase::lag_text;
+use basil_web::session::sequence::{
+    self, Folds, LANE_TOP, LEFT, Layout, NODE_H, Node, ROW, RULER_H,
+};
 use basil_web::{Listener, WebViewer};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, PointerEvent, WheelEvent};
+
+/// With more elements than this, only those in view (and [`MARGIN`] px around) are drawn.
+const DRAW_ALL: usize = 400;
+const MARGIN: f64 = 600.0;
+
+/// What a link joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Element(EntityId),
+    Group(GroupId),
+}
+
+impl End {
+    /// The node or bar that `e` is in.
+    fn at(e: &Element) -> Option<End> {
+        if let Ok(Some(node)) = e.closest(".seq-node") {
+            return data_u32(&node, "id").map(|id| End::Element(EntityId(id)));
+        }
+        let bar = e.closest(".seq-bar").ok().flatten()?;
+        data_u32(&bar, "group").map(|id| End::Group(GroupId(id)))
+    }
+}
 
 #[derive(Clone)]
 enum Drag {
     /// Scrubbing the schedule along the ruler.
     Scrub,
     /// Drawing a new link from `from`'s out-port.
-    Link { from: EntityId, start: (f64, f64) },
+    Link { from: End, start: (f64, f64) },
     /// Moving a node: `moved` once past the click slop.
     Node {
         id: EntityId,
@@ -47,7 +74,12 @@ pub struct Sequence {
     canvas: HtmlElement,
     zoom: Cell<f64>,
     layout: RefCell<Option<Layout>>,
-    link: Cell<Option<(EntityId, EntityId)>>,
+    link: Cell<Option<(End, End)>>,
+    folds: RefCell<Folds>,
+    /// How many links ran between bars when last drawn.
+    bar_links: Cell<usize>,
+    /// The top and bottom of what is drawn.
+    drawn: Cell<(f64, f64)>,
     drag: RefCell<Option<Drag>>,
     hovered: Cell<Option<EntityId>>,
 }
@@ -72,6 +104,9 @@ impl Sequence {
             zoom: Cell::new(sequence::PX_PER_DAY),
             layout: RefCell::new(None),
             link: Cell::new(None),
+            folds: RefCell::default(),
+            bar_links: Cell::new(0),
+            drawn: Cell::new((0.0, 0.0)),
             drag: RefCell::new(None),
             hovered: Cell::new(None),
         })
@@ -106,7 +141,7 @@ impl Sequence {
         if !self.is_open() || self.drag.borrow().is_some() {
             return;
         }
-        let layout = sequence::layout(&self.viewer.engine(), self.zoom.get());
+        let layout = sequence::layout(&self.viewer.engine(), self.zoom.get(), &self.folds.borrow());
         let c = &self.canvas;
         c.set_inner_html("");
         let style = c.style();
@@ -140,10 +175,30 @@ impl Sequence {
                     &format!("top:{};height:{}", px(lane.y), px(lane.height)),
                 )],
             );
-            let title = create("span", "seq-lane-title", &lane.title);
+            let bar = lane.group.filter(|_| lane.rows == 0);
+            let title = create("span", "seq-lane-title", "");
             if let Some(g) = lane.group {
+                let open = bar.and_then(|g| layout.bar(g)).is_none_or(|b| b.open);
+                let _ = title.append_child(&with(
+                    create("button", "seq-fold", if open { "▾" } else { "▸" }),
+                    &[
+                        ("type", "button"),
+                        ("data-fold", &g.0.to_string()),
+                        ("aria-expanded", &open.to_string()),
+                        ("aria-label", &format!("Show what is in {}", lane.title)),
+                    ],
+                ));
                 let _ = title.set_attribute("data-group", &g.0.to_string());
                 let _ = title.set_attribute("title", "Select this group");
+            }
+            let _ = title.append_child(&create("span", "", &lane.title));
+            // A group with a bar has its title there, not again on what is in it.
+            if bar.is_some() || lane.group.and_then(|g| layout.bar(g)).is_none() {
+                let _ = band.append_child(&title);
+            }
+            if bar.is_some() {
+                let _ = c.append_child(&band);
+                continue;
             }
             let rows = with(
                 create("div", "seq-rows", ""),
@@ -152,7 +207,7 @@ impl Sequence {
                     &format!("top:{};height:{}", px(LANE_TOP), px(lane.rows as f64 * ROW)),
                 )],
             );
-            append(&band, &[&title, &rows]);
+            let _ = band.append_child(&rows);
             let _ = c.append_child(&band);
         }
         // Month lines down through the lanes, and today's column.
@@ -215,8 +270,120 @@ impl Sequence {
             ],
         );
         let selected = self.link.get();
+        let _ = links.append_child(&with(svg("g"), &[("id", "seq-element-links")]));
+        for l in &layout.bar_links {
+            let on = selected == Some((End::Group(l.from), End::Group(l.to)));
+            let path = with(
+                svg("path"),
+                &[
+                    ("d", &l.path),
+                    ("data-from-group", &l.from.0.to_string()),
+                    ("data-to-group", &l.to.0.to_string()),
+                    (
+                        "class",
+                        if on {
+                            "seq-link groups selected"
+                        } else {
+                            "seq-link groups"
+                        },
+                    ),
+                ],
+            );
+            let title = svg("title");
+            title.set_text_content(Some(&lag_text(l.lag)));
+            let _ = path.append_child(&title);
+            let _ = links.append_child(&path);
+        }
+        let _ = links.append_child(&with(
+            svg("path"),
+            &[("id", "seq-temp"), ("class", "seq-temp")],
+        ));
+        let _ = c.append_child(&links);
+        let _ = c.append_child(&with(create("div", "", ""), &[("id", "seq-nodes")]));
+
+        for b in &layout.bars {
+            let count = format!("{} element{}", b.count, if b.count == 1 { "" } else { "s" });
+            let bar = with(
+                create("div", "seq-bar", ""),
+                &[
+                    ("data-group", &b.group.0.to_string()),
+                    (
+                        "style",
+                        &format!("left:{};top:{};width:{}", px(b.x), px(b.y), px(b.w)),
+                    ),
+                    (
+                        "title",
+                        &format!("{} · {count} · {}", b.title, b.date_text()),
+                    ),
+                ],
+            );
+            append(
+                &bar,
+                &[
+                    &create("span", "seq-name", &count),
+                    &create("span", "seq-date", &b.date_text()),
+                    &with(
+                        create("span", "port out", ""),
+                        &[(
+                            "title",
+                            "Drag onto another group's bar: it installs after this group",
+                        )],
+                    ),
+                ],
+            );
+            let _ = c.append_child(&bar);
+        }
+        self.draw_legend(&layout);
+        self.draw_rows(&layout);
+        let links = layout.bar_links.len();
+        *self.layout.borrow_mut() = Some(layout);
+        self.time_changed();
+        if links > self.bar_links.replace(links) {
+            self.reveal_group();
+        }
+    }
+
+    /// Bring the first bar in the selected group into view: it was just sequenced.
+    fn reveal_group(&self) {
+        let session = self.viewer.session();
+        let Some(selected) = session.selected_group() else {
+            return;
+        };
+        let scene = session.engine().scene();
+        let layout = self.layout.borrow();
+        let mut bars = layout.iter().flat_map(|l| &l.bars);
+        if let Some(b) = bars.find(|b| scene.is_within(b.group, selected)) {
+            self.center_on(b.x + b.w * 0.5, b.y);
+        }
+    }
+
+    /// Draw the nodes in view and their links: all of them, unless there are many.
+    fn draw_rows(&self, layout: &Layout) {
+        let scroll: HtmlElement = el("seq-scroll");
+        let (top, bottom) = if layout.nodes.len() > DRAW_ALL {
+            let top = f64::from(scroll.scroll_top());
+            let bottom = top + f64::from(scroll.client_height());
+            (top - MARGIN, bottom + MARGIN)
+        } else {
+            (f64::MIN, f64::MAX)
+        };
+        self.drawn.set((top, bottom));
+        let shown = |n: &Node| n.y + NODE_H >= top && n.y <= bottom;
+        let ids: HashSet<EntityId> = layout
+            .nodes
+            .iter()
+            .filter(|n| shown(n))
+            .map(|n| n.id)
+            .collect();
+
+        let links: Element = el("seq-element-links");
+        links.set_inner_html("");
+        let selected = self.link.get();
         for l in &layout.links {
-            let on = if selected == Some((l.from, l.to)) {
+            if !ids.contains(&l.from) && !ids.contains(&l.to) {
+                continue;
+            }
+            let on = if selected == Some((End::Element(l.from), End::Element(l.to))) {
                 " selected"
             } else {
                 ""
@@ -241,14 +408,11 @@ impl Sequence {
             }
             let _ = links.append_child(&path);
         }
-        let _ = links.append_child(&with(
-            svg("path"),
-            &[("id", "seq-temp"), ("class", "seq-temp")],
-        ));
-        let _ = c.append_child(&links);
 
-        let selection = self.viewer.selection();
-        for n in &layout.nodes {
+        let nodes: Element = el("seq-nodes");
+        nodes.set_inner_html("");
+        let selection = self.viewer.selected();
+        for n in layout.nodes.iter().filter(|n| shown(n)) {
             let hidden = if n.hidden { " hidden-node" } else { "" };
             let system = n.system.as_deref().unwrap_or("No system");
             let node = with(
@@ -266,7 +430,7 @@ impl Sequence {
                         ),
                     ),
                     ("data-system", system),
-                    ("aria-selected", &(selection == Some(n.id)).to_string()),
+                    ("aria-selected", &selection.contains(&n.id).to_string()),
                     ("title", &format!("{} · {system} · {}", n.name, n.date)),
                 ],
             );
@@ -285,9 +449,65 @@ impl Sequence {
                     ),
                 ],
             );
-            let _ = c.append_child(&node);
+            let _ = nodes.append_child(&node);
         }
-        // The legend: the systems the nodes are colored by.
+        self.sync_bars();
+        self.sync_hover(self.hovered.get());
+    }
+
+    /// Scrolled: draw what came into view.
+    fn scrolled(&self) {
+        let scroll: HtmlElement = el("seq-scroll");
+        let top = f64::from(scroll.scroll_top());
+        let bottom = top + f64::from(scroll.client_height());
+        let (from, to) = self.drawn.get();
+        if (top < from.max(0.0) || bottom > to)
+            && self.drag.borrow().is_none()
+            && let Some(layout) = self.layout.borrow().as_ref()
+            && bottom <= layout.height + MARGIN
+        {
+            self.draw_rows(layout);
+        }
+    }
+
+    /// Another project is open, whose groups may reuse the IDs of ones opened or closed here.
+    pub fn forget_project(&self) {
+        self.folds.borrow_mut().clear();
+        self.clear_link();
+    }
+
+    /// Mark the bar of the selected group, and those of closed groups holding a selected element.
+    fn sync_bars(&self) {
+        let session = self.viewer.session();
+        let scene = session.engine().scene();
+        let mut on: HashSet<GroupId> = HashSet::new();
+        if session.selected().is_empty() {
+            on.extend(session.selected_group());
+        }
+        for g in session
+            .selected()
+            .iter()
+            .filter_map(|id| scene.get(*id)?.group)
+        {
+            on.extend(scene.group_path(g).iter().map(|g| g.id));
+        }
+        if let Some(layout) = self.layout.borrow().as_ref()
+            && !session.selected().is_empty()
+        {
+            on.retain(|g| layout.bar(*g).is_some_and(|b| !b.open));
+        }
+        if let Ok(bars) = self.canvas.query_selector_all(".seq-bar") {
+            for i in 0..bars.length() {
+                if let Some(bar) = bars.item(i).and_then(|b| b.dyn_into::<Element>().ok()) {
+                    let on = data_u32(&bar, "group").is_some_and(|g| on.contains(&GroupId(g)));
+                    let _ = bar.set_attribute("aria-selected", &on.to_string());
+                }
+            }
+        }
+    }
+
+    /// The legend: the systems the nodes are colored by.
+    fn draw_legend(&self, layout: &Layout) {
         let legend: HtmlElement = el("seq-legend");
         legend.set_inner_html("");
         for (name, color) in &layout.systems {
@@ -316,9 +536,6 @@ impl Sequence {
             );
             let _ = legend.append_child(&chip);
         }
-        *self.layout.borrow_mut() = Some(layout);
-        self.sync_hover(self.hovered.get());
-        self.time_changed();
     }
 
     /// The schedule the timeline covers.
@@ -371,6 +588,15 @@ impl Sequence {
                 }
             }
         }
+        if let Some(layout) = self.layout.borrow().as_ref() {
+            for b in &layout.bars {
+                let selector = format!(".seq-bar[data-group=\"{}\"]", b.group.0);
+                if let Ok(Some(bar)) = self.canvas.query_selector(&selector) {
+                    let status = b.status(t).map_or("active", |s| s.id());
+                    bar.set_class_name(&format!("seq-bar {status}"));
+                }
+            }
+        }
         if let Ok(nodes) = self.canvas.query_selector_all(".seq-node") {
             for i in 0..nodes.length() {
                 let Some(n) = nodes.item(i).and_then(|n| n.dyn_into::<Element>().ok()) else {
@@ -401,15 +627,25 @@ impl Sequence {
                 }
             }
         }
+        self.sync_bars();
         self.reveal(selection);
     }
 
     fn reveal(&self, id: Option<EntityId>) {
         let Some(id) = id else { return };
-        if let Ok(Some(n)) = self
-            .canvas
-            .query_selector(&format!(".seq-node[data-id=\"{}\"]", id.0))
+        let node = format!(".seq-node[data-id=\"{}\"]", id.0);
+        // Not drawn while out of view.
+        let missing = self.canvas.query_selector(&node).is_ok_and(|n| n.is_none());
+        if missing
+            && let Some(layout) = self.layout.borrow().as_ref()
+            && let Some(n) = layout.node(id)
         {
+            self.center_on(n.x + n.w * 0.5, n.y);
+            self.draw_rows(layout);
+        }
+        // In a closed group, its bar stands for it.
+        let bar = ".seq-bar[aria-selected=\"true\"]";
+        if let Ok(Some(n)) = self.canvas.query_selector(&format!("{node}, {bar}")) {
             let opts = web_sys::ScrollIntoViewOptions::new();
             opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
             opts.set_inline(web_sys::ScrollLogicalPosition::Nearest);
@@ -441,7 +677,11 @@ impl Sequence {
         let Some((from, to)) = self.link.take() else {
             return false;
         };
-        let r = self.viewer.update(|s| s.unlink(from, to));
+        let r = self.viewer.update(|s| match (from, to) {
+            (End::Element(from), End::Element(to)) => s.unlink(from, to),
+            (End::Group(from), End::Group(to)) => s.unlink_groups(from, to),
+            _ => Ok(()),
+        });
         match r {
             Ok(()) => self.message("Link removed (⌘Z to undo)", false),
             Err(e) => self.message(&e.to_string(), true),
@@ -457,11 +697,17 @@ impl Sequence {
     }
 
     fn name(&self, id: EntityId) -> String {
-        self.viewer
-            .engine()
-            .scene()
-            .get(id)
-            .map_or(String::new(), |e| e.name.clone())
+        self.end_name(End::Element(id))
+    }
+
+    fn end_name(&self, end: End) -> String {
+        let engine = self.viewer.engine();
+        let scene = engine.scene();
+        match end {
+            End::Element(id) => scene.get(id).map(|e| e.name.clone()),
+            End::Group(id) => scene.group(id).map(|g| g.name.clone()),
+        }
+        .unwrap_or_default()
     }
 
     /// Install dates of every entity, to report how many a change moved.
@@ -492,23 +738,23 @@ impl Sequence {
             return;
         }
         if let Some(port) = target_closest(e, ".port.out") {
-            let Some(node) = port.closest(".seq-node").ok().flatten() else {
-                return;
-            };
-            if let Some(from) = data_u32(&node, "id").map(EntityId)
-                && let Some(n) = self
-                    .layout
-                    .borrow()
-                    .as_ref()
-                    .and_then(|l| l.node(from).cloned())
-            {
+            let from = End::at(&port);
+            let start = self.layout.borrow().as_ref().and_then(|l| match from? {
+                End::Element(id) => l.node(id).map(Node::out_port),
+                End::Group(id) => l.bar(id).map(sequence::Bar::out_port),
+            });
+            if let Some((from, start)) = from.zip(start) {
                 e.prevent_default();
                 let _ = self.canvas.set_pointer_capture(e.pointer_id());
-                *self.drag.borrow_mut() = Some(Drag::Link {
-                    from,
-                    start: n.out_port(),
-                });
-                self.message("Drop on the element that installs after this one", false);
+                *self.drag.borrow_mut() = Some(Drag::Link { from, start });
+                let what = match from {
+                    End::Element(_) => "element",
+                    End::Group(_) => "group",
+                };
+                self.message(
+                    &format!("Drop on the {what} that installs after this one"),
+                    false,
+                );
             }
             return;
         }
@@ -534,20 +780,36 @@ impl Sequence {
             }
             return;
         }
-        if let Some(title) = target_closest(e, ".seq-lane-title[data-group]") {
-            let g = data_u32(&title, "group").map(basil_core::GroupId);
+        if let Some(g) = target_closest(e, "[data-fold]").and_then(|b| data_u32(&b, "fold")) {
+            e.prevent_default();
+            let g = GroupId(g);
+            // What it is now: a closed bar, or open.
+            let open = {
+                let layout = self.layout.borrow();
+                let bar = layout.as_ref().and_then(|l| l.bar(g));
+                bar.is_none_or(|b| b.open)
+            };
+            self.folds.borrow_mut().insert(g, !open);
+            self.render();
+            return;
+        }
+        if let Some(title) = target_closest(e, ".seq-lane-title[data-group], .seq-bar") {
+            let g = data_u32(&title, "group").map(GroupId);
             self.viewer.update(|s| s.select_group(g));
             return;
         }
         if let Some(path) = target_closest(e, ".seq-link") {
-            let link = data_u32(&path, "from").zip(data_u32(&path, "to"));
-            self.link.set(link.map(|(a, b)| (EntityId(a), EntityId(b))));
-            if let Some((a, b)) = self.link.get() {
+            let element = |key| data_u32(&path, key).map(|id| End::Element(EntityId(id)));
+            let group = |key| data_u32(&path, key).map(|id| End::Group(GroupId(id)));
+            let elements = element("from").zip(element("to"));
+            let link = elements.or_else(|| group("from-group").zip(group("to-group")));
+            self.link.set(link);
+            if let Some((a, b)) = link {
                 self.message(
                     &format!(
                         "{} installs after {} · Delete to remove",
-                        self.name(b),
-                        self.name(a)
+                        self.end_name(b),
+                        self.end_name(a)
                     ),
                     false,
                 );
@@ -628,12 +890,18 @@ impl Sequence {
             Drag::Link { from, .. } => {
                 let target = document()
                     .element_from_point(e.client_x() as f32, e.client_y() as f32)
-                    .and_then(|t| t.closest(".seq-node").ok().flatten())
-                    .and_then(|n| data_u32(&n, "id"))
-                    .map(EntityId);
+                    .and_then(|t| End::at(&t));
                 match target {
                     Some(to) if to != from => {
-                        let r = self.viewer.update(|s| s.link(from, to));
+                        let r = self.viewer.update(|s| match (from, to) {
+                            (End::Element(from), End::Element(to)) => s.link(from, to),
+                            (End::Group(from), End::Group(to)) => {
+                                s.link_groups(from, to, basil_core::schedule::DEFAULT_LAG)
+                            }
+                            _ => Err(EngineError::InvalidEdit {
+                                reason: "link two elements, or two groups".into(),
+                            }),
+                        });
                         match r {
                             Ok(()) => {
                                 let moved = self.moved_since(&before);
@@ -645,8 +913,8 @@ impl Sequence {
                                 self.message(
                                     &format!(
                                         "{} now installs after {}{note}",
-                                        self.name(to),
-                                        self.name(from)
+                                        self.end_name(to),
+                                        self.end_name(from)
                                     ),
                                     false,
                                 );
@@ -805,6 +1073,10 @@ impl Sequence {
                     }
                 },
             ));
+            let s = self.clone();
+            out.push(Listener::new(scroll.as_ref(), "scroll", None, move |_| {
+                s.scrolled();
+            }));
         }
         {
             let s = self.clone();

@@ -9,6 +9,9 @@ extends that test to component placement, route changes and fit review by each t
 When Basil flags a broken connection, a connected agent automatically proposes a
 repair. The person decides whether to accept, modify or decline it.
 
+`basil mcp` already lets an agent outline and sequence a file ([README](../../README.md#let-your-agent-sequence-a-building)).
+It came with the [phase plan](../plans/done/phase-a-building.md) and closes none of these tasks.
+
 ```mermaid
 graph TD
   AGENT01["AGENT-01 Approve plan (person)"] --> AGENT02["AGENT-02 JSON Schemas"]

@@ -136,6 +136,8 @@ impl Builder {
             id,
             name: name.into(),
             parent,
+            elevation: None,
+            predecessors: vec![],
         });
         id
     }
@@ -1258,7 +1260,7 @@ mod tests {
         assert!(basil_core::scene::groups_form_forest(&p.groups));
         let mut entities = p.entities.clone();
         assert!(
-            basil_core::schedule::reschedule(&mut entities).is_empty(),
+            basil_core::schedule::reschedule(&mut entities, &p.groups) == Some(vec![]),
             "the dates satisfy every link, so loading moves nothing"
         );
         // Loads through the engine as-is.

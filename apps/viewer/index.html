@@ -103,6 +103,9 @@
               <button type="button" class="tool" data-coloring="systems" aria-pressed="false" aria-label="System colors" title="System colors (C): structural, HVAC, plumbing, ...">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5h18M3 12h18M3 17.5h18" /><circle cx="8" cy="6.5" r="1.8" class="filled" /><circle cx="15" cy="12" r="1.8" class="filled" /><circle cx="10" cy="17.5" r="1.8" class="filled" /></svg>
               </button>
+              <button type="button" class="tool" data-coloring="phase" aria-pressed="false" aria-label="Phase colors" title="Phase colors: each storey, or other group in the sequence">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20.5h16v-4.6H4z" class="filled" /><path d="M4 13.8h16V9.6H4zM4 7.5h16V3.5H4z" /></svg>
+              </button>
               <button type="button" class="tool" data-coloring="status" aria-pressed="false" aria-label="Install status colors" title="Install status: in place, installed this week, upcoming, removed (follows the timeline)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2" /><path d="M3.5 10h17M8 3v4M16 3v4" /><path d="m8.5 15 2.3 2.2 4.7-4.6" /></svg>
               </button>
@@ -249,6 +252,10 @@
         </header>
         <div class="dock-body">
           <div id="entities" class="dock-panel" data-panel="entities">
+            <div class="list-tools">
+              <select id="group-by" aria-label="Group by" title="One group for each type, system or storey. Dates stay."></select>
+              <span id="list-note" role="status"></span>
+            </div>
             <ol id="entity-list" class="entity-list" aria-label="Entities by group, in installation order"></ol>
             <div id="split-detail" class="splitter horizontal" title="Drag to resize · double-click to reset"></div>
           <section id="entity-detail" class="detail" hidden aria-live="polite">

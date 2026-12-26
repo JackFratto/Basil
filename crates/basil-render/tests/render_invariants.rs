@@ -1162,6 +1162,22 @@ fn ren_018_colorings_apply_in_every_mode() {
         colors: [("Green system".to_string(), [0.15, 0.75, 0.25])].into(),
         fallback: [0.5; 3],
     };
+    // And it is in a phase, which has a color of its own.
+    let mut phased = scene(DVec3::ZERO);
+    phased[0].group = Some(basil_core::GroupId(1));
+    let mut phased = engine(DVec3::ZERO, phased);
+    let group = |id: u32| basil_core::Group {
+        id: basil_core::GroupId(id),
+        name: format!("Phase {id}"),
+        parent: None,
+        elevation: None,
+        predecessors: vec![],
+    };
+    phased
+        .dispatch(&Command::SetGroups {
+            groups: vec![group(1), group(2)],
+        })
+        .unwrap();
     for mode in ViewMode::ALL {
         let draw = |r: &mut WgpuRenderer, color_by: Option<ColorBy>| {
             let opts = FrameOptions {
@@ -1178,6 +1194,22 @@ fn ren_018_colorings_apply_in_every_mode() {
             colored[1] as i32 > colored[0] as i32 + 15
                 && colored[1] as i32 > colored[2] as i32 + 15,
             "{mode:?}: the coloring shows ({colored:?}, own colors {own:?})"
+        );
+        let opts = FrameOptions {
+            mode,
+            show_grid: false,
+            palette: PAPER,
+            color_by: Some(ColorBy::phases(phased.scene())),
+            ..FrameOptions::default()
+        };
+        let drawn = pixel(&draw_with(&mut r, &phased, &opts), W, W / 2, H / 2);
+        let want = ColorBy::phase_color(basil_core::GroupId(1));
+        let strongest = |c: [f32; 3]| (0..3).max_by(|a, b| c[*a].total_cmp(&c[*b]));
+        let seen = [0, 1, 2].map(|i| f32::from(drawn[i]));
+        assert_eq!(
+            strongest(seen),
+            strongest(want),
+            "{mode:?}: {drawn:?}, {want:?}"
         );
     }
 }

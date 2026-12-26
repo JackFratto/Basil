@@ -7,10 +7,12 @@
 #![expect(clippy::unwrap_used, reason = "test helpers: a panic is a failed test")]
 
 use basil_core::manipulator::Axis;
+use basil_core::schedule::DAY;
 use basil_core::{
-    CameraCommand, Command, Engine, EntityId, EntityPose, Event, InputEvent, Modifiers,
-    PointerButton, Tool,
+    CameraCommand, Command, Engine, Entity, EntityId, EntityPose, Event, Group, GroupId,
+    InputEvent, Lifespan, Modifiers, PointerButton, Timestamp, Tool,
 };
+use basil_session::phase::SequenceOrder;
 use basil_session::{SelectMode, Session};
 use glam::DVec3;
 use std::fmt::Write as _;
@@ -165,4 +167,54 @@ fn group_moves_cost_the_floor() {
         );
     }
     eprintln!("{report}");
+}
+
+/// Ten storeys take nine links however much is in them. The times are only printed.
+#[test]
+fn sequencing_a_building_takes_a_link_per_storey() {
+    for n in [5_000u32, 20_000] {
+        let storey = |i: u32| Group {
+            id: GroupId(i + 1),
+            name: format!("Level {i}"),
+            parent: None,
+            elevation: None,
+            predecessors: vec![],
+        };
+        let wall = |i| Entity {
+            group: Some(GroupId(i % 10 + 1)),
+            lifespan: Lifespan::from(Timestamp(0)),
+            ..Entity::boxed(
+                i,
+                "Wall",
+                DVec3::Z * f64::from(i % 10),
+                DVec3::ONE,
+                [0.5; 3],
+            )
+        };
+        let mut s = Session::new();
+        for c in [
+            Command::UpsertGroups {
+                groups: (0..10).map(storey).collect(),
+            },
+            Command::UpsertEntities {
+                entities: (0..n).map(wall).collect(),
+            },
+        ] {
+            s.dispatch(&c).unwrap();
+        }
+        let t = Instant::now();
+        s.sequence(None, DAY, SequenceOrder::Height).unwrap();
+        let sequence = t.elapsed();
+        let groups = s.engine().scene().groups().iter();
+        assert_eq!(groups.map(|g| g.predecessors.len()).sum::<usize>(), 9);
+        let t = Instant::now();
+        s.set_install_date(EntityId(0), Timestamp(5 * DAY)).unwrap();
+        let delay = t.elapsed();
+        let top = s.engine().scene().get(EntityId(9)).unwrap();
+        assert_eq!(top.lifespan.start, Some(Timestamp(14 * DAY)));
+        let t = Instant::now();
+        s.undo().unwrap();
+        let undo = t.elapsed();
+        println!("{n} elements: sequence {sequence:.1?}, delay one {delay:.1?}, undo {undo:.1?}");
+    }
 }

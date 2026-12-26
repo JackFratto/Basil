@@ -11,8 +11,8 @@ use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::Aabb;
 use crate::input::{DragMode, InputBindings, InputContext, InputEvent, InputMapper};
 use crate::scene::{
-    Entity, EntityId, EntityPatch, Group, GroupId, Pose, Predecessor, Route, Scene, System,
-    groups_form_forest, systems_are_valid, topological_order,
+    Entity, EntityId, EntityPatch, Group, GroupId, GroupLink, Pose, Predecessor, Route, Scene,
+    System, group_links_are_valid, groups_form_forest, systems_are_valid,
 };
 use crate::schedule::{self, DEFAULT_LAG};
 use crate::time::Timestamp;
@@ -68,10 +68,14 @@ pub enum Command {
         entities: Vec<Entity>,
     },
     /// Restore a snapshot containing explicitly missing route targets, e.g. on undo.
-    /// Ordinary edits use `UpsertEntities` and cannot create dangling attachments.
+    /// Ordinary edits use `UpsertEntities` and cannot create dangling attachments. With `groups`,
+    /// every group is replaced in the same step, so no date is pushed by a mix of old and new.
     RestoreEntities {
         entities: Vec<Entity>,
         missing: Vec<EntityId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        groups: Option<Vec<Group>>,
     },
     /// Delete entities, and every install link to them (other dates stay where they are).
     /// Unknown ids are ignored.
@@ -109,8 +113,22 @@ pub enum Command {
         from: EntityId,
         to: EntityId,
     },
+    /// Install logic between groups: everything in `to` installs after everything in `from`, at
+    /// least `lag` seconds later (default one day). Otherwise as `Link`.
+    LinkGroups {
+        from: GroupId,
+        to: GroupId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        lag: Option<i64>,
+    },
+    /// Remove a link between groups. Dates stay where they are.
+    UnlinkGroups {
+        from: GroupId,
+        to: GroupId,
+    },
     /// Insert or replace groups by id. Parents must exist and groups must form a forest
-    /// (GRP-001).
+    /// (GRP-001). Dates are pushed to satisfy the links between them.
     UpsertGroups {
         groups: Vec<Group>,
     },
@@ -127,8 +145,8 @@ pub enum Command {
     SetSystems {
         systems: Vec<System>,
     },
-    /// Delete groups. Their entities and child groups move up to the nearest surviving
-    /// ancestor (or become ungrouped).
+    /// Delete groups, and every link to them. Their entities and child groups move up to the
+    /// nearest surviving ancestor (or become ungrouped). Dates stay where they are.
     RemoveGroups {
         ids: Vec<GroupId>,
     },
@@ -140,7 +158,8 @@ pub enum Command {
     },
     /// Show every hidden entity.
     ShowAll,
-    /// Move entities into a group (`None`: ungrouped).
+    /// Move entities into a group (`None`: ungrouped). The group's links can push their dates;
+    /// rejected if they would then form a cycle.
     SetGroup {
         ids: Vec<EntityId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,6 +286,46 @@ fn invalid(reason: &str) -> EngineError {
     EngineError::InvalidEdit {
         reason: reason.into(),
     }
+}
+
+const LOOP: &str = "that would make the sequence loop back on itself";
+
+fn check_groups(groups: &[Group]) -> Result<(), EngineError> {
+    if !groups_form_forest(groups) {
+        return Err(invalid(
+            "groups need unique ids and existing parents, and can't contain themselves",
+        ));
+    }
+    if groups
+        .iter()
+        .any(|g| g.elevation.is_some_and(|z| !z.is_finite()))
+    {
+        return Err(invalid("a group's elevation must be a finite number"));
+    }
+    if !group_links_are_valid(groups) {
+        return Err(invalid(
+            "a group can install after each other group once, with a lag that isn't negative",
+        ));
+    }
+    Ok(())
+}
+
+/// The group `to`, to change its link from `from`. Both must exist.
+fn linked_group(
+    groups: &mut [Group],
+    from: GroupId,
+    to: GroupId,
+) -> Result<&mut Group, EngineError> {
+    if let Some(id) = [from, to]
+        .iter()
+        .find(|id| !groups.iter().any(|g| g.id == **id))
+    {
+        return Err(invalid(&format!("no group with id {}", id.0)));
+    }
+    if from == to {
+        return Err(invalid(LOOP));
+    }
+    Ok(groups.iter_mut().find(|g| g.id == to).expect("found above"))
 }
 
 const MESH_SIZE: &str = "a mesh can be moved and turned, but not resized";
@@ -703,7 +762,14 @@ impl<M: CameraModel> Engine<M> {
                 let ids: std::collections::HashSet<EntityId> = places.into_keys().collect();
                 // Undoing deletion of a run may restore a previously broken connection.
                 // Require an exact accounting of missing components in that snapshot.
-                let restoring = if let Command::RestoreEntities { missing, .. } = command {
+                let mut groups = None;
+                let restoring = if let Command::RestoreEntities {
+                    missing,
+                    groups: all,
+                    ..
+                } = command
+                {
+                    groups.clone_from(all);
                     if *missing != Scene::missing_targets(entities, |id| ids.contains(&id)) {
                         return Err(invalid(
                             "missing components must match the recorded attachments",
@@ -724,10 +790,7 @@ impl<M: CameraModel> Engine<M> {
                 }) {
                     return Err(EngineError::InvalidEntity { id: bad.id });
                 }
-                if topological_order(&next).is_none() {
-                    return Err(invalid("the install links would form a cycle"));
-                }
-                Ok(self.commit(next))
+                self.commit(next, groups)
             }
             Command::RemoveEntities { ids } => {
                 let gone: std::collections::HashSet<EntityId> = ids.iter().copied().collect();
@@ -743,7 +806,7 @@ impl<M: CameraModel> Engine<M> {
                     })
                     .collect();
                 self.hidden.retain(|id| !gone.contains(id));
-                Ok(self.commit(next))
+                self.commit(next, None)
             }
             Command::ClearScene => {
                 let had_terrain = self.scene.terrain().is_some();
@@ -821,7 +884,7 @@ impl<M: CameraModel> Engine<M> {
                 if !patch.apply(e) {
                     return Ok(vec![]);
                 }
-                Ok(self.commit(next))
+                self.commit(next, None)
             }
             Command::Link { from, to, lag } => {
                 let lag = lag.unwrap_or(DEFAULT_LAG);
@@ -833,10 +896,8 @@ impl<M: CameraModel> Engine<M> {
                         return Err(EngineError::UnknownEntity { id: *id });
                     }
                 }
-                if schedule::creates_cycle(self.scene.entities(), *from, *to) {
-                    return Err(invalid(
-                        "that link would make the sequence loop back on itself",
-                    ));
+                if from == to {
+                    return Err(invalid(LOOP));
                 }
                 let mut next = self.scene.entities().to_vec();
                 let Some(e) = next.iter_mut().find(|e| e.id == *to) else {
@@ -848,7 +909,7 @@ impl<M: CameraModel> Engine<M> {
                     Some(p) => *p = link,
                     None => e.predecessors.push(link),
                 }
-                Ok(self.commit(next))
+                self.commit(next, None)
             }
             Command::Unlink { from, to } => {
                 let mut next = self.scene.entities().to_vec();
@@ -861,7 +922,26 @@ impl<M: CameraModel> Engine<M> {
                 if e.predecessors.len() == before {
                     return Ok(vec![]);
                 }
-                Ok(self.commit(next))
+                self.commit(next, None)
+            }
+            Command::LinkGroups { from, to, lag } => {
+                let link = GroupLink {
+                    id: *from,
+                    lag: lag.unwrap_or(DEFAULT_LAG),
+                };
+                let mut next = self.scene.groups().to_vec();
+                let g = linked_group(&mut next, *from, *to)?;
+                match g.predecessors.iter_mut().find(|p| p.id == *from) {
+                    Some(p) => *p = link,
+                    None => g.predecessors.push(link),
+                }
+                self.set_groups(next)
+            }
+            Command::UnlinkGroups { from, to } => {
+                let mut next = self.scene.groups().to_vec();
+                let g = linked_group(&mut next, *from, *to)?;
+                g.predecessors.retain(|p| p.id != *from);
+                self.set_groups(next)
             }
             Command::UpsertGroups { groups } => {
                 let mut next = self.scene.groups().to_vec();
@@ -910,9 +990,11 @@ impl<M: CameraModel> Engine<M> {
                     .groups()
                     .iter()
                     .filter(|g| !ids.contains(&g.id))
-                    .map(|g| Group {
-                        parent: survivor(g.parent),
-                        ..g.clone()
+                    .map(|g| {
+                        let mut g = g.clone();
+                        g.parent = survivor(g.parent);
+                        g.predecessors.retain(|p| !ids.contains(&p.id));
+                        g
                     })
                     .collect();
                 let entities: Vec<Entity> = self
@@ -924,9 +1006,7 @@ impl<M: CameraModel> Engine<M> {
                         ..e.clone()
                     })
                     .collect();
-                let mut events = self.set_groups(groups)?;
-                events.extend(self.commit(entities));
-                Ok(events)
+                self.commit(entities, Some(groups))
             }
             Command::SetHidden { ids, hidden } => {
                 if let Some(id) = ids.iter().find(|id| self.scene.get(**id).is_none()) {
@@ -956,7 +1036,7 @@ impl<M: CameraModel> Engine<M> {
                 for e in next.iter_mut().filter(|e| ids.contains(&e.id)) {
                     e.group = *group;
                 }
-                Ok(self.commit(next))
+                self.commit(next, None)
             }
             Command::SetPose { id, pose } => {
                 // Normalize only when needed: re-normalizing a unit quaternion can flip its last
@@ -1120,11 +1200,31 @@ impl<M: CameraModel> Engine<M> {
         Ok(self.moved(changed))
     }
 
-    /// Replace the entities with `next` (already validated), after pushing dates to satisfy the
-    /// install logic. Emits `SceneChanged` if entities were added and `EntitiesChanged` for the
-    /// existing ones that differ (nothing if nothing changed).
-    fn commit(&mut self, mut next: Vec<Entity>) -> Vec<Event> {
-        schedule::reschedule(&mut next);
+    /// Replace the entities with `next` (already validated), and the groups if given, after
+    /// pushing dates to satisfy the install logic. Emits `GroupsChanged` if the groups differ,
+    /// `SceneChanged` if entities were added and `EntitiesChanged` for the existing ones that
+    /// differ (nothing if nothing changed). Rejected if the links would form a cycle (SCH-002).
+    fn commit(
+        &mut self,
+        mut next: Vec<Entity>,
+        groups: Option<Vec<Group>>,
+    ) -> Result<Vec<Event>, EngineError> {
+        let groups = groups.filter(|groups| groups != self.scene.groups());
+        if let Some(groups) = &groups {
+            check_groups(groups)?;
+        }
+        let logic = groups.as_deref().unwrap_or(self.scene.groups());
+        if schedule::reschedule(&mut next, logic).is_none() {
+            return Err(invalid(LOOP));
+        }
+        let mut events = Vec::new();
+        if let Some(groups) = groups {
+            events.push(Event::GroupsChanged {
+                count: groups.len(),
+            });
+            self.scene.set_groups(groups);
+            self.dirty = true;
+        }
         let before: std::collections::HashMap<EntityId, &Entity> =
             self.scene.entities().iter().map(|e| (e.id, e)).collect();
         let kept = next.iter().filter(|e| before.contains_key(&e.id)).count();
@@ -1136,11 +1236,10 @@ impl<M: CameraModel> Engine<M> {
             .collect();
         changed.sort();
         if !added_or_removed && changed.is_empty() {
-            return vec![];
+            return Ok(events);
         }
         self.scene.set_entities(next);
         self.dirty = true;
-        let mut events = Vec::new();
         if added_or_removed {
             events.push(Event::SceneChanged {
                 count: self.scene.len(),
@@ -1149,7 +1248,7 @@ impl<M: CameraModel> Engine<M> {
         if !changed.is_empty() {
             events.push(Event::EntitiesChanged { ids: changed });
         }
-        events
+        Ok(events)
     }
 
     fn set_hidden(&mut self, next: std::collections::BTreeSet<EntityId>) -> Vec<Event> {
@@ -1164,11 +1263,11 @@ impl<M: CameraModel> Engine<M> {
     }
 
     fn set_groups(&mut self, groups: Vec<Group>) -> Result<Vec<Event>, EngineError> {
-        if !groups_form_forest(&groups) {
-            return Err(invalid(
-                "groups need unique ids and existing parents, and can't contain themselves",
-            ));
+        // Without a link between groups, they have no say in the dates.
+        if groups.iter().any(|g| !g.predecessors.is_empty()) {
+            return self.commit(self.scene.entities().to_vec(), Some(groups));
         }
+        check_groups(&groups)?;
         if groups == self.scene.groups() {
             return Ok(vec![]);
         }

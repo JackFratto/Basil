@@ -3,18 +3,20 @@
 //! edit goes through the session, so it is undoable.
 
 use crate::ui::{
-    append, create, data_u32, date_value, document, el, hex, on_click, parse_date, parse_hex,
-    report, set_pressed, set_text, target_closest, with,
+    append, create, data_u32, date_value, document, el, hex, html, on_click, parse_hex, report,
+    set_pressed, set_text, target_closest, with,
 };
 use basil_core::props;
-use basil_core::schedule::dependents;
+use basil_core::schedule::{DAY, DEFAULT_LAG, dependents, groups_after};
 use basil_core::{EngineError, EntityId, EntityPatch, GroupId, Lifespan, PropertyValue, Tool};
 use basil_web::session::SelectMode;
 use basil_web::session::describe::{self, OutlineRow, Status};
-use basil_web::session::{Kind, Visibility};
+use basil_web::session::phase::{SequenceOrder, sequenced};
+use basil_web::session::sequence::short_date;
+use basil_web::session::{Kind, Session, Visibility};
 use basil_web::{Action, Listener, WebViewer};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -22,7 +24,7 @@ use web_sys::{
     HtmlSelectElement,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Row {
     Group(GroupId),
     Entity(EntityId),
@@ -30,9 +32,13 @@ enum Row {
 
 struct RowEl {
     row: Row,
+    /// What it was drawn from (see [`drawn`]), and whether a group is open.
+    from: (OutlineRow, bool),
     el: Element,
     /// Groups containing the row, outermost first (collapsing any of them hides it).
     ancestors: Vec<GroupId>,
+    /// An element's status as last shown.
+    status: Cell<Option<Status>>,
 }
 
 pub struct Panel {
@@ -45,6 +51,10 @@ pub struct Panel {
     stale: Cell<bool>,
     /// The editor shows the "new system" form.
     new_system: Cell<bool>,
+    /// What is said above the list is about the change now being drawn.
+    noted: Cell<bool>,
+    /// The days between and the order chosen for a sequence, until something else is selected.
+    pace: Cell<(Option<i64>, SequenceOrder)>,
 }
 
 const CONVENTIONAL: [&str; 4] = [props::SYSTEM, props::MATERIAL, props::QUANTITY, props::COST];
@@ -105,6 +115,39 @@ pub fn tool_button(tool: Tool) -> &'static str {
     }
 }
 
+/// Seconds in a number of days. `None` unless it is one, and not negative.
+fn days(value: &str) -> Option<i64> {
+    let days: f64 = value.trim().parse().ok()?;
+    (0.0..=36_500.0)
+        .contains(&days)
+        .then(|| (days * DAY as f64).round() as i64)
+}
+
+/// An outline row with only what the list draws once. A status changes with the date, and the
+/// rest isn't shown.
+fn drawn(mut row: OutlineRow) -> OutlineRow {
+    match &mut row {
+        OutlineRow::Group {
+            count, in_place, ..
+        } => (*count, *in_place) = (0, 0),
+        OutlineRow::Entity { row, .. } => {
+            row.order = 0;
+            row.cost.clear();
+            row.status = Status::Installed;
+        }
+    }
+    row
+}
+
+impl RowEl {
+    /// Rows are many and their status rarely changes: leave the page alone when it hasn't.
+    fn show_status(&self, status: Status) {
+        if self.status.replace(Some(status)) != Some(status) {
+            self.el.set_class_name(status.id());
+        }
+    }
+}
+
 fn option(value: &str, text: &str, selected: bool) -> Element {
     let o = with(create("option", "", text), &[("value", value)]);
     if selected {
@@ -150,6 +193,8 @@ impl Panel {
             hovered: Cell::new(None),
             stale: Cell::new(false),
             new_system: Cell::new(false),
+            noted: Cell::new(false),
+            pace: Cell::default(),
         })
     }
 
@@ -159,17 +204,57 @@ impl Panel {
     /// follows with the next frame, as after any change to the scene.
     pub fn forget_project(&self) {
         self.collapsed.borrow_mut().clear();
+        self.rows.borrow_mut().clear();
         self.new_system.set(false);
     }
 
-    /// Rebuild the tree from the scene (after entities or groups change).
+    /// Rebuild the tree from the scene (after entities or groups change). A building has
+    /// thousands of rows and an edit changes few, so the others stay as they are.
     pub fn rebuild(&self) {
+        if !self.noted.take() {
+            set_text("list-note", "");
+        }
+        self.set_hovered(None);
+        let outline: Vec<(OutlineRow, bool)> = {
+            let collapsed = self.collapsed.borrow();
+            let open = |r: &OutlineRow| match r {
+                OutlineRow::Group { id, .. } => !collapsed.contains(id),
+                OutlineRow::Entity { .. } => true,
+            };
+            let rows = describe::outline(&self.viewer.engine()).into_iter();
+            rows.map(|r| {
+                let open = open(&r);
+                (drawn(r), open)
+            })
+            .collect()
+        };
+        let old = self.rows.take();
+        if !old.is_empty() && old.iter().map(|r| &r.from).eq(&outline) {
+            *self.rows.borrow_mut() = old;
+            self.sync_group_by();
+            self.refresh();
+            return;
+        }
+        let mut old: HashMap<Row, RowEl> = old.into_iter().map(|r| (r.row, r)).collect();
         self.list.set_inner_html("");
-        let outline = describe::outline(&self.viewer.engine());
         let mut stack: Vec<GroupId> = Vec::new();
         let mut rows = Vec::new();
-        for r in outline {
-            match r {
+        for from in outline {
+            let (row, depth) = match &from.0 {
+                OutlineRow::Group { id, depth, .. } => (Row::Group(*id), *depth),
+                OutlineRow::Entity { row, depth } => (Row::Entity(row.id), *depth),
+            };
+            if let Some(same) = old.remove(&row).filter(|r| r.from == from) {
+                stack.truncate(depth);
+                let ancestors = stack.clone();
+                if let Row::Group(id) = row {
+                    stack.push(id);
+                }
+                let _ = self.list.append_child(&same.el);
+                rows.push(RowEl { ancestors, ..same });
+                continue;
+            }
+            match from.0.clone() {
                 OutlineRow::Group {
                     id,
                     name,
@@ -197,7 +282,7 @@ impl Panel {
                             ),
                         ],
                     );
-                    let open = !self.collapsed.borrow().contains(&id);
+                    let open = from.1;
                     let caret = with(
                         create("button", "caret", if open { "▾" } else { "▸" }),
                         &[
@@ -218,9 +303,11 @@ impl Panel {
                     append(&li, &[&caret, &head, &eye]);
                     let _ = self.list.append_child(&li);
                     rows.push(RowEl {
+                        from,
                         row: Row::Group(id),
                         el: li,
                         ancestors,
+                        status: Cell::new(None),
                     });
                 }
                 OutlineRow::Entity { row, depth } => {
@@ -243,15 +330,17 @@ impl Panel {
                     append(&li, &[&button, &eye]);
                     let _ = self.list.append_child(&li);
                     rows.push(RowEl {
+                        from,
                         row: Row::Entity(row.id),
                         el: li,
                         ancestors: stack.clone(),
+                        status: Cell::new(None),
                     });
                 }
             }
         }
         *self.rows.borrow_mut() = rows;
-        self.hovered.set(None);
+        self.sync_group_by();
         self.refresh();
     }
 
@@ -270,7 +359,7 @@ impl Panel {
                 match r.row {
                     Row::Entity(id) => {
                         if let Some(e) = engine.scene().get(id) {
-                            r.el.set_class_name(Status::of(e, t).id());
+                            r.show_status(Status::of(e, t));
                         }
                         let _ = r
                             .el
@@ -284,6 +373,25 @@ impl Panel {
             }
         }
         self.render_detail();
+    }
+
+    /// The date changed, as in every frame of playback: only what depends on it follows.
+    pub fn time_changed(&self) {
+        {
+            let engine = self.viewer.engine();
+            let (scene, t) = (engine.scene(), engine.time());
+            for r in self.rows.borrow().iter() {
+                if let Row::Entity(id) = r.row
+                    && let Some(e) = scene.get(id)
+                {
+                    r.show_status(Status::of(e, t));
+                }
+            }
+        }
+        // Nothing about a group, or in the summary of several elements, depends on the date.
+        if self.viewer.selection().is_some() {
+            self.render_detail();
+        }
     }
 
     fn toggle(&self, g: GroupId) {
@@ -393,6 +501,7 @@ impl Panel {
     /// The selection changed (element or group): the tree and editor follow it.
     pub fn selection_changed(&self) {
         self.new_system.set(false);
+        self.pace.take();
         self.refresh();
         self.reveal_selection();
     }
@@ -566,7 +675,7 @@ impl Panel {
         let add = with(create("select", "", ""), &[("data-field", "add-pred")]);
         let _ = add.append_child(&option("", "+ Installs after…", true));
         // A link from something that installs after this one would close a cycle.
-        let later = dependents(scene.entities(), id);
+        let later = dependents(scene.entities(), scene.groups(), id);
         for other in scene.installation_order() {
             if other.id == id || e.predecessor(other.id).is_some() || later.contains(&other.id) {
                 continue;
@@ -756,6 +865,59 @@ impl Panel {
             ],
         );
         let count = scene.members(g).count();
+
+        // Install logic: the groups this one installs after.
+        let preds = create("div", "preds", "");
+        for p in &group.predecessors {
+            let Some(from) = scene.group(p.id) else {
+                continue;
+            };
+            let chip = create("span", "pred", "");
+            append(
+                &chip,
+                &[
+                    &create("span", "", &from.name),
+                    &with(
+                        create("input", "lag", ""),
+                        &[
+                            ("type", "number"),
+                            ("min", "0"),
+                            ("step", "any"),
+                            ("value", &(p.lag as f64 / DAY as f64).to_string()),
+                            ("data-field", "group-lag"),
+                            ("data-from", &p.id.0.to_string()),
+                            ("aria-label", &format!("Days after {}", from.name)),
+                        ],
+                    ),
+                    &create("span", "muted", "d"),
+                    &with(
+                        create("button", "icon", "×"),
+                        &[
+                            ("type", "button"),
+                            ("data-action", "unlink-group"),
+                            ("data-from", &p.id.0.to_string()),
+                            ("aria-label", &format!("Remove link from {}", from.name)),
+                        ],
+                    ),
+                ],
+            );
+            let _ = preds.append_child(&chip);
+        }
+        let add = with(
+            create("select", "", ""),
+            &[("data-field", "add-group-pred")],
+        );
+        let _ = add.append_child(&option("", "+ Installs after…", true));
+        let later = groups_after(scene.entities(), scene.groups(), g);
+        for other in scene.groups() {
+            let linked = group.predecessors.iter().any(|p| p.id == other.id);
+            if !linked && !later.contains(&other.id) {
+                let label = scene.group_label(other.id).unwrap_or_default();
+                let _ = add.append_child(&option(&other.id.0.to_string(), &label, false));
+            }
+        }
+        let _ = preds.append_child(&add);
+
         append(
             body,
             &[
@@ -772,19 +934,176 @@ impl Panel {
                         &format!("{count} element{}", if count == 1 { "" } else { "s" }),
                     )],
                 ),
-                &with(
-                    create("button", "danger", "Delete group"),
-                    &[
-                        ("type", "button"),
-                        ("data-action", "delete-group"),
-                        (
-                            "title",
-                            "Delete the group; what it contains moves up a level",
-                        ),
-                    ],
-                ),
+                &field("After", &[&preds]),
             ],
         );
+        if let Some((lag, plan)) = self.plan(g) {
+            let days = with(
+                create("input", "lag", ""),
+                &[
+                    ("type", "number"),
+                    ("min", "0"),
+                    ("step", "any"),
+                    ("value", &(lag as f64 / DAY as f64).to_string()),
+                    ("data-field", "sequence-days"),
+                    ("aria-label", "Days between"),
+                ],
+            );
+            let order = with(
+                create("select", "", ""),
+                &[("data-field", "sequence-order"), ("aria-label", "Order")],
+            );
+            let chosen = self.pace.get().1;
+            for (value, text) in [("height", "Lowest first"), ("listed", "As listed")] {
+                let on = (value == "listed") == (chosen == SequenceOrder::Listed);
+                let _ = order.append_child(&option(value, text, on));
+            }
+            let button = with(
+                create("button", "primary", "Sequence"),
+                &[
+                    ("type", "button"),
+                    ("data-action", "sequence"),
+                    (
+                        "title",
+                        "Install the groups in this one after another, and link them",
+                    ),
+                ],
+            );
+            append(
+                body,
+                &[
+                    &create("h4", "", "Sequence what is in it"),
+                    &field("Days between", &[&days, &order]),
+                    &with(
+                        create("p", "muted", &plan),
+                        &[("id", "sequence-plan"), ("role", "status")],
+                    ),
+                    &button,
+                ],
+            );
+        }
+        append(
+            body,
+            &[&with(
+                create("button", "danger", "Delete group"),
+                &[
+                    ("type", "button"),
+                    ("data-action", "delete-group"),
+                    (
+                        "title",
+                        "Delete the group; what it contains moves up a level",
+                    ),
+                ],
+            )],
+        );
+    }
+
+    /// The seconds between the groups in `g` and what sequencing them would do, in words. `None`
+    /// if it hasn't two groups to sequence.
+    fn plan(&self, g: GroupId) -> Option<(i64, String)> {
+        let engine = self.viewer.engine();
+        let scene = engine.scene();
+        let (lag, order) = self.pace.get();
+        let found = sequenced(scene, Some(g), DEFAULT_LAG, order);
+        // As they are linked now, unless another was typed.
+        let current = found.as_ref().ok().and_then(|plan| {
+            let (first, second) = (plan.groups.first()?, plan.groups.get(1)?);
+            let links = &scene.group(*second)?.predecessors;
+            links.iter().find(|p| p.id == *first).map(|p| p.lag)
+        });
+        let lag = lag.or(current).unwrap_or(DEFAULT_LAG);
+        let found = if lag == DEFAULT_LAG {
+            found
+        } else {
+            sequenced(scene, Some(g), lag, order)
+        };
+        match found {
+            Ok(plan) => {
+                let dates = plan.dates.map_or(String::new(), |(a, b)| {
+                    format!(", {} to {}", short_date(a), short_date(b))
+                });
+                let name = |id: &GroupId| scene.group(*id).map_or("", |g| g.name.as_str());
+                let ends = plan.groups.first().zip(plan.groups.last());
+                let (first, last) = ends.map(|(a, b)| (name(a), name(b)))?;
+                let n = plan.groups.len();
+                Some((lag, format!("{n} groups, {first} to {last}{dates}")))
+            }
+            // Without two groups there is nothing to offer; a loop is worth saying.
+            Err(e) => {
+                let groups = scene
+                    .groups()
+                    .iter()
+                    .filter(|x| x.parent == Some(g))
+                    .count();
+                (groups > 1).then(|| (lag, e.to_string()))
+            }
+        }
+    }
+
+    /// The Group by menu: what at least one element has.
+    fn sync_group_by(&self) {
+        let menu: Element = el("group-by");
+        menu.set_inner_html("");
+        let _ = menu.append_child(&option("", "Group by…", true));
+        let engine = self.viewer.engine();
+        for key in [props::TYPE, props::SYSTEM, props::STOREY] {
+            if engine
+                .scene()
+                .entities()
+                .iter()
+                .any(|e| e.text(key).is_some())
+            {
+                let _ = menu.append_child(&option(key, &describe::label(key), false));
+            }
+        }
+    }
+
+    /// Say something above the list, until the model changes again.
+    fn note(&self, text: &str) {
+        self.noted.set(true);
+        set_text("list-note", text);
+    }
+
+    /// Move something into another group, and say how many dates its links moved.
+    fn regroup(
+        &self,
+        edit: impl FnOnce(&mut Session) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let starts = || {
+            let engine = self.viewer.engine();
+            let entities = engine.scene().entities().iter();
+            let starts = entities.map(|e| (e.id, e.lifespan.start));
+            starts.collect::<HashMap<_, _>>()
+        };
+        let before = starts();
+        self.viewer.update(edit)?;
+        let after = starts();
+        match after.iter().filter(|(id, s)| before[*id] != **s).count() {
+            0 => {}
+            1 => self.note("1 date moved"),
+            n => self.note(&format!("{n} dates moved")),
+        }
+        Ok(())
+    }
+
+    fn group_by(&self, property: &str) {
+        let links = || {
+            let engine = self.viewer.engine();
+            let groups = engine.scene().groups().iter();
+            groups.map(|g| g.predecessors.len()).sum::<usize>()
+        };
+        let before = links();
+        let result = self.viewer.perform(&Action::GroupBy {
+            property: property.into(),
+        });
+        let note = match (result, before - links().min(before)) {
+            (Err(e), _) => e.to_string(),
+            (Ok(()), 0) => String::new(),
+            (Ok(()), 1) => "1 group link removed, dates kept".into(),
+            (Ok(()), n) => format!("{n} group links removed, dates kept"),
+        };
+        self.note(&note);
+        self.sync_group_by();
     }
 
     /// Several elements selected: how many, what they cost, and Delete (Move, Hide and Zoom to
@@ -840,14 +1159,14 @@ impl Panel {
             })(id),
             ("group", Some(id), _) => {
                 let g = value.parse().ok().map(GroupId);
-                v.update(|s| s.move_to_group(&[id], g))
+                self.regroup(|s| s.move_to_group(&[id], g))
             }
-            ("start", Some(id), _) => match parse_date(&value) {
+            ("start", Some(id), _) => match describe::parse_date(&value) {
                 Some(t) => v.update(|s| s.set_install_date(id, t)),
                 None => self.set_lifespan(id, |l| Lifespan { start: None, ..l }),
             },
             ("end", Some(id), _) => {
-                let end = parse_date(&value);
+                let end = describe::parse_date(&value);
                 self.set_lifespan(id, |l| Lifespan { end, ..l })
             }
             ("size", Some(id), _) => {
@@ -923,12 +1242,39 @@ impl Panel {
                     })(id)
                 }
             }
+            ("add-group-pred", None, Some(g)) => match value.parse() {
+                Ok(from) => v.update(|s| s.link_groups(GroupId(from), g, DEFAULT_LAG)),
+                Err(_) => Ok(()),
+            },
+            ("group-lag", None, Some(g)) => match (data_u32(target, "from"), days(&value)) {
+                (Some(from), Some(lag)) => v.update(|s| s.link_groups(GroupId(from), g, lag)),
+                _ => Err(EngineError::InvalidEdit {
+                    reason: "enter a number of days".into(),
+                }),
+            },
+            ("sequence-days", None, Some(g)) => {
+                self.pace.set((days(&value), self.pace.get().1));
+                // In place: this comes from pressing the button too, which has to stay.
+                if let Some((_, plan)) = self.plan(g) {
+                    set_text("sequence-plan", &plan);
+                }
+                Ok(())
+            }
+            ("sequence-order", None, Some(_)) => {
+                let order = if value == "listed" {
+                    SequenceOrder::Listed
+                } else {
+                    SequenceOrder::Height
+                };
+                self.pace.set((self.pace.get().0, order));
+                Ok(())
+            }
             ("group-name", None, Some(g)) if !value.trim().is_empty() => {
                 v.update(|s| s.rename_group(g, value.trim()))
             }
             ("group-parent", None, Some(g)) => {
                 let parent = value.parse().ok().map(GroupId);
-                v.update(|s| s.move_group(g, parent))
+                self.regroup(|s| s.move_group(g, parent))
             }
             _ => Ok(()),
         };
@@ -1026,6 +1372,17 @@ impl Panel {
                 })
             }
             ("delete-group", None, Some(g)) => v.update(|s| s.delete_group(g)),
+            ("unlink-group", None, Some(g)) => match data_u32(target, "from") {
+                Some(from) => v.update(|s| s.unlink_groups(GroupId(from), g)),
+                None => Ok(()),
+            },
+            ("sequence", None, Some(g)) => self.plan(g).map_or(Ok(()), |(lag, _)| {
+                v.perform(&Action::Sequence {
+                    group: Some(g),
+                    lag,
+                    order: self.pace.get().1,
+                })
+            }),
             ("delete-selection", _, _) => v.perform(&Action::DeleteSelection),
             ("add-system", Some(_), _) => return self.add_system(),
             ("cancel-system", _, _) => {
@@ -1225,12 +1582,12 @@ impl Panel {
                     .map(GroupId);
                 let result = match payload.split_once(':') {
                     Some(("entity", id)) => match id.parse() {
-                        Ok(id) => p.viewer.update(|s| s.move_to_group(&[EntityId(id)], into)),
+                        Ok(id) => p.regroup(|s| s.move_to_group(&[EntityId(id)], into)),
                         Err(_) => Ok(()),
                     },
                     Some(("group", g)) => match g.parse::<u32>() {
                         Ok(g) if Some(GroupId(g)) != into => {
-                            p.viewer.update(|s| s.move_group(GroupId(g), into))
+                            p.regroup(|s| s.move_group(GroupId(g), into))
                         }
                         _ => Ok(()),
                     },
@@ -1238,6 +1595,19 @@ impl Panel {
                 };
                 p.error(result);
             }));
+        }
+        {
+            let (p, menu) = (self.clone(), el::<Element>("group-by"));
+            out.push(Listener::new(
+                menu.clone().as_ref(),
+                "change",
+                None,
+                move |_| {
+                    p.group_by(&value_of(&menu));
+                    // Give the keyboard back, for undo.
+                    let _ = html(menu.clone()).blur();
+                },
+            ));
         }
         let detail: HtmlElement = el("entity-detail");
         {

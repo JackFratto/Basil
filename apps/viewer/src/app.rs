@@ -20,6 +20,7 @@ use basil_core::{
 };
 use basil_sample::SURVEY_OFFSET;
 use basil_web::session::describe;
+use basil_web::session::phase::lag_text;
 use basil_web::{Action, Changes, ColorBy, Listener, ViewerOptions, WebViewer};
 use glam::DVec3;
 use std::cell::Cell;
@@ -65,6 +66,27 @@ fn update_legend(viewer: &WebViewer) {
             .into_iter()
             .filter_map(|(k, label)| Some((label.to_string(), *palette.colors.get(k)?)))
             .collect()
+        } else if palette.key == ColorBy::PHASE {
+            let engine = viewer.engine();
+            let scene = engine.scene();
+            let phases = scene.phases();
+            // In the order they install, as in the panel.
+            let mut entries: Vec<_> = describe::outline(&engine)
+                .into_iter()
+                .filter_map(|row| match row {
+                    describe::OutlineRow::Group { id, name, .. }
+                        if phases.get(&id) == Some(&id) =>
+                    {
+                        Some((name, ColorBy::phase_color(id)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let phased = |e: &basil_core::Entity| e.group.is_some_and(|g| phases.contains_key(&g));
+            if !scene.entities().iter().all(phased) {
+                entries.push(("Not phased".to_string(), palette.fallback));
+            }
+            entries
         } else {
             palette
                 .colors
@@ -372,6 +394,8 @@ struct Stale {
     /// Only poses changed (ENG-002): the sheet's geometry and the editor's size fields. The tree
     /// and the Sequence show no geometry, so moving costs them nothing.
     poses: Cell<bool>,
+    /// The panels just caught up, and the sheet hasn't.
+    sheet: Cell<bool>,
 }
 
 pub async fn run() -> Result<(), String> {
@@ -409,7 +433,7 @@ pub async fn run() -> Result<(), String> {
         );
         viewer.on_event(move |e| match e {
             Event::TimeChanged { .. } => {
-                panel.refresh();
+                panel.time_changed();
                 sequence.time_changed();
                 // Statuses on the sheet: not every frame of playback.
                 if !v.session().is_playing() {
@@ -455,8 +479,13 @@ pub async fn run() -> Result<(), String> {
             if model {
                 update_legend(&v);
             }
-            if model || poses {
+            // The sheet of a whole building takes as long as the panels, so it gets a frame of its
+            // own: one long stall would become two short ones.
+            if stale.sheet.replace(model) || poses {
                 blueprint.render();
+            }
+            if model {
+                v.request_redraw();
             }
             if poses && !model {
                 if v.is_editing() {
@@ -625,7 +654,7 @@ pub async fn run() -> Result<(), String> {
         let (panel, sequence, blueprint) = (panel.clone(), sequence.clone(), blueprint.clone());
         listeners.extend(crate::file::install(&viewer, offset.clone(), move || {
             panel.forget_project();
-            sequence.clear_link();
+            sequence.forget_project();
             blueprint.clear();
         }));
     }
@@ -1184,6 +1213,22 @@ fn install_test_hook(viewer: &WebViewer, sequence: &Rc<Sequence>) {
                 .iter()
                 .map(|e| e.predecessors.len())
                 .sum::<usize>() as f64
+        })
+        .into_js_value(),
+    );
+    let v = viewer.clone();
+    set(
+        "groupLinks",
+        Closure::<dyn Fn() -> JsValue>::new(move || {
+            let engine = v.engine();
+            let name = |id| engine.scene().group(id).map_or("", |g| g.name.as_str());
+            let groups = engine.scene().groups().iter();
+            let links = groups.flat_map(|g| {
+                g.predecessors
+                    .iter()
+                    .map(|p| format!("{} after {} by {}", g.name, name(p.id), lag_text(p.lag)))
+            });
+            links.map(JsValue::from).collect::<js_sys::Array>().into()
         })
         .into_js_value(),
     );

@@ -14,7 +14,7 @@ export interface ViewerOptions {
 
 export type Aabb = { min: [number, number, number], max: [number, number, number], };
 
-export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "toggleSnapping" } | { "type": "lockMove", axis: Axis, plane: boolean, } | { "type": "clearSelection" } | { "type": "sketchRoute" } | { "type": "pickRouteEnd" } | { "type": "moveRouteBend", index: number, } | { "type": "routeClick", x: number, y: number, } | { "type": "cancelRoute" } | { "type": "previewRouteRepair", run: number, side: "start" | "end", } | { "type": "reconnectRoute" } | { "type": "reviewRepair", ticket: number, } | { "type": "adjustRepair", index: number, } | { "type": "acceptRepair", ticket: number, } | { "type": "declineRepair", ticket: number, } | { "type": "retryRepair", ticket: number, } | { "type": "showOption", index: number | null, } | { "type": "nextOption" } | { "type": "previousOption" } | { "type": "keepOption" } | { "type": "discardOptions" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "brush", brush: BrushKind, } | { "type": "brushSize", larger: boolean, } | { "type": "brushStrength", stronger: boolean, } | { "type": "padSides", sides: PadSides, } | { "type": "setGroundStyle", style: GroundStyle, } | { "type": "terrainColor", color: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
+export type Action = { "type": "togglePlayback" } | { "type": "nextViewMode" } | { "type": "previousViewMode" } | { "type": "setViewMode", mode: ViewMode, } | { "type": "toggleSystemColors" } | { "type": "setColoring", coloring: Coloring, } | { "type": "toggleGrid" } | { "type": "setTheme", theme: Theme, } | { "type": "nextTool" } | { "type": "setTool", tool: Tool, } | { "type": "toggleSnapping" } | { "type": "lockMove", axis: Axis, plane: boolean, } | { "type": "clearSelection" } | { "type": "sketchRoute" } | { "type": "pickRouteEnd" } | { "type": "moveRouteBend", index: number, } | { "type": "routeClick", x: number, y: number, } | { "type": "cancelRoute" } | { "type": "previewRouteRepair", run: number, side: "start" | "end", } | { "type": "reconnectRoute" } | { "type": "reviewRepair", ticket: number, } | { "type": "adjustRepair", index: number, } | { "type": "acceptRepair", ticket: number, } | { "type": "declineRepair", ticket: number, } | { "type": "retryRepair", ticket: number, } | { "type": "showOption", index: number | null, } | { "type": "nextOption" } | { "type": "previousOption" } | { "type": "keepOption" } | { "type": "discardOptions" } | { "type": "select", ids: number[], mode: SelectMode, } | { "type": "sequence", group?: GroupId, lag: number, order: SequenceOrder, } | { "type": "groupBy", property: string, } | { "type": "hideSelection" } | { "type": "showAll" } | { "type": "insert" } | { "type": "insertAsset", asset: string, } | { "type": "draw" } | { "type": "drawAsset", asset: string, } | { "type": "drawTerrain", color?: string, } | { "type": "closeOutline" } | { "type": "brush", brush: BrushKind, } | { "type": "brushSize", larger: boolean, } | { "type": "brushStrength", stronger: boolean, } | { "type": "padSides", sides: PadSides, } | { "type": "setGroundStyle", style: GroundStyle, } | { "type": "terrainColor", color: string, } | { "type": "nudge", direction: NudgeDirection, large: boolean, } | { "type": "deleteSelection" } | { "type": "duplicateSelection" } | { "type": "undo" } | { "type": "redo" } | { "type": "frameAll" } | { "type": "frameSelection" } | { "type": "toggleAxonometric" } | { "type": "axonometric", preset: AxonometricPreset, };
 
 export type Appearance = { 
 /**
@@ -101,7 +101,7 @@ proj: number[], };
 
 export type ColorBy = { 
 /**
- * Property key to read, or [`ColorBy::STATUS`].
+ * Property key to read, [`ColorBy::STATUS`] or [`ColorBy::PHASE`].
  */
 key: string, 
 /**
@@ -113,7 +113,7 @@ colors: { [key in string]: [number, number, number] },
  */
 fallback: [number, number, number], };
 
-export type Coloring = "element" | "systems" | "status";
+export type Coloring = "element" | "systems" | "phase" | "status";
 
 export type ColumnEdit = { 
 /**
@@ -125,7 +125,7 @@ index: number, runs: Array<Run>,
  */
 edges?: Outlines, };
 
-export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "restoreEntities", entities: Array<Entity>, missing: Array<EntityId>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "setRoute", id: EntityId, route: Route | null, } | { "type": "setConnectionTolerance", metres: number, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
+export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "restoreEntities", entities: Array<Entity>, missing: Array<EntityId>, groups?: Array<Group>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "setRoute", id: EntityId, route: Route | null, } | { "type": "setConnectionTolerance", metres: number, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "linkGroups", from: GroupId, to: GroupId, lag?: number, } | { "type": "unlinkGroups", from: GroupId, to: GroupId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
 
 export type DragMode = "look" | "orbit" | "pan";
 
@@ -190,7 +190,16 @@ export type Geometry = { "type": "box", size: [number, number, number], } | { "t
 
 export type GroundStyle = { "type": "smooth" } | { "type": "card", step: number, };
 
-export type Group = { id: GroupId, name: string, parent?: GroupId, };
+export type Group = { id: GroupId, name: string, parent?: GroupId, 
+/**
+ * How high a storey is in its building, in meters, if the model it came from says. Sequencing
+ * orders storeys by it. It isn't where the group's elements are.
+ */
+elevation?: number, 
+/**
+ * Install logic: the groups this one installs after.
+ */
+predecessors?: Array<GroupLink>, };
 
 export type GroupId = number;
 
@@ -331,6 +340,12 @@ export type Predecessor = { id: EntityId,
  */
 lag: number, };
 
+export type GroupLink = { id: GroupId, 
+/**
+ * Seconds, ≥ 0.
+ */
+lag: number, };
+
 export type Projection = { "type": "perspective" } | { "type": "parallel", height: number, };
 
 export type Ray = { origin: [number, number, number], dir: [number, number, number], };
@@ -344,6 +359,8 @@ export type RouteEnd = { point: [number, number, number], attach?: Attachment, }
 export type Run = [number, number, number];
 
 export type SelectMode = "replace" | "add" | "toggle";
+
+export type SequenceOrder = "height" | "listed";
 
 export type System = { name: string, 
 /**
