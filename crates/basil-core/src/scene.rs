@@ -43,6 +43,26 @@ pub struct Group {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<GroupLink>>", optional)]
     pub predecessors: Vec<GroupLink>,
+    /// What to say about it on its phase drawing, such as what stays open meanwhile.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[ts(as = "Option<String>", optional)]
+    pub note: String,
+}
+
+/// What a drawing's title block says about the project. All of it is optional.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub name: String,
+    pub address: String,
+    pub client: String,
+    /// The practice the drawings are from.
+    pub architect: String,
+    /// The practice's own number for the project.
+    pub number: String,
+    /// What the drawings are for (`"For planning"`).
+    pub status: String,
+    pub revision: String,
 }
 
 /// Install logic between groups: everything in the group carrying this, at any depth, installs
@@ -299,6 +319,8 @@ pub mod props {
     pub const GLOBAL_ID: &str = "GlobalId";
     /// [`PropertyValue::Text`]: the name of the storey the element is on, for a phase plan.
     pub const STOREY: &str = "storey";
+    /// [`PropertyValue::Text`]: what to say about the element on phase drawings, as a keynote.
+    pub const NOTE: &str = "note";
 
     /// Conventional values for [`TYPE`] (matched case-insensitively).
     pub mod types {
@@ -862,6 +884,8 @@ pub struct Scene {
     /// The site's ground, if it has one (see [`crate::terrain`]).
     #[serde(default)]
     terrain: Option<crate::terrain::Terrain>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    info: ProjectInfo,
 }
 
 impl Default for Scene {
@@ -872,6 +896,7 @@ impl Default for Scene {
             groups: Vec::new(),
             systems: System::conventional(),
             terrain: None,
+            info: ProjectInfo::default(),
         }
     }
 }
@@ -1098,6 +1123,15 @@ impl Scene {
     /// Replace every system (the engine checks [`systems_are_valid`] first).
     pub fn set_systems(&mut self, systems: Vec<System>) {
         self.systems = systems;
+    }
+
+    /// What the project's drawings say about it.
+    pub fn info(&self) -> &ProjectInfo {
+        &self.info
+    }
+
+    pub(crate) fn set_info(&mut self, info: ProjectInfo) {
+        self.info = info;
     }
 
     // ------------------------------------------------------------------ groups
@@ -1486,6 +1520,7 @@ mod tests {
                     lag: 0,
                 })
                 .collect(),
+            note: String::new(),
         };
         let phases = |groups: Vec<Group>| {
             let mut s = Scene::new();
@@ -1518,6 +1553,7 @@ mod tests {
             parent: parent.map(GroupId),
             elevation: None,
             predecessors: vec![],
+            note: String::new(),
         };
         let groups = vec![g(1, "Level 2", None), g(2, "Services", Some(1))];
         assert!(groups_form_forest(&groups));

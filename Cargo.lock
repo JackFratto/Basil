@@ -633,6 +633,7 @@ dependencies = [
  "basil-render",
  "basil-sample",
  "glam 0.34.3",
+ "miniz_oxide 0.8.9",
  "png 0.18.1",
  "pollster 1.0.3",
  "proptest",

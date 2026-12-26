@@ -16,7 +16,12 @@ graph TD
   IFC07["IFC-07 Open IFC"]:::ext --> PHASE08
   SAVE03["SAVE-03 Round trip"]:::ext --> PHASE08
   SAVE04["SAVE-04 File controls"]:::ext --> PHASE08
-  PHASE05["PHASE-05 Color by phase"]
+  PHASE05["PHASE-05 Color by phase"] --> PHASE09["PHASE-09 Phase drawings"]
+  PHASE09 --> PHASE10["PHASE-10 Drawings in the viewer"]
+  PHASE09 --> PHASE11["PHASE-11 Drawings for agents"]
+  PHASE10 --> PHASE12["PHASE-12 Open in CAD (person)"]
+  PHASE10 --> PHASE13["PHASE-13 Show architects (person)"]
+  PHASE13 --> PHASE14["PHASE-14 Escape routes"]
   USR01["USR-01 Interviews"]:::ext --> PHASE06["PHASE-06 Durations? (person)"]
   IFC04["IFC-04 Storey groups"]:::ext -.-> PHASE03
   PHASE03 --> AGENT06["AGENT-06 Agents propose"]:::ext
@@ -251,3 +256,131 @@ the viewer and opening the saved project.
 
 **Done when.** `cargo xtask lint`, `cargo xtask test --native` and `cargo xtask test --browser`
 pass. Show the test name and the two timeline states in the pull request.
+
+### PHASE-09: Make phase drawings from the model
+
+- Labels: agent-ready
+- Size: L
+- Depends on: PHASE-05
+- Why: phase drawings are how phasing reaches an owner, a builder and a building department, and
+  Basil's sequence only played on screen. The [plan](../plans/active/phase-drawings.md) has the
+  published sheets this follows.
+
+**Outcome.** `Session::drawings` gives a cover, a storyboard and a sheet for each phase, month or
+week, as SVG, PDF, DXF and a table of quantities.
+
+**Acceptance criteria**
+- [x] DRW-001: every change is on its phase's sheet, once
+- [x] DRW-002: plans are to scale on every paper size, and a DXF keeps the model's coordinates
+- [x] DRW-003: making drawings changes nothing, and the same project gives the same files
+- [x] The title block and the notes on phases and elements save, reopen and undo
+- [x] Text from a model can't end a string early in any of the formats
+- [x] Must not: rely on color alone. Removed and temporary work have their own lines and hatches
+
+**Out of scope.** Arranging a sheet by hand; details; door and room schedules.
+
+**Pointers.** `crates/basil-session/src/drawings/`;
+[ADR 0016](../decisions/0016-write-drawings-ourselves.md).
+
+**Done when.** `cargo xtask lint` and `cargo xtask test --native` pass, and the pull request shows
+the sheets of the clinic sample.
+
+### PHASE-10: Review and download the drawings in the viewer
+
+- Labels: agent-ready
+- Size: M
+- Depends on: PHASE-09
+- Why: the person issuing the set has to see it, fill in its title block and fix what is wrong
+  before it goes out.
+
+**Outcome.** **Drawings** in the toolbar opens the set: a list of sheets, the sheet itself, its
+notes, what to check first, and the downloads.
+
+**Acceptance criteria**
+- [x] What is on screen is what the PDF has
+- [x] A note or a title block field typed here is in the project, with undo
+- [x] A WebDriver test opens the clinic, writes a note and downloads the PDF
+- [x] Must not: freeze the page while a large set is written. It counts the sheets as it goes
+
+**Out of scope.** Printing from the browser.
+
+**Pointers.** `apps/viewer/src/drawings.rs`, `apps/viewer/tests/browser/drawings.rs`.
+
+**Done when.** All three checks pass, and the pull request shows screenshots.
+
+### PHASE-11: Let an agent make the drawings
+
+- Labels: agent-ready
+- Size: S
+- Depends on: PHASE-09
+- Why: agents calling Basil's functions are how much of this work will be asked for
+  ([ADR 0007](../decisions/0007-ai-acts-through-commands.md)).
+
+**Outcome.** A `drawings` tool in `basil mcp` writes the PDF and says in words what is on each sheet.
+
+**Acceptance criteria**
+- [x] It returns each sheet's dates, quantities and cost, and the checks a person should read
+- [x] Without a file name nothing is written. It never replaces a file or writes outside the folder
+- [x] Must not: change the project. A title block or note given to the tool is only in that PDF
+
+**Out of scope.** DXF and quantities as files; working on the open project (AGENT-05).
+
+**Pointers.** `apps/cli/src/tools.rs`, `apps/cli/tests/mcp.rs`.
+
+**Done when.** `cargo xtask lint` and `cargo xtask test --native` pass.
+
+### PHASE-12: Open the files in the programs architects use
+
+- Labels: person
+- Size: S
+- Depends on: PHASE-10
+- Why: the tests read the files with our own code, and one independent PDF reader opened them. That
+  isn't Acrobat, AutoCAD or Revit.
+
+**Outcome.** Someone with the programs opens the clinic's files and says what is wrong.
+
+**Acceptance criteria**
+- [ ] The PDF opens in Acrobat without a repair prompt, and prints at its scale: the scale bar
+      measures right with a ruler
+- [ ] The DXF opens in AutoCAD and links into Revit in meters, at the right place, with its layers
+- [ ] The table opens in Excel with its accents and numbers intact
+- [ ] What went wrong is a task here, with the file attached
+
+**Done when.** The result is in this task.
+
+### PHASE-13: Show the drawings to architects
+
+- Labels: person
+- Size: S
+- Depends on: PHASE-10
+- Why: the sheets follow published examples. No architect has seen them.
+
+**Outcome.** Three architects look at a set made from a project of theirs, and we know whether they
+would send it.
+
+**Acceptance criteria**
+- [ ] Each says who they last made phase drawings for, how long it took and what came back
+- [ ] Each marks up a printed sheet: what is missing, wrong or in the way
+- [ ] The findings are in `docs/research/`, graded, and reorder PHASE-14
+- [ ] Must not: ask whether they would use it. Ask what they did last time
+
+**Done when.** The research note is merged.
+
+### PHASE-14: Draw escape routes and access on the sheets
+
+- Labels: needs-plan
+- Size: M
+- Depends on: PHASE-13
+- Why: on the hospital and university sheets in the [plan](../plans/active/phase-drawings.md),
+  escape routes and closed corridors are much of what is drawn. Basil has notes for them, but no
+  arrows.
+
+**Outcome.** Someone draws a route on a floor for the phases it applies to, and it is on those
+sheets.
+
+**Acceptance criteria**
+- [ ] A plan says what a route is in the model, how it is drawn, and how it differs from a pipe's
+      route ([ADR 0010](../decisions/0010-keep-routes-on-runs.md))
+- [ ] It says what Basil must not claim: a drawn route is not a code check
+
+**Done when.** A person approves the plan.

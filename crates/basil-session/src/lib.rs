@@ -38,6 +38,7 @@ pub mod catalog;
 pub mod describe;
 pub mod design;
 pub mod draw;
+pub mod drawings;
 pub mod ground;
 pub mod import;
 pub mod kind;
@@ -65,8 +66,8 @@ use basil_core::sketch::{FlatTri, Mark, MarkShape, Pen, Sketch, rgba};
 use basil_core::snap::{self, Freedom, Snap, SnapPoint};
 use basil_core::{
     CameraCommand, Command, Edit, Engine, EngineError, Entity, EntityId, EntityPatch, EntityPose,
-    Event, Group, GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, PropertyValue,
-    Scene, System, Timestamp, Tool, props,
+    Event, Group, GroupId, InputBindings, InputEvent, Lifespan, Modifiers, Pose, ProjectInfo,
+    PropertyValue, Scene, System, Timestamp, Tool, props,
 };
 use basil_render::{ColorBy, FrameData, FrameOptions, GroundStyle, Theme, ViewMode};
 use catalog::Asset;
@@ -290,6 +291,14 @@ impl Change {
             });
             redo.push(Command::SetConnectionTolerance {
                 metres: after.connection_tolerance(),
+            });
+        }
+        if before.info() != after.info() {
+            undo.push(Command::SetProjectInfo {
+                info: before.info().clone(),
+            });
+            redo.push(Command::SetProjectInfo {
+                info: after.info().clone(),
             });
         }
         if before.systems() != after.systems() {
@@ -1557,6 +1566,7 @@ impl Session {
                     parent,
                     elevation: None,
                     predecessors: vec![],
+                    note: String::new(),
                 }],
             }],
         )?;
@@ -1574,6 +1584,37 @@ impl Session {
                 }],
             }],
         )
+    }
+
+    /// Hide the air in each room: it would cover what is in it.
+    pub fn hide_rooms(&mut self) -> Result<(), EngineError> {
+        let rooms = self.engine.scene().entities().iter();
+        let rooms = rooms.filter(|e| Kind::of(e) == Kind::Space);
+        let rooms: Vec<_> = rooms.map(|e| e.id).collect();
+        self.set_hidden(&rooms, true)
+    }
+
+    /// Say something about a group, for its sheet in the phase drawings.
+    pub fn set_group_note(&mut self, id: GroupId, note: &str) -> Result<(), EngineError> {
+        let g = self.group(id)?;
+        let note = note.trim().to_string();
+        if g.note == note {
+            return Ok(());
+        }
+        self.edit(
+            "Edit note",
+            &[Command::UpsertGroups {
+                groups: vec![Group { note, ..g }],
+            }],
+        )
+    }
+
+    /// Change what the title block of the drawings says.
+    pub fn set_project_info(&mut self, info: ProjectInfo) -> Result<(), EngineError> {
+        if *self.engine.scene().info() == info {
+            return Ok(());
+        }
+        self.edit("Edit title block", &[Command::SetProjectInfo { info }])
     }
 
     /// Nest a group inside another (or move it to the top level). Rejected if `parent` is

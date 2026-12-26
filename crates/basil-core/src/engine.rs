@@ -11,8 +11,8 @@ use crate::coords::{Vec3, is_finite_vec};
 use crate::geom::Aabb;
 use crate::input::{DragMode, InputBindings, InputContext, InputEvent, InputMapper};
 use crate::scene::{
-    Entity, EntityId, EntityPatch, Group, GroupId, GroupLink, Pose, Predecessor, Route, Scene,
-    System, group_links_are_valid, groups_form_forest, systems_are_valid,
+    Entity, EntityId, EntityPatch, Group, GroupId, GroupLink, Pose, Predecessor, ProjectInfo,
+    Route, Scene, System, group_links_are_valid, groups_form_forest, systems_are_valid,
 };
 use crate::schedule::{self, DEFAULT_LAG};
 use crate::time::Timestamp;
@@ -97,6 +97,10 @@ pub enum Command {
     /// Inclusive gap limit for explicit service contacts in this scene.
     SetConnectionTolerance {
         metres: f64,
+    },
+    /// What the project's drawings say about it.
+    SetProjectInfo {
+        info: ProjectInfo,
     },
     /// Install logic: `to` installs after `from`, at least `lag` seconds later (default one
     /// day). Re-linking changes the lag. Rejected if it would close a cycle (SCH-002). Dates
@@ -261,6 +265,7 @@ pub enum Event {
     ConnectionToleranceChanged {
         metres: f64,
     },
+    ProjectInfoChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error, Serialize, Deserialize, TS)]
@@ -841,6 +846,13 @@ impl<M: CameraModel> Engine<M> {
                 self.scene.set_connection_tolerance(*metres);
                 self.dirty = true;
                 Ok(vec![Event::ConnectionToleranceChanged { metres: *metres }])
+            }
+            Command::SetProjectInfo { info } => {
+                if self.scene.info() == info {
+                    return Ok(vec![]);
+                }
+                self.scene.set_info(info.clone());
+                Ok(vec![Event::ProjectInfoChanged])
             }
             Command::SetRoute { id, route } => {
                 let run = self

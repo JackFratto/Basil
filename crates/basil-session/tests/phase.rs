@@ -19,6 +19,7 @@ fn group(id: u32, name: &str, parent: Option<u32>) -> Group {
         parent: parent.map(GroupId),
         elevation: None,
         predecessors: vec![],
+        note: String::new(),
     }
 }
 

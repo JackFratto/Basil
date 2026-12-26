@@ -114,6 +114,7 @@ impl Session {
             parent: None,
             elevation: None,
             predecessors: vec![],
+            note: String::new(),
         }];
         for own in model.groups {
             groups.push(Group {

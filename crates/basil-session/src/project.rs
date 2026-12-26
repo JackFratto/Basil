@@ -1,11 +1,11 @@
 //! Versioned scene bytes (ADR 0013). The host owns file I/O.
-use crate::{History, Kind, Session};
+use crate::{History, Session};
 use basil_core::{Command, EngineError, Scene, SharedShape};
 use serde::{Deserialize, Serialize};
 
 /// 2 writes each shape once (ADR 0013). 3 has links between groups (ADR 0015), which a build that
-/// doesn't know them would lose.
-const VERSION: u32 = 3;
+/// doesn't know them would lose. 4 has the title block and the phases' notes, for the same reason.
+const VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct Project {
@@ -51,21 +51,14 @@ pub fn load(bytes: &[u8]) -> Result<Session, String> {
     if session.engine().scene() != &scene {
         return Err("Project has duplicate IDs or inconsistent install dates".into());
     }
-    // What is hidden isn't saved, and the air in a room would cover what is in it.
-    let rooms = scene
-        .entities()
-        .iter()
-        .filter(|e| Kind::of(e) == Kind::Space);
-    let rooms: Vec<_> = rooms.map(|e| e.id).collect();
-    session
-        .set_hidden(&rooms, true)
-        .map_err(|e| e.to_string())?;
+    // What is hidden isn't saved.
+    session.hide_rooms().map_err(|e| e.to_string())?;
     session.mark_saved();
     Ok(session)
 }
 
 /// The commands that build `scene` in an empty engine: groups first, since entities name them.
-pub(super) fn contents(scene: &Scene) -> [Command; 5] {
+pub(super) fn contents(scene: &Scene) -> [Command; 6] {
     [
         Command::SetGroups {
             groups: scene.groups().to_vec(),
@@ -78,6 +71,9 @@ pub(super) fn contents(scene: &Scene) -> [Command; 5] {
         },
         Command::SetConnectionTolerance {
             metres: scene.connection_tolerance(),
+        },
+        Command::SetProjectInfo {
+            info: scene.info().clone(),
         },
         Command::RestoreEntities {
             entities: scene.entities().to_vec(),

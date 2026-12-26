@@ -207,6 +207,12 @@ sets it to `Done`.
 | [PHASE-06](phase.md) | Decide whether 1.0 needs durations and start-to-start links | needs-decision | S | USR-01 | Todo |
 | [PHASE-07](phase.md#phase-07-decide-how-to-link-storeys-at-building-scale) | Decide how to link storeys at building scale | needs-decision | S | none | Done |
 | [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome) | Replay a saved IFC sequence in Chrome | agent-ready | S | IFC-07, PHASE-04, SAVE-03, SAVE-04 | Done |
+| [PHASE-09](phase.md#phase-09-make-phase-drawings-from-the-model) | Make phase drawings from the model | agent-ready | L | PHASE-05 | Done |
+| [PHASE-10](phase.md#phase-10-review-and-download-the-drawings-in-the-viewer) | Review and download the drawings in the viewer | agent-ready | M | PHASE-09 | Done |
+| [PHASE-11](phase.md#phase-11-let-an-agent-make-the-drawings) | Let an agent make the drawings | agent-ready | S | PHASE-09 | Done |
+| [PHASE-12](phase.md#phase-12-open-the-files-in-the-programs-architects-use) | Open the files in the programs architects use | person | S | PHASE-10 | Todo |
+| [PHASE-13](phase.md#phase-13-show-the-drawings-to-architects) | Show the drawings to architects | person | S | PHASE-10 | Todo |
+| [PHASE-14](phase.md#phase-14-draw-escape-routes-and-access-on-the-sheets) | Draw escape routes and access on the sheets | needs-plan | M | PHASE-13 | Todo |
 | [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Done (#31) |
 | [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Dropped |
 | [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Dropped |

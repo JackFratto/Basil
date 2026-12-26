@@ -735,6 +735,7 @@ mod tests {
             parent: parent.map(GroupId),
             elevation: None,
             predecessors: vec![],
+            note: String::new(),
         };
         let mut groups = vec![group(1, "Site", None), group(2, "Building", Some(1))];
         groups.extend((3..6).map(|id| group(id, &format!("Level {id}"), Some(2))));

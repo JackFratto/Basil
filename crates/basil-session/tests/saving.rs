@@ -98,6 +98,7 @@ fn everything() -> Session {
         parent,
         elevation: None,
         predecessors: vec![],
+        note: String::new(),
     };
     session(&[
         Command::SetGroups {
@@ -161,7 +162,7 @@ fn each_shape_is_written_once() {
     // Opened from version 1, the two walls of one shape each have their own copy of it.
     for session in [everything(), load(VERSION_1).unwrap()] {
         let document = document(&session);
-        assert_eq!(document["version"], 3);
+        assert_eq!(document["version"], 4);
         let shapes = document["shapes"].as_array().unwrap();
         let elements: Vec<_> = shapes.iter().map(|s| s["elements"].clone()).collect();
         assert_eq!(elements, [json!([1, 2]), json!([3])]);
@@ -313,6 +314,7 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
                 parent,
                 elevation: None,
                 predecessors: vec![],
+                note: String::new(),
             };
             vec![
                 Command::SetGroups {

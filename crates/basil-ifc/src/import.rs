@@ -178,6 +178,7 @@ fn groups(tree: &SpatialStructure) -> Vec<Group> {
             parent: group.parent.map(group_id),
             elevation: group.elevation_m,
             predecessors: vec![],
+            note: String::new(),
         })
         .collect()
 }

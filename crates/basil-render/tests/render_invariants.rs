@@ -1172,6 +1172,7 @@ fn ren_018_colorings_apply_in_every_mode() {
         parent: None,
         elevation: None,
         predecessors: vec![],
+        note: String::new(),
     };
     phased
         .dispatch(&Command::SetGroups {

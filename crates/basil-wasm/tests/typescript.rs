@@ -66,6 +66,7 @@ fn render() -> String {
         PointerButton::decl(&cfg),
         Predecessor::decl(&cfg),
         GroupLink::decl(&cfg),
+        ProjectInfo::decl(&cfg),
         Projection::decl(&cfg),
         Ray::decl(&cfg),
         Rim::decl(&cfg),

@@ -32,7 +32,7 @@ fn round_trip(s: &Session) {
     let bytes = save(s).unwrap();
     let doc: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(doc.as_object().unwrap().len(), 3);
-    assert_eq!(doc["version"], 3);
+    assert_eq!(doc["version"], 4);
     assert_eq!(doc["shapes"], serde_json::json!([]));
     let scene = serde_json::to_vec(s.engine().scene()).unwrap();
     assert_eq!(
@@ -105,12 +105,22 @@ fn route_free_sample_and_unsupported_or_inconsistent_files() {
     let s = session(reference_project(DVec3::ZERO));
     round_trip(&s);
     assert!(
-        load(br#"{"version":4,"scene":false}"#)
+        load(br#"{"version":5,"scene":false}"#)
             .err()
             .unwrap()
-            .contains("version 4")
+            .contains("version 5")
     );
     assert!(load(br#"{"scene":{}}"#).is_err());
+    // A file from before there was a title block or a note opens with neither.
+    let mut old: Value = serde_json::from_slice(&save(&s).unwrap()).unwrap();
+    old["version"] = 3.into();
+    old["scene"].as_object_mut().unwrap().remove("info");
+    let old = load(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(
+        old.engine().scene().info(),
+        &basil_core::ProjectInfo::default()
+    );
+    assert_eq!(old.engine().scene().groups(), s.engine().scene().groups());
     let mut doc: Value = serde_json::from_slice(&save(&s).unwrap()).unwrap();
     assert!(doc["scene"].get("connection_tolerance").is_none());
     let entities = doc["scene"]["entities"].as_array_mut().unwrap();

@@ -352,6 +352,7 @@ mod tests {
                     lag,
                 })
                 .collect(),
+            note: String::new(),
         }
     }
 

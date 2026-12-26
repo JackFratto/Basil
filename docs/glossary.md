@@ -16,9 +16,11 @@ The words Basil's code and docs use, and where each one lives.
 | Group | A named, nestable collection of entities and other groups ("Level 2 › Services"). Groups form a forest (GRP-001) | `basil_core::Group` |
 | Install logic | The rule that an entity installs no earlier than each predecessor plus its lag; the engine pushes dates later to keep it (SCH-001) | `basil_core::schedule` |
 | Invariant | A rule every valid implementation keeps, with an ID such as CAM-001; the spec Basil is built against | `docs/invariants.md` |
+| Keynote | A note on one element, numbered on the plan and written out beside it. It is the element's `note` property | `basil_core::props::NOTE` |
 | Lag | The minimum time, in seconds, between a predecessor and the entity that follows it | `Predecessor::lag` |
 | Lifespan | The half-open interval `[start, end)` during which an entity exists; either end may be open | `basil_core::Lifespan` |
 | Observation | What a test or binding is allowed to read, such as the camera's eye, pivot and basis | `CameraObservation` |
+| Phase drawings | A set of sheets made from the model and its dates: a cover, a storyboard, and a plan sheet for each phase, month or week | `basil_session::drawings` |
 | Pivot | The point the camera orbits around; a double-click or a selection moves it | `CameraObservation::pivot` |
 | Pose | Where a box entity is and how big: origin, rotation and size. Edit tools change poses | `basil_core::Pose` |
 | Predecessor | An install link: the entity carrying it installs after the entity named, at least `lag` later | `basil_core::Predecessor` |

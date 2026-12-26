@@ -312,6 +312,7 @@ impl Session {
             parent: None,
             elevation: elevation.flatten(),
             predecessors: vec![],
+            note: String::new(),
         });
         let entities: Vec<Entity> = scene
             .entities()

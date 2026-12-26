@@ -20,6 +20,7 @@ fn model() -> ImportedModel {
         parent,
         elevation: None,
         predecessors: vec![],
+        note: String::new(),
     };
     let part = |id, name: &str, x| Entity {
         group: Some(GroupId(2)),
@@ -62,6 +63,7 @@ fn slab_project() -> Session {
                 parent: None,
                 elevation: None,
                 predecessors: vec![],
+                note: String::new(),
             }],
         },
         Command::UpsertEntities {
