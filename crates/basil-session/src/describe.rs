@@ -538,6 +538,7 @@ mod tests {
             id: GroupId(id),
             name: name.into(),
             parent: parent.map(GroupId),
+            elevation: None,
             predecessors: vec![],
         };
         let e = |id, name: &str, day: i64, group: Option<u32>| Entity {

@@ -25,13 +25,18 @@ pub struct GroupId(pub u32);
 
 /// A named collection of entities and other groups ("Level 2", "Level 2 › Services"). Groups
 /// nest through `parent` and form a forest: no group is its own ancestor (GRP-001).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct Group {
     pub id: GroupId,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub parent: Option<GroupId>,
+    /// How high a storey is in its building, in meters, if the model it came from says. Sequencing
+    /// orders storeys by it. It isn't where the group's elements are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub elevation: Option<f64>,
     /// Install logic: the groups this one installs after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<GroupLink>>", optional)]
@@ -1414,6 +1419,7 @@ mod tests {
             id: GroupId(id),
             name: format!("g{id}"),
             parent: parent.map(GroupId),
+            elevation: None,
             predecessors: after
                 .iter()
                 .map(|&id| GroupLink {
@@ -1451,6 +1457,7 @@ mod tests {
             id: GroupId(id),
             name: name.into(),
             parent: parent.map(GroupId),
+            elevation: None,
             predecessors: vec![],
         };
         let groups = vec![g(1, "Level 2", None), g(2, "Services", Some(1))];

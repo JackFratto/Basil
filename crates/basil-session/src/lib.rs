@@ -1555,6 +1555,7 @@ impl Session {
                     id,
                     name: name.into(),
                     parent,
+                    elevation: None,
                     predecessors: vec![],
                 }],
             }],

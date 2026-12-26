@@ -343,6 +343,7 @@ mod tests {
             id: GroupId(id),
             name: format!("g{id}"),
             parent: parent.map(GroupId),
+            elevation: None,
             predecessors: after
                 .iter()
                 .map(|&(p, lag)| GroupLink {

@@ -8,6 +8,7 @@ use basil_core::{
     Timestamp, props,
 };
 use basil_session::phase::{SequenceOrder, sequenced};
+use basil_session::project::{load, save};
 use basil_session::{Action, Coloring, Session};
 use glam::DVec3;
 
@@ -16,6 +17,7 @@ fn group(id: u32, name: &str, parent: Option<u32>) -> Group {
         id: GroupId(id),
         name: name.into(),
         parent: parent.map(GroupId),
+        elevation: None,
         predecessors: vec![],
     }
 }
@@ -242,6 +244,58 @@ fn level_groups_keep_their_order_and_a_single_group_has_none() {
             .is_err()
     );
     assert!(!s.can_undo());
+}
+
+/// In a real house, railings for its whole height are filed under the basement, so most of what is
+/// in that is above the ground floor.
+#[test]
+fn storeys_go_by_the_elevations_the_model_gives() {
+    let storey = |id, name: &str, elevation| Group {
+        elevation,
+        ..group(id, name, None)
+    };
+    let house = |ground: Option<f64>| {
+        let groups = vec![
+            storey(1, "Ground", ground),
+            storey(2, "Basement", Some(-3.5)),
+        ];
+        let mut entities = vec![
+            element(1, 1, 0.0, 0),
+            element(2, 2, -3.5, 0),
+            element(3, 2, 3.0, 0),
+            element(4, 2, 6.0, 0),
+        ];
+        for e in &mut entities {
+            let storey = if e.group == Some(GroupId(1)) {
+                "Ground"
+            } else {
+                "Basement"
+            };
+            let storey = PropertyValue::text(storey);
+            e.properties.insert(props::STOREY.into(), storey);
+        }
+        session(groups, entities)
+    };
+    let order = |s: &Session| -> Vec<String> {
+        let scene = s.engine().scene();
+        let plan = sequenced(scene, None, DAY, SequenceOrder::Height).unwrap();
+        let name = |g: &GroupId| scene.group(*g).unwrap().name.clone();
+        plan.groups.iter().map(name).collect()
+    };
+    let mut s = house(Some(0.0));
+    assert_eq!(order(&s), ["Basement", "Ground"]);
+    // Grouping by storey keeps them, and so does a file.
+    s.group_by(props::STOREY).unwrap();
+    s = load(&save(&s).unwrap()).unwrap();
+    assert_eq!(s.engine().scene().groups()[1].elevation, Some(-3.5));
+    assert_eq!(order(&s), ["Basement", "Ground"]);
+    // Storeys that agree fall back on what is in them, and so do all when one has none.
+    assert_eq!(order(&house(Some(-3.5))), ["Ground", "Basement"]);
+    assert_eq!(order(&house(None)), ["Ground", "Basement"]);
+
+    let groups = vec![storey(1, "Ground", Some(f64::NAN))];
+    let refused = s.dispatch(&Command::SetGroups { groups });
+    assert!(refused.unwrap_err().to_string().contains("finite"));
 }
 
 /// The sample's own dates and links, with a level's trades in the order they are listed.

@@ -177,6 +177,7 @@ fn sequencing_a_building_takes_a_link_per_storey() {
             id: GroupId(i + 1),
             name: format!("Level {i}"),
             parent: None,
+            elevation: None,
             predecessors: vec![],
         };
         let wall = |i| Entity {

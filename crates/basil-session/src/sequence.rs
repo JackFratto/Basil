@@ -733,6 +733,7 @@ mod tests {
             id: GroupId(id),
             name: name.into(),
             parent: parent.map(GroupId),
+            elevation: None,
             predecessors: vec![],
         };
         let mut groups = vec![group(1, "Site", None), group(2, "Building", Some(1))];

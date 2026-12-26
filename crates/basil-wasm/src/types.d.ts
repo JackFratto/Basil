@@ -192,6 +192,11 @@ export type GroundStyle = { "type": "smooth" } | { "type": "card", step: number,
 
 export type Group = { id: GroupId, name: string, parent?: GroupId, 
 /**
+ * How high a storey is in its building, in meters, if the model it came from says. Sequencing
+ * orders storeys by it. It isn't where the group's elements are.
+ */
+elevation?: number, 
+/**
  * Install logic: the groups this one installs after.
  */
 predecessors?: Array<GroupLink>, };

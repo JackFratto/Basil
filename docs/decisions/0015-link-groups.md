@@ -30,6 +30,10 @@ A group can install after other groups, each with a lag, as an element can after
 - Groups and elements that change together are restored together on undo, because the state in
   between could push dates or be a loop.
 - Project files become version 3. Versions 1 and 2 still open.
+- A storey from an IFC file keeps the elevation the file gives it, and sequencing lowest first goes
+  by that. Where its elements are isn't enough: in a real house, 1,871 railings for the whole height
+  are filed under the basement. If any group being sequenced has no elevation, their order comes
+  from their elements.
 
 **Example.** A1 and A2 are below, B1 and B2 above. B1 already follows A1 by 3 days. Sequence at 1
 day, then delay A2:

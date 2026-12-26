@@ -176,6 +176,7 @@ fn groups(tree: &SpatialStructure) -> Vec<Group> {
             id: group_id(i),
             name: group.name.clone(),
             parent: group.parent.map(group_id),
+            elevation: group.elevation_m,
             predecessors: vec![],
         })
         .collect()

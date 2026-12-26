@@ -97,6 +97,7 @@ fn everything() -> Session {
         id: GroupId(id),
         name: name.into(),
         parent,
+        elevation: None,
         predecessors: vec![],
     };
     session(&[
@@ -311,6 +312,7 @@ fn project() -> impl Strategy<Value = Vec<Command>> {
                 id: GroupId(id),
                 name: format!("Group {id}"),
                 parent,
+                elevation: None,
                 predecessors: vec![],
             };
             vec![

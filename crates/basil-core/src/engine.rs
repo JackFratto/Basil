@@ -296,6 +296,12 @@ fn check_groups(groups: &[Group]) -> Result<(), EngineError> {
             "groups need unique ids and existing parents, and can't contain themselves",
         ));
     }
+    if groups
+        .iter()
+        .any(|g| g.elevation.is_some_and(|z| !z.is_finite()))
+    {
+        return Err(invalid("a group's elevation must be a finite number"));
+    }
     if !group_links_are_valid(groups) {
         return Err(invalid(
             "a group can install after each other group once, with a lag that isn't negative",

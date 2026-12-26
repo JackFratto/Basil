@@ -1170,6 +1170,7 @@ fn ren_018_colorings_apply_in_every_mode() {
         id: basil_core::GroupId(id),
         name: format!("Phase {id}"),
         parent: None,
+        elevation: None,
         predecessors: vec![],
     };
     phased

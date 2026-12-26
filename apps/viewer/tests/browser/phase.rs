@@ -312,6 +312,7 @@ fn tower(storeys: u32, each: u32) -> PathBuf {
         id: GroupId(id),
         name,
         parent: parent.map(GroupId),
+        elevation: None,
         predecessors: vec![],
     };
     let mut groups = vec![group(1, "Tower".into(), None)];

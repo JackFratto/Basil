@@ -136,6 +136,7 @@ impl Builder {
             id,
             name: name.into(),
             parent,
+            elevation: None,
             predecessors: vec![],
         });
         id

@@ -47,7 +47,7 @@ first 315 ms, so unchanged rows are now kept, and the sheet is drawn a frame aft
 - **An IFC's top-level group is its site or building.** PHASE-05 as written, by top-level group,
   would paint the whole building one color.
 - **Groups have no elevation.** The IFC reader knows it (`elevation_m`), but the project doesn't
-  keep it. Drawn and sample groups never had one.
+  keep it (it does now). Drawn and sample groups never had one.
 - **Undo restores groups first, then elements** (`Change::between` in
   `crates/basil-session/src/lib.rs`). With links on groups, the state in between could push dates
   or be refused as a loop.
@@ -104,10 +104,11 @@ the dates. The field is optional, so scenes without group links are unchanged.
 
 ### Sequence (PHASE-03 and 04)
 
-- **Order:** lowest first, by the median height of the undersides of each group's elements. One
-  deep pile or tall shaft can't misplace a storey, and it works for imported, drawn and sample
-  groups alike. Heights that match to the centimeter keep their listed order. **As listed** is
-  the other choice, for groups by trade. Groups with nothing to install are skipped.
+- **Order:** lowest first, by the elevation the IFC file gives each storey. If any group has none,
+  such as drawn and sample ones, by the median height of the undersides of each group's elements,
+  so one deep pile or tall shaft can't misplace a storey. That alone put the basement of a real
+  house after its second floor. Heights that match to the centimeter keep their listed order. **As
+  listed** is the other choice, for groups by trade. Groups with nothing to install are skipped.
 - **Which groups:** the selected group's direct children. If it has only one, such as a site
   holding one building, use the first level below with two or more.
 - **Dates:** the first group stays. Each next group moves as a block, keeping its internal

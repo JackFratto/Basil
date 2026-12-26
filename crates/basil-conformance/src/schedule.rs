@@ -55,6 +55,7 @@ fn project() -> impl Strategy<Value = (Vec<Group>, Vec<Entity>)> {
             id: GroupId(id),
             name: format!("g{id}"),
             parent: (parent < id).then_some(GroupId(parent)),
+            elevation: None,
             predecessors: vec![],
         };
         ((0..).zip(parents).map(group).collect(), elements)
@@ -526,6 +527,7 @@ pub fn grp_001<M: CameraModel + Clone>(m: &M) {
                         id: GroupId(id),
                         name: format!("g{id}"),
                         parent: parent.map(GroupId),
+                        elevation: None,
                         predecessors: vec![],
                     };
                     let r = e.dispatch(&Command::UpsertGroups { groups: vec![g] });

@@ -14,8 +14,9 @@ use ts_rs::TS;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SequenceOrder {
-    /// The lowest first, by the middle height of the undersides of what is in each group, so one
-    /// deep pile doesn't put its storey below the rest.
+    /// The lowest first, by the elevations the model gives its storeys. If any group has none, by
+    /// the middle height of the undersides of what is in each, so one deep pile doesn't put its
+    /// storey below the rest.
     #[default]
     Height,
     /// As the panel lists them: by what installs first now.
@@ -86,10 +87,14 @@ fn stages(
     }
 }
 
-/// The middle height of the undersides of the elements in each group, in whole centimeters: any
-/// closer is level.
-fn heights(scene: &Scene, homes: &[Option<usize>], groups: usize) -> Vec<i64> {
-    let mut undersides = vec![Vec::new(); groups];
+/// How high each of `groups` is, to compare: its elevation, if all have one, then the middle height
+/// of the undersides of its elements. Both in whole centimeters: any closer is level.
+fn heights(scene: &Scene, groups: &[GroupId], homes: &[Option<usize>]) -> Vec<(i64, i64)> {
+    let centimeters = |z: f64| (z * 100.0).round() as i64;
+    let elevation = |id: &GroupId| scene.group(*id)?.elevation.map(centimeters);
+    let elevations: Option<Vec<i64>> = groups.iter().map(elevation).collect();
+    let elevations = elevations.unwrap_or_else(|| vec![0; groups.len()]);
+    let mut undersides = vec![Vec::new(); groups.len()];
     for (e, home) in scene.entities().iter().zip(homes) {
         if let Some(home) = home {
             undersides[*home].push(e.world_bounds().min.z);
@@ -98,9 +103,10 @@ fn heights(scene: &Scene, homes: &[Option<usize>], groups: usize) -> Vec<i64> {
     let middle = |mut z: Vec<f64>| {
         let middle = z.len() / 2;
         let (_, z, _) = z.select_nth_unstable_by(middle, f64::total_cmp);
-        (*z * 100.0).round() as i64
+        centimeters(*z)
     };
-    undersides.into_iter().map(middle).collect()
+    let undersides = undersides.into_iter().map(middle);
+    elevations.into_iter().zip(undersides).collect()
 }
 
 /// `lifespan` moved by `seconds`, with its duration.
@@ -136,7 +142,7 @@ pub fn sequenced(
     let mut places: Vec<usize> = (0..stages.len()).collect();
     match order {
         SequenceOrder::Height => {
-            let heights = heights(scene, &homes, stages.len());
+            let heights = heights(scene, &stages, &homes);
             places.sort_by_key(|&i| heights[i]);
         }
         SequenceOrder::Listed => {
@@ -245,7 +251,8 @@ impl Session {
     /// Replace the groups with one for each value of a text property, named after it, and
     /// [`OTHER`] for elements without one. Spellings that differ only in case are one value. No
     /// date, pose or link between elements changes, but links between the old groups go with
-    /// them. Undoable. Grouping the same way again changes nothing.
+    /// them. A group with elements of only one storey keeps its elevation. Undoable. Grouping the
+    /// same way again changes nothing.
     pub fn group_by(&mut self, property: &str) -> Result<(), EngineError> {
         let scene = self.engine().scene();
         let mut names: Vec<&str> = Vec::new();
@@ -290,10 +297,20 @@ impl Session {
             .map(|i| last.checked_add(i + 1).map(GroupId))
             .collect::<Option<_>>()
             .ok_or_else(|| invalid("the project has no room for that many groups"))?;
-        let groups = ids.iter().zip(&names).map(|(id, name)| Group {
+        // The storey each element is in now, and what those in each new group agree on.
+        let mut elevations: Vec<Option<Option<f64>>> = vec![None; names.len()];
+        for (e, home) in scene.entities().iter().zip(&homes) {
+            let path = e.group.map_or(vec![], |g| scene.group_path(g));
+            let own = path.iter().rev().find_map(|g| g.elevation);
+            let agreed = elevations[*home].get_or_insert(own);
+            *agreed = agreed.filter(|z| own == Some(*z));
+        }
+        let groups = ids.iter().zip(&names).zip(elevations);
+        let groups = groups.map(|((id, name), elevation)| Group {
             id: *id,
             name: (*name).into(),
             parent: None,
+            elevation: elevation.flatten(),
             predecessors: vec![],
         });
         let entities: Vec<Entity> = scene
