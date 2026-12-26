@@ -1,26 +1,21 @@
 # AGENT: Let a model do the work
 
 Each collaborator can connect their own agent or work manually, as described in the
-[vision](../vision.md). The [agent command surface plan](../plans/active/agent-command-surface.md)
-(draft) and [ADR 0007](../decisions/0007-ai-acts-through-commands.md) (proposed) set the
-direction. Agents use the same commands and actions as people, served over MCP. Phasing
-tests promise 5 in the [roadmap](../roadmap.md). The [café plan](../plans/active/cafe-coordination.md)
-extends that test to component placement, route changes and fit review by each trade.
-When Basil flags a broken connection, a connected agent automatically proposes a
-repair. The person decides whether to accept, modify or decline it.
+[vision](../vision.md). The [plan](../plans/active/agent-command-surface.md) and
+[ADR 0007](../decisions/0007-ai-acts-through-commands.md) (both waiting for approval) set the
+direction: a few tools over MCP that act through the session, on the project open in the viewer,
+where the person keeps each change or not. Phasing tests promise 5 in the
+[roadmap](../roadmap.md). The [café plan](../plans/active/cafe-coordination.md) extends that test
+to component placement, route changes and fit review by each trade.
 
-`basil mcp` already lets an agent outline and sequence a file ([README](../../README.md#let-your-agent-sequence-a-building)).
-It came with the [phase plan](../plans/done/phase-a-building.md) and closes none of these tasks.
+`basil mcp` already lets an agent outline and sequence a file
+([README](../../README.md#let-your-agent-sequence-a-building)). It came with the
+[phase plan](../plans/done/phase-a-building.md).
 
 ```mermaid
 graph TD
-  AGENT01["AGENT-01 Approve plan (person)"] --> AGENT02["AGENT-02 JSON Schemas"]
-  AGENT01 --> AGENT03["AGENT-03 CLI replays fixtures"]
-  AGENT03 --> AGENT04["AGENT-04 CLI outline"]
-  SAVE02["SAVE-02 Save and load"]:::ext --> AGENT04
-  AGENT02 --> AGENT05["AGENT-05 MCP read-only tools"]
-  AGENT04 --> AGENT05
-  AGENT05 --> AGENT06["AGENT-06 MCP edits with undo"]
+  AGENT01["AGENT-01 Approve plan (person)"] --> AGENT05["AGENT-05 Look at the open project"]
+  AGENT05 --> AGENT06["AGENT-06 Propose changes to it"]
   AGENT01 --> AGENT07["AGENT-07 Who made a change (person)"]
   AGENT06 --> AGENT08["AGENT-08 Phasing eval"]
   PHASE03["PHASE-03 Sequence action"]:::ext --> AGENT06
@@ -33,8 +28,8 @@ graph TD
 - Labels: needs-decision
 - Size: S
 - Depends on: none
-- Why: the plan's open questions decide the tool surface, and its new dependencies (a JSON
-  Schema generator, an MCP library) need a person's approval.
+- Why: the plan decides what agents can do to an open project, and how a person stays in
+  charge of it.
 
 **Outcome.** The plan is Approved with its open questions answered, and ADR 0007 is Accepted
 or revised.
@@ -42,7 +37,7 @@ or revised.
 **Acceptance criteria**
 - [ ] The plan answers whether tools work at the session level, the engine level or both, and
       how the tool list stays small enough for models to choose well
-- [ ] It names the crates it adds, each checked against `deny.toml` once FAC-03 lands
+- [ ] It names the crates it adds, if any
 - [ ] Provenance (who made a change) is answered, or left to AGENT-07
 - [ ] ADR 0007's status is Accepted, or a revised ADR replaces it
 - [ ] Must not: start implementation in the same change
@@ -56,6 +51,9 @@ cover personal connections and automatic repair proposals.
 **Done when.** `cargo xtask docs-check` passes, and a person has set the plan to Approved.
 
 ### AGENT-02: Generate JSON Schemas for commands and actions
+
+**Dropped** (2026-12-25): agents get a few tools written by hand, not one for each
+command and action ([plan](../plans/active/agent-command-surface.md#decisions), decision 2).
 
 - Labels: agent-ready
 - Size: M
@@ -83,6 +81,9 @@ cover personal connections and automatic repair proposals.
 
 ### AGENT-03: Add a headless command-line host that replays fixtures
 
+**Dropped** (2026-12-25): it was groundwork for the MCP server, which `apps/cli` now
+has. The fixtures already replay natively and through the WebAssembly bindings.
+
 - Labels: agent-ready
 - Size: S
 - Depends on: AGENT-01
@@ -108,6 +109,8 @@ shows the output of each subcommand.
 
 ### AGENT-04: Print a project's outline from the command line
 
+**Dropped** (2026-12-25): the `outline` tool of `basil mcp` answers the same question.
+
 - Labels: agent-ready
 - Size: S
 - Depends on: AGENT-03, SAVE-02
@@ -130,73 +133,82 @@ SAVE-02.
 
 **Done when.** `cargo xtask lint` and `cargo xtask test --native` pass.
 
-### AGENT-05: Serve read-only MCP tools
+### AGENT-05: Let an agent look at the open project
 
 - Labels: agent-ready
 - Size: M
-- Depends on: AGENT-02, AGENT-04
-- Why: promise 5 starts with a model that can look before it changes anything.
+- Depends on: AGENT-01
+- Why: `basil mcp` reads files, so an agent can't see what the person has open or selected
+  (the plan's step 1).
 
-**Outcome.** `basil mcp project-file` runs an MCP server over stdio with read-only tools: the
-outline, one entity's details, and the list of commands.
+**Outcome.** With `basil mcp` running and the viewer connected to it, an agent can outline the
+open project and find elements in it.
 
 **Acceptance criteria**
-- [ ] The tools and their descriptions follow AGENT-01's plan
-- [ ] A scripted test starts the server, lists its tools, and calls each read-only tool on the
-      sample project
-- [ ] The pull request shows a transcript from a real MCP client
-- [ ] Must not: add any model provider's SDK (ADR 0007, point 3)
+- [ ] The tools run on a `Session` in `basil-session`, for files and for the open project alike
+- [ ] `outline` without a file answers from the open project, with its broken connections
+- [ ] `find` returns elements by name, type, group or selection, with their place, size, dates
+      and properties, and says when it left some out
+- [ ] A scripted MCP client gets the same outline from the open project in Chrome as from its
+      saved file
+- [ ] The listener accepts only 127.0.0.1, the expected Host and the viewer's Origin, in a test
+- [ ] With no viewer connected, or one that stops answering, the tool says what the person can do
+- [ ] Shown in the pull request: a viewer tab behind another window for ten minutes still answers
+- [ ] Must not: change the project, add a crate, or break the personal adapter
 
-**Out of scope.** Edits (AGENT-06).
+**Out of scope.** Edits (AGENT-06). Two agents at once.
 
-**Pointers.** [Agent command surface plan](../plans/active/agent-command-surface.md), step 3;
-`apps/cli` from AGENT-03.
+**Pointers.** [Plan](../plans/active/agent-command-surface.md); `apps/cli/src/tools.rs`;
+`apps/viewer/src/agent.rs` and `xtask/src/agent.rs`, the link that exists.
 
-**Done when.** `cargo xtask lint` and `cargo xtask test --native` pass.
+**Done when.** `cargo xtask ci` passes, and the pull request shows a transcript from a real
+MCP client.
 
-### AGENT-06: Let MCP clients edit with undo
+### AGENT-06: Let an agent propose changes to the open project
 
 - Labels: agent-ready
 - Size: M
 - Depends on: AGENT-05, PHASE-03
-- Why: promise 5. The plan's goal is that "an MCP client can load the sample project, list its
-  entities, move one and undo the move".
+- Why: promise 5. A person asks their agent for a change, sees it, and keeps it or not (the
+  plan's step 2).
 
-**Outcome.** MCP clients can run commands and actions, including grouping and sequencing,
-through the session, and undo what they did.
+**Outcome.** `sequence` and a new `change` put a proposal in the viewer. The person keeps or
+discards it, or lets the agent edit directly.
 
 **Acceptance criteria**
-- [ ] Edit tools go through `Session` like a person's edits, so invariants and undo apply
-      (ADR 0007, point 1)
-- [ ] A scripted test loads the sample, sequences a group's children, compares dates and
-      links with the same action in a session, then undoes it and verifies restoration
-- [ ] Retain the plan's move and undo check on an element's pose
-- [ ] A refused command (for example a link that would close a cycle, SCH-002) returns the
-      engine's error to the client, and changes nothing
-- [ ] The server can save the project when asked, and never saves on its own
-- [ ] Must not: offer a side channel that skips the session
+- [ ] Nothing in the project or its undo history changes until the person keeps a proposal.
+      Then it is one undo step, named as the agent's
+- [ ] The agent's next answer says whether its proposal was kept, discarded or is still waiting
+- [ ] Direct edits are off at each connection, and no tool can turn them on
+- [ ] `undo` takes back only the agent's own last change, and refuses if something changed since
+- [ ] In a test, sequencing and moving through the tools give the same scene as by hand, and
+      undo restores the one before
+- [ ] A refused change (for example a link that would close a cycle, SCH-002) returns the
+      reason to the agent and changes nothing
+- [ ] Must not: skip the session, or save the open project
 
-**Out of scope.** Recording who made a change (AGENT-07).
+**Out of scope.** Recording the author in the project file (AGENT-07). Replacing the viewer's
+bar for asking in words.
 
-**Pointers.** `Session::edit` and `Session::perform` in `crates/basil-session/src/lib.rs`;
-AGENT-05's server.
+**Pointers.** [Plan](../plans/active/agent-command-surface.md);
+`crates/basil-session/src/design.rs` (`Step`, `Round`, `keep_option`); `Session::edit` in
+`crates/basil-session/src/lib.rs`.
 
-**Done when.** `cargo xtask lint` and `cargo xtask test --native` pass, and the pull request
-shows a transcript of a model phasing the sample.
+**Done when.** `cargo xtask ci` passes, and the pull request shows an agent phasing a real
+building.
 
 ### AGENT-07: Decide how a change records that a model made it
 
 - Labels: needs-decision
 - Size: S
 - Depends on: AGENT-01
-- Why: an open question in both ADR 0007 and the plan. Architects have to be able to see, and
-  undo, what a model did.
+- Why: the undo history will name an agent's changes (AGENT-06), but it ends with the session.
+  Someone who opens the project later can't tell what a model did.
 
 **Outcome.** A decision on how provenance is stored and shown, and a task to implement it.
 
 **Acceptance criteria**
-- [ ] It decides where the author of an edit lives (the undo history, the project file, or
-      both) and how the panel shows it
+- [ ] It decides whether the project file records who made a change, and how the panel shows it
 - [ ] It drafts any new invariant (for example: undoing a model's edit restores the exact prior
       scene) for a person to approve
 - [ ] The implementation task is filed by the shape-tasks rules

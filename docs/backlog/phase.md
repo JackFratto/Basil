@@ -19,7 +19,7 @@ graph TD
   PHASE05["PHASE-05 Color by phase"]
   USR01["USR-01 Interviews"]:::ext --> PHASE06["PHASE-06 Durations? (person)"]
   IFC04["IFC-04 Storey groups"]:::ext -.-> PHASE03
-  PHASE03 --> AGENT06["AGENT-06 MCP edits"]:::ext
+  PHASE03 --> AGENT06["AGENT-06 Agents propose"]:::ext
   classDef ext stroke-dasharray: 5 5
 ```
 
