@@ -70,6 +70,20 @@ impl Page {
         (at[0].as_f64().unwrap(), at[1].as_f64().unwrap())
     }
 
+    /// The Entities panel has a row at every height it shows, and few besides.
+    async fn list_fills_its_view(&self) {
+        let at = self
+            .js("const l = document.getElementById('entity-list'); \
+                 const b = l.getBoundingClientRect(); \
+                 const r = [...l.children].map(e => e.getBoundingClientRect()); \
+                 return [r.length, b.top + 6 - r[0].top, r[r.length - 1].bottom - b.bottom + 6, \
+                   Math.max(...r.slice(1).map((v, i) => Math.abs(v.top - r[i].bottom)))]")
+            .await;
+        let at: Vec<f64> = serde_json::from_value(at).unwrap();
+        assert!(at[0] < 150.0, "{at:?} rows");
+        assert!(at[1] >= 0.0 && at[2] >= 0.0 && at[3] < 0.5, "{at:?}");
+    }
+
     /// The status the Entities panel gives an element.
     async fn status(&self, name: &str) -> String {
         self.js(&format!(
@@ -425,6 +439,48 @@ async fn a_large_building_is_a_bar_per_storey_and_draws_only_what_is_in_view() {
     let drawn = page.how_many(".seq-node").await;
     assert!(drawn < 200, "{drawn} nodes");
     page.save_screenshot("phase-tower-open.png").await;
+
+    // So it is in the Entities panel, however far it is scrolled.
+    for top in [60_000, 1_000_000, 0] {
+        page.js(&format!(
+            "document.getElementById('entity-list').scrollTop = {top}"
+        ))
+        .await;
+        page.frames(3).await;
+        page.list_fills_its_view().await;
+    }
+    // Selecting a wall opens the groups it is in, and scrolls to it.
+    page.click_css("li.group[data-group=\"2\"] .caret").await;
+    page.click_css("li.group[data-group=\"1\"] .caret").await;
+    page.frames(2).await;
+    assert_eq!(page.how_many("#entity-list li").await, 1);
+    let wall = page
+        .js(
+            "const s = document.getElementById('seq-scroll').getBoundingClientRect(); \
+             const n = [...document.querySelectorAll('.seq-node')].find(n => \
+               n.getBoundingClientRect().top > s.top + 60); \
+             const r = n.querySelector('.seq-name').getBoundingClientRect(); \
+             return [r.left + 4, r.top + r.height / 2, n.dataset.id]",
+        )
+        .await;
+    page.click_client((wall[0].as_f64().unwrap(), wall[1].as_f64().unwrap()))
+        .await;
+    page.frames(3).await;
+    let chosen = page
+        .js("const l = document.getElementById('entity-list').getBoundingClientRect(); \
+             return [...document.querySelectorAll('#entity-list li[aria-selected=true]')].filter(e => { \
+               const r = e.getBoundingClientRect(); return r.top >= l.top && r.bottom <= l.bottom + 1; \
+             }).map(e => e.dataset.id)")
+        .await;
+    assert_eq!(chosen, json!([wall[2]]));
+    page.list_fills_its_view().await;
+    // What it can install after is only listed once asked for.
+    let menu = "#entity-detail [data-field=add-pred]";
+    assert_eq!(page.how_many(&format!("{menu} option")).await, 1);
+    page.js(&format!("document.querySelector('{menu}').focus()"))
+        .await;
+    assert!(page.how_many(&format!("{menu} option")).await > 900);
+    page.press(ESCAPE).await;
     page.js("document.getElementById('seq-scroll').scrollTop = 0")
         .await;
     page.frames(3).await;

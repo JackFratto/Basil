@@ -17,6 +17,7 @@ use basil_web::session::{Kind, Session, Visibility};
 use basil_web::{Action, Listener, WebViewer};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -30,21 +31,34 @@ enum Row {
     Entity(EntityId),
 }
 
+/// A row of the list: what it is drawn from (see [`drawn`]), and whether a group is open.
+type Listed = (OutlineRow, bool);
+
 struct RowEl {
-    row: Row,
-    /// What it was drawn from (see [`drawn`]), and whether a group is open.
-    from: (OutlineRow, bool),
+    from: Listed,
     el: Element,
-    /// Groups containing the row, outermost first (collapsing any of them hides it).
-    ancestors: Vec<GroupId>,
     /// An element's status as last shown.
     status: Cell<Option<Status>>,
 }
 
+/// With more rows than this, only those in view (and [`MARGIN`] px around) are drawn.
+const DRAW_ALL: usize = 400;
+const MARGIN: f64 = 600.0;
+/// Every row's height (px), so what is in view follows from how far the list is scrolled.
+const ROW: f64 = 26.0;
+/// Above the first row and below the last (px).
+const PAD: f64 = 4.0;
+
 pub struct Panel {
     viewer: WebViewer,
     pub list: Element,
-    rows: RefCell<Vec<RowEl>>,
+    /// Every row, except in collapsed groups.
+    rows: RefCell<Vec<Listed>>,
+    /// Those with an element in the page, and where they are in `rows`.
+    drawn: RefCell<Vec<RowEl>>,
+    span: RefCell<Range<usize>>,
+    /// Every group as the list orders them, with its depth.
+    groups: RefCell<Vec<(GroupId, String, usize)>>,
     collapsed: RefCell<HashSet<GroupId>>,
     hovered: Cell<Option<EntityId>>,
     /// The editor is out of date but has focus; re-render when focus leaves it.
@@ -139,11 +153,100 @@ fn drawn(mut row: OutlineRow) -> OutlineRow {
     row
 }
 
+fn key(row: &OutlineRow) -> Row {
+    match row {
+        OutlineRow::Group { id, .. } => Row::Group(*id),
+        OutlineRow::Entity { row, .. } => Row::Entity(row.id),
+    }
+}
+
 impl RowEl {
-    /// Rows are many and their status rarely changes: leave the page alone when it hasn't.
+    fn new(from: &Listed) -> RowEl {
+        let el = match &from.0 {
+            OutlineRow::Group {
+                id,
+                name,
+                depth,
+                cost,
+                visibility,
+                ..
+            } => {
+                let li = with(
+                    create("li", "group", ""),
+                    &[
+                        ("data-group", &id.0.to_string()),
+                        ("draggable", "true"),
+                        ("style", &format!("--depth: {depth}")),
+                        (
+                            "data-hidden",
+                            match visibility {
+                                Visibility::Shown => "false",
+                                Visibility::Mixed => "mixed",
+                                Visibility::Hidden => "true",
+                            },
+                        ),
+                    ],
+                );
+                let open = from.1;
+                let caret = with(
+                    create("button", "caret", if open { "▾" } else { "▸" }),
+                    &[
+                        ("type", "button"),
+                        ("aria-expanded", &open.to_string()),
+                        ("aria-label", &format!("Collapse {name}")),
+                    ],
+                );
+                let head = with(create("button", "group-head", ""), &[("type", "button")]);
+                append(
+                    &head,
+                    &[
+                        &create("span", "group-name", name),
+                        &create("span", "cost", cost),
+                    ],
+                );
+                let eye = eye_button(name, *visibility != Visibility::Shown);
+                append(&li, &[&caret, &head, &eye]);
+                li
+            }
+            OutlineRow::Entity { row, depth } => {
+                let li = with(
+                    create("li", "", ""),
+                    &[
+                        ("data-id", &row.id.0.to_string()),
+                        ("draggable", "true"),
+                        ("style", &format!("--depth: {depth}")),
+                        ("data-hidden", &row.hidden.to_string()),
+                    ],
+                );
+                let button = with(create("button", "row", ""), &[("type", "button")]);
+                append(
+                    &button,
+                    &[&kind_icon(row.kind), &create("span", "name", &row.name)],
+                );
+                let eye = eye_button(&row.name, row.hidden);
+                append(&li, &[&button, &eye]);
+                li
+            }
+        };
+        RowEl {
+            from: from.clone(),
+            el,
+            status: Cell::new(None),
+        }
+    }
+
+    /// Statuses rarely change: leave the page alone when this one hasn't.
     fn show_status(&self, status: Status) {
         if self.status.replace(Some(status)) != Some(status) {
             self.el.set_class_name(status.id());
+        }
+    }
+
+    fn show_hovered(&self, hovered: Option<EntityId>) {
+        if hovered.is_some_and(|id| key(&self.from.0) == Row::Entity(id)) {
+            let _ = self.el.set_attribute("data-hovered", "true");
+        } else {
+            let _ = self.el.remove_attribute("data-hovered");
         }
     }
 }
@@ -188,7 +291,10 @@ impl Panel {
         Rc::new(Panel {
             viewer,
             list: el("entity-list"),
-            rows: RefCell::new(Vec::new()),
+            rows: RefCell::default(),
+            drawn: RefCell::default(),
+            span: RefCell::default(),
+            groups: RefCell::default(),
             collapsed: RefCell::new(HashSet::new()),
             hovered: Cell::new(None),
             stale: Cell::new(false),
@@ -204,175 +310,132 @@ impl Panel {
     /// follows with the next frame, as after any change to the scene.
     pub fn forget_project(&self) {
         self.collapsed.borrow_mut().clear();
-        self.rows.borrow_mut().clear();
+        self.list.set_scroll_top(0);
         self.new_system.set(false);
     }
 
-    /// Rebuild the tree from the scene (after entities or groups change). A building has
-    /// thousands of rows and an edit changes few, so the others stay as they are.
+    /// Rebuild the tree from the scene (after entities or groups change).
     pub fn rebuild(&self) {
         if !self.noted.take() {
             set_text("list-note", "");
         }
         self.set_hovered(None);
-        let outline: Vec<(OutlineRow, bool)> = {
+        let (mut rows, mut groups) = (Vec::new(), Vec::new());
+        {
             let collapsed = self.collapsed.borrow();
-            let open = |r: &OutlineRow| match r {
-                OutlineRow::Group { id, .. } => !collapsed.contains(id),
-                OutlineRow::Entity { .. } => true,
-            };
-            let rows = describe::outline(&self.viewer.engine()).into_iter();
-            rows.map(|r| {
-                let open = open(&r);
-                (drawn(r), open)
-            })
-            .collect()
-        };
-        let old = self.rows.take();
-        if !old.is_empty() && old.iter().map(|r| &r.from).eq(&outline) {
-            *self.rows.borrow_mut() = old;
-            self.sync_group_by();
-            self.refresh();
-            return;
-        }
-        let mut old: HashMap<Row, RowEl> = old.into_iter().map(|r| (r.row, r)).collect();
-        self.list.set_inner_html("");
-        let mut stack: Vec<GroupId> = Vec::new();
-        let mut rows = Vec::new();
-        for from in outline {
-            let (row, depth) = match &from.0 {
-                OutlineRow::Group { id, depth, .. } => (Row::Group(*id), *depth),
-                OutlineRow::Entity { row, depth } => (Row::Entity(row.id), *depth),
-            };
-            if let Some(same) = old.remove(&row).filter(|r| r.from == from) {
-                stack.truncate(depth);
-                let ancestors = stack.clone();
-                if let Row::Group(id) = row {
-                    stack.push(id);
+            // The depth of the collapsed group this is in.
+            let mut closed: Option<usize> = None;
+            for row in describe::outline(&self.viewer.engine()) {
+                let (depth, group) = match &row {
+                    OutlineRow::Group {
+                        id, name, depth, ..
+                    } => {
+                        groups.push((*id, name.clone(), *depth));
+                        (*depth, Some(*id))
+                    }
+                    OutlineRow::Entity { depth, .. } => (*depth, None),
+                };
+                if closed.is_some_and(|closed| depth > closed) {
+                    continue;
                 }
-                let _ = self.list.append_child(&same.el);
-                rows.push(RowEl { ancestors, ..same });
-                continue;
-            }
-            match from.0.clone() {
-                OutlineRow::Group {
-                    id,
-                    name,
-                    depth,
-                    cost,
-                    visibility,
-                    ..
-                } => {
-                    stack.truncate(depth);
-                    let ancestors = stack.clone();
-                    stack.push(id);
-                    let li = with(
-                        create("li", "group", ""),
-                        &[
-                            ("data-group", &id.0.to_string()),
-                            ("draggable", "true"),
-                            ("style", &format!("--depth: {depth}")),
-                            (
-                                "data-hidden",
-                                match visibility {
-                                    Visibility::Shown => "false",
-                                    Visibility::Mixed => "mixed",
-                                    Visibility::Hidden => "true",
-                                },
-                            ),
-                        ],
-                    );
-                    let open = from.1;
-                    let caret = with(
-                        create("button", "caret", if open { "▾" } else { "▸" }),
-                        &[
-                            ("type", "button"),
-                            ("aria-expanded", &open.to_string()),
-                            ("aria-label", &format!("Collapse {name}")),
-                        ],
-                    );
-                    let head = with(create("button", "group-head", ""), &[("type", "button")]);
-                    append(
-                        &head,
-                        &[
-                            &create("span", "group-name", &name),
-                            &create("span", "cost", &cost),
-                        ],
-                    );
-                    let eye = eye_button(&name, visibility != Visibility::Shown);
-                    append(&li, &[&caret, &head, &eye]);
-                    let _ = self.list.append_child(&li);
-                    rows.push(RowEl {
-                        from,
-                        row: Row::Group(id),
-                        el: li,
-                        ancestors,
-                        status: Cell::new(None),
-                    });
-                }
-                OutlineRow::Entity { row, depth } => {
-                    stack.truncate(depth);
-                    let li = with(
-                        create("li", "", ""),
-                        &[
-                            ("data-id", &row.id.0.to_string()),
-                            ("draggable", "true"),
-                            ("style", &format!("--depth: {depth}")),
-                            ("data-hidden", &row.hidden.to_string()),
-                        ],
-                    );
-                    let button = with(create("button", "row", ""), &[("type", "button")]);
-                    append(
-                        &button,
-                        &[&kind_icon(row.kind), &create("span", "name", &row.name)],
-                    );
-                    let eye = eye_button(&row.name, row.hidden);
-                    append(&li, &[&button, &eye]);
-                    let _ = self.list.append_child(&li);
-                    rows.push(RowEl {
-                        from,
-                        row: Row::Entity(row.id),
-                        el: li,
-                        ancestors: stack.clone(),
-                        status: Cell::new(None),
-                    });
-                }
+                let open = group.is_none_or(|g| !collapsed.contains(&g));
+                closed = (!open).then_some(depth);
+                rows.push((drawn(row), open));
             }
         }
         *self.rows.borrow_mut() = rows;
+        *self.groups.borrow_mut() = groups;
+        self.draw();
         self.sync_group_by();
         self.refresh();
     }
 
-    /// Statuses, selection, collapsed groups, and the editor.
-    pub fn refresh(&self) {
-        {
-            let engine = self.viewer.engine();
-            let t = engine.time();
-            let selected = self.viewer.selected();
-            let collapsed = self.collapsed.borrow();
-            for r in self.rows.borrow().iter() {
-                let hidden = r.ancestors.iter().any(|g| collapsed.contains(g));
-                if let Some(h) = r.el.dyn_ref::<HtmlElement>() {
-                    h.set_hidden(hidden);
-                }
-                match r.row {
-                    Row::Entity(id) => {
-                        if let Some(e) = engine.scene().get(id) {
-                            r.show_status(Status::of(e, t));
-                        }
-                        let _ = r
-                            .el
-                            .set_attribute("aria-selected", &selected.contains(&id).to_string());
-                    }
-                    Row::Group(g) => {
-                        let on = selected.is_empty() && self.group() == Some(g);
-                        let _ = r.el.set_attribute("aria-selected", &on.to_string());
-                    }
-                }
+    /// Which of `count` rows are in view, or within `margin` px of it.
+    fn in_view(&self, count: usize, margin: f64) -> Range<usize> {
+        let height = f64::from(self.list.client_height());
+        // The list may have become shorter than it was scrolled.
+        let last = (2.0 * PAD + count as f64 * ROW - height).max(0.0);
+        let top = f64::from(self.list.scroll_top()).min(last) - PAD;
+        let at = |y: f64| (y / ROW).max(0.0) as usize;
+        let end = (at(top + height + margin) + 1).min(count);
+        at(top - margin).min(end)..end
+    }
+
+    /// Draw the rows in view: all of them, unless there are many. A row already in the page that
+    /// is still right stays as it is, with the focus if it has it.
+    fn draw(&self) {
+        let rows = self.rows.borrow();
+        let span = if rows.len() > DRAW_ALL {
+            self.in_view(rows.len(), MARGIN)
+        } else {
+            0..rows.len()
+        };
+        // Room for the rest, so the list scrolls as if they were there.
+        let room = |rows: usize| format!("{}px", rows as f64 * ROW);
+        let style = html(self.list.clone()).style();
+        let _ = style.set_property("--row", &format!("{ROW}px"));
+        let _ = style.set_property("--above", &room(span.start));
+        let _ = style.set_property("--below", &room(rows.len() - span.end));
+
+        let old = self.drawn.take().into_iter();
+        let mut old: HashMap<Row, RowEl> = old.map(|r| (key(&r.from.0), r)).collect();
+        let mut drawn = Vec::with_capacity(span.len());
+        for from in &rows[span.clone()] {
+            let row = key(&from.0);
+            let same = old.get(&row).is_some_and(|r| r.from == *from);
+            let same = if same { old.remove(&row) } else { None };
+            drawn.push(same.unwrap_or_else(|| RowEl::new(from)));
+        }
+        for gone in old.into_values() {
+            gone.el.remove();
+        }
+        let mut next = self.list.first_element_child();
+        for r in &drawn {
+            if next.as_ref() == Some(&r.el) {
+                next = r.el.next_element_sibling();
+            } else {
+                let _ = self.list.insert_before(&r.el, next.as_deref());
             }
         }
+        *self.drawn.borrow_mut() = drawn;
+        *self.span.borrow_mut() = span;
+    }
+
+    /// The list was scrolled or resized: draw what came into view.
+    pub fn scrolled(&self) {
+        let view = self.in_view(self.rows.borrow().len(), 0.0);
+        let drawn = self.span.borrow().clone();
+        if view.start < drawn.start || view.end > drawn.end {
+            self.draw();
+            self.sync_rows();
+        }
+    }
+
+    /// Statuses, selection, and the editor.
+    pub fn refresh(&self) {
+        self.sync_rows();
         self.render_detail();
+    }
+
+    /// What the drawn rows show that isn't in the outline.
+    fn sync_rows(&self) {
+        let engine = self.viewer.engine();
+        let t = engine.time();
+        let selected = self.viewer.selected();
+        let group = self.group().filter(|_| selected.is_empty());
+        for r in self.drawn.borrow().iter() {
+            let on = match key(&r.from.0) {
+                Row::Entity(id) => {
+                    if let Some(e) = engine.scene().get(id) {
+                        r.show_status(Status::of(e, t));
+                    }
+                    selected.contains(&id)
+                }
+                Row::Group(g) => group == Some(g),
+            };
+            let _ = r.el.set_attribute("aria-selected", &on.to_string());
+            r.show_hovered(self.hovered.get());
+        }
     }
 
     /// The date changed, as in every frame of playback: only what depends on it follows.
@@ -380,8 +443,8 @@ impl Panel {
         {
             let engine = self.viewer.engine();
             let (scene, t) = (engine.scene(), engine.time());
-            for r in self.rows.borrow().iter() {
-                if let Row::Entity(id) = r.row
+            for r in self.drawn.borrow().iter() {
+                if let Row::Entity(id) = key(&r.from.0)
                     && let Some(e) = scene.get(id)
                 {
                     r.show_status(Status::of(e, t));
@@ -409,30 +472,32 @@ impl Panel {
         let Some(id) = self.viewer.selection() else {
             return;
         };
-        let ancestors = self
-            .rows
-            .borrow()
-            .iter()
-            .find(|r| r.row == Row::Entity(id))
-            .map(|r| r.ancestors.clone())
-            .unwrap_or_default();
-        if ancestors
-            .iter()
-            .any(|g| self.collapsed.borrow_mut().remove(g))
+        let mut opened = false;
         {
+            let engine = self.viewer.engine();
+            let scene = engine.scene();
+            let mut collapsed = self.collapsed.borrow_mut();
+            let group = scene.get(id).and_then(|e| e.group);
+            for g in group.map_or(vec![], |g| scene.group_path(g)) {
+                opened |= collapsed.remove(&g.id);
+            }
+        }
+        if opened {
             self.rebuild();
         }
-        let row = self
-            .rows
-            .borrow()
-            .iter()
-            .find(|r| r.row == Row::Entity(id))
-            .map(|r| r.el.clone());
-        if let Some(row) = row {
-            let opts = web_sys::ScrollIntoViewOptions::new();
-            opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
-            row.scroll_into_view_with_scroll_into_view_options(&opts);
+        let row = |r: &Listed| key(&r.0) == Row::Entity(id);
+        let Some(at) = self.rows.borrow().iter().position(row) else {
+            return;
+        };
+        let top = PAD + at as f64 * ROW;
+        let from = f64::from(self.list.scroll_top());
+        let height = f64::from(self.list.client_height());
+        if top < from {
+            self.list.set_scroll_top(top as i32);
+        } else if top + ROW > from + height {
+            self.list.set_scroll_top((top + ROW - height).ceil() as i32);
         }
+        self.scrolled();
     }
 
     /// Mark the row of the entity under the pointer.
@@ -440,12 +505,8 @@ impl Panel {
         if self.hovered.replace(id) == id {
             return;
         }
-        for r in self.rows.borrow().iter() {
-            if r.row == Row::Entity(id.unwrap_or(EntityId(u32::MAX))) {
-                let _ = r.el.set_attribute("data-hovered", "true");
-            } else {
-                let _ = r.el.remove_attribute("data-hovered");
-            }
+        for r in self.drawn.borrow().iter() {
+            r.show_hovered(id);
         }
     }
 
@@ -557,17 +618,12 @@ impl Panel {
         let select = with(create("select", "", ""), &[("data-field", field_name)]);
         let _ = select.append_child(&option("", "— None —", current.is_none()));
         let engine = self.viewer.engine();
-        for row in describe::outline(&engine) {
-            if let OutlineRow::Group {
-                id, name, depth, ..
-            } = row
-            {
-                if exclude.is_some_and(|x| engine.scene().is_within(id, x)) {
-                    continue;
-                }
-                let text = format!("{}{name}", "  ".repeat(depth));
-                let _ = select.append_child(&option(&id.0.to_string(), &text, current == Some(id)));
+        for (id, name, depth) in self.groups.borrow().iter() {
+            if exclude.is_some_and(|x| engine.scene().is_within(*id, x)) {
+                continue;
             }
+            let text = format!("{}{name}", "  ".repeat(*depth));
+            let _ = select.append_child(&option(&id.0.to_string(), &text, current == Some(*id)));
         }
         select
     }
@@ -674,22 +730,6 @@ impl Panel {
         }
         let add = with(create("select", "", ""), &[("data-field", "add-pred")]);
         let _ = add.append_child(&option("", "+ Installs after…", true));
-        // A link from something that installs after this one would close a cycle.
-        let later = dependents(scene.entities(), scene.groups(), id);
-        for other in scene.installation_order() {
-            if other.id == id || e.predecessor(other.id).is_some() || later.contains(&other.id) {
-                continue;
-            }
-            let group = other
-                .group
-                .and_then(|g| scene.group_label(g))
-                .map_or(String::new(), |g| format!("{g} › "));
-            let _ = add.append_child(&option(
-                &other.id.0.to_string(),
-                &format!("{group}{}", other.name),
-                false,
-            ));
-        }
         let _ = preds.append_child(&add);
         let _ = body.append_child(&field("After", &[&preds]));
 
@@ -846,6 +886,35 @@ impl Panel {
                 }
             }
             let _ = body.append_child(&dl);
+        }
+    }
+
+    /// List what the selected element could install after, as the menu for it is about to open. In
+    /// a building that is thousands of elements, too many to list with every selection.
+    fn list_predecessors(&self, menu: &Element) {
+        let engine = self.viewer.engine();
+        let scene = engine.scene();
+        let Some(e) = self.viewer.selection().and_then(|id| scene.get(id)) else {
+            return;
+        };
+        if menu.child_element_count() > 1 {
+            return;
+        }
+        // A link from something that installs after this one would close a cycle.
+        let later = dependents(scene.entities(), scene.groups(), e.id);
+        for other in scene.installation_order() {
+            if other.id == e.id || e.predecessor(other.id).is_some() || later.contains(&other.id) {
+                continue;
+            }
+            let group = other
+                .group
+                .and_then(|g| scene.group_label(g))
+                .map_or(String::new(), |g| format!("{g} › "));
+            let _ = menu.append_child(&option(
+                &other.id.0.to_string(),
+                &format!("{group}{}", other.name),
+                false,
+            ));
         }
     }
 
@@ -1609,7 +1678,20 @@ impl Panel {
                 },
             ));
         }
+        {
+            let p = self.clone();
+            out.push(Listener::new(list, "scroll", None, move |_| p.scrolled()));
+        }
         let detail: HtmlElement = el("entity-detail");
+        // A mouse opens a menu before it has the focus; the keyboard only after.
+        for event in ["pointerdown", "focusin"] {
+            let p = self.clone();
+            out.push(Listener::new(detail.as_ref(), event, None, move |e| {
+                if let Some(menu) = target_closest(&e, "[data-field=add-pred]") {
+                    p.list_predecessors(&menu);
+                }
+            }));
+        }
         {
             let p = self.clone();
             out.push(Listener::new(detail.as_ref(), "change", None, move |e| {

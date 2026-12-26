@@ -608,6 +608,8 @@ impl Page {
             .find(By::Css("#entity-detail [data-field=add-pred]"))
             .await
             .unwrap();
+        // The menu is filled as it is about to open.
+        picker.focus().await.unwrap();
         thirtyfour::components::SelectElement::new(&picker)
             .await
             .unwrap()

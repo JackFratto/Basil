@@ -631,16 +631,19 @@ pub async fn run() -> Result<(), String> {
     {
         // The windows float over the view: whenever one opens, closes or is resized, tell the
         // engine what they cover (framing fits the rest) and keep the details card clear.
-        let v = viewer.clone();
+        let (v, panel) = (viewer.clone(), panel.clone());
+        let list = panel.list.clone();
         let changed = Closure::<dyn FnMut(js_sys::Array)>::new(move |_: js_sys::Array| {
             sync_insets(&v);
             sync_details(&v);
+            panel.scrolled();
         });
         if let Ok(observer) = web_sys::ResizeObserver::new(changed.as_ref().unchecked_ref()) {
             for window in floating() {
                 observer.observe(&window);
             }
             observer.observe(viewer.canvas());
+            observer.observe(&list);
         }
         // For the page's lifetime, like the windows it watches.
         changed.forget();

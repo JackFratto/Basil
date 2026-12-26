@@ -370,9 +370,11 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 /* Entities panel */
 .list-tools { display: flex; align-items: center; gap: 8px; padding: 6px 10px 2px; font-size: 11px; color: var(--muted); }
 .list-tools select { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; }
-.entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 0; }
-/* The browser skips the rows that are scrolled out of view: a building has thousands. */
-.entity-list li { --depth: 0; content-visibility: auto; contain-intrinsic-height: auto 25.4px; }
+/* Only the rows in view are in the page. panel.rs sets their height and the room for the rest. */
+.entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; overflow-anchor: none; flex: 1; min-height: 0; }
+.entity-list::before, .entity-list::after { content: ""; display: block; height: var(--above); }
+.entity-list::after { height: var(--below); }
+.entity-list li { --depth: 0; height: var(--row); }
 .entity-list li[data-id] { display: flex; align-items: stretch; }
 .entity-list li > button.row {
   all: unset; box-sizing: border-box; width: 100%; cursor: pointer;
@@ -380,7 +382,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
   padding: 4px 14px 4px calc(14px + var(--depth) * 14px); font-size: 12px; border-left: 2px solid transparent;
 }
 /* Group rows: caret, name, element count, total cost. Drop elements or groups on them. */
-.entity-list li.group { display: flex; align-items: stretch; margin-top: 2px; }
+.entity-list li.group { display: flex; align-items: stretch; }
 .entity-list li.group .caret {
   all: unset; cursor: pointer; width: 16px; text-align: center; color: var(--muted); font-size: 10px;
   padding-left: calc(8px + var(--depth) * 14px);
