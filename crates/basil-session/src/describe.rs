@@ -13,6 +13,20 @@ pub fn date(t: Timestamp) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// The midnight (UTC) that starts a day written `YYYY-MM-DD`, if there is such a day.
+pub fn parse_date(s: &str) -> Option<Timestamp> {
+    let mut parts = s.trim().splitn(3, '-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let days = days_from_civil(y.into(), m, d);
+    // February 30 would be a day in March.
+    (civil_from_days(days) == (y.into(), m, d)).then_some(Timestamp(days * 86_400))
+}
+
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
 pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -507,6 +521,10 @@ mod tests {
             assert_eq!(days_from_civil(y, m, d), days);
         }
         assert_eq!(days_from_civil(2027, 3, 1) * 86_400, 1_803_859_200);
+        assert_eq!(parse_date("2027-03-01"), Some(Timestamp(1_803_859_200)));
+        for no_day in ["2027-02-30", "2027-13-01", "2027-03", "March 1", ""] {
+            assert_eq!(parse_date(no_day), None, "{no_day}");
+        }
     }
 
     #[test]

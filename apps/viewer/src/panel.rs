@@ -3,8 +3,8 @@
 //! edit goes through the session, so it is undoable.
 
 use crate::ui::{
-    append, create, data_u32, date_value, document, el, hex, html, on_click, parse_date, parse_hex,
-    report, set_pressed, set_text, target_closest, with,
+    append, create, data_u32, date_value, document, el, hex, html, on_click, parse_hex, report,
+    set_pressed, set_text, target_closest, with,
 };
 use basil_core::props;
 use basil_core::schedule::{DAY, DEFAULT_LAG, dependents, groups_after};
@@ -1161,12 +1161,12 @@ impl Panel {
                 let g = value.parse().ok().map(GroupId);
                 self.regroup(|s| s.move_to_group(&[id], g))
             }
-            ("start", Some(id), _) => match parse_date(&value) {
+            ("start", Some(id), _) => match describe::parse_date(&value) {
                 Some(t) => v.update(|s| s.set_install_date(id, t)),
                 None => self.set_lifespan(id, |l| Lifespan { start: None, ..l }),
             },
             ("end", Some(id), _) => {
-                let end = parse_date(&value);
+                let end = describe::parse_date(&value);
                 self.set_lifespan(id, |l| Lifespan { end, ..l })
             }
             ("size", Some(id), _) => {

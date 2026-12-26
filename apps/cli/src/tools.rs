@@ -1,0 +1,280 @@
+//! What an agent can call. Each tool opens the file it is given, so nothing is kept between calls,
+//! and changes the project only through the session's actions, as a person does (ADR 0007).
+
+use basil_core::schedule::DAY;
+use basil_core::{Entity, GroupId, Scene, Timestamp};
+use basil_session::describe::{date, parse_date};
+use basil_session::phase::{SequenceOrder, lag_text, sequenced};
+use basil_session::{Action, Session, import, project};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Where the tools may read and write.
+pub struct Folder(PathBuf);
+
+impl Folder {
+    pub fn new(path: &Path) -> std::io::Result<Folder> {
+        path.canonicalize().map(Folder)
+    }
+
+    /// The file `name`, if it is in the folder, links followed.
+    fn find(&self, name: &str) -> Result<PathBuf, String> {
+        let path = self.0.join(name).canonicalize();
+        let path = path.map_err(|e| format!("can't open {name:?}: {e}"))?;
+        if !path.starts_with(&self.0) {
+            return Err(format!("{name:?} is outside the folder Basil was given"));
+        }
+        Ok(path)
+    }
+}
+
+/// The tools, as MCP describes them.
+pub fn list() -> Value {
+    let file = json!({
+        "type": "string",
+        "description": "A building model (.ifc) or Basil project (.json), relative to the folder.",
+    });
+    json!([
+        {
+            "name": "outline",
+            "title": "Outline a building",
+            "description": "List the groups in a model, such as its site, buildings and storeys: \
+                what each is inside, how many elements it holds at any depth, when the first and \
+                last of them install, and which groups it installs after. Elements with no install \
+                date are already there. An .ifc has no dates, so all of it shows as installed \
+                today until it is sequenced.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"file": file},
+                "required": ["file"],
+                "additionalProperties": false,
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        },
+        {
+            "name": "sequence",
+            "title": "Sequence a building",
+            "description": "Install the groups inside a group one after another, such as a \
+                building's storeys from the lowest up: each starts the given days after the last \
+                install in the one before. Its elements keep their spacing, and what is already \
+                there stays. Returns the order and dates. Without saveAs nothing is written, so \
+                try it first. With saveAs the result becomes a new project; the file it came from \
+                never changes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": file,
+                    "group": {
+                        "type": "integer",
+                        "description": "The id, from outline, of the group whose own groups to \
+                            sequence. Leave it out for the whole project.",
+                    },
+                    "startDate": {
+                        "type": "string",
+                        "description": "The day an .ifc's first group installs, as YYYY-MM-DD. \
+                            Give it: the default is today in UTC, which can be a day off where \
+                            the person is. A project already has its dates, so leave it out.",
+                    },
+                    "daysBetween": {
+                        "type": "integer", "minimum": 0, "maximum": u16::MAX, "default": 1,
+                    },
+                    "order": {
+                        "type": "string",
+                        "enum": [SequenceOrder::Height, SequenceOrder::Listed],
+                        "default": SequenceOrder::Height,
+                        "description": "height: the lowest first. listed: by what installs first \
+                            now, which suits groups by trade.",
+                    },
+                    "saveAs": {
+                        "type": "string",
+                        "description": "The name of a new .json file, put beside the one it came \
+                            from.",
+                    },
+                },
+                "required": ["file"],
+                "additionalProperties": false,
+            },
+            "annotations": {
+                "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false,
+            },
+        },
+    ])
+}
+
+/// Run a tool: what it found or what went wrong, both for the agent to read. `None` if there is no
+/// tool with that name.
+pub fn call(folder: &Folder, name: &str, arguments: &Value) -> Option<Result<Value, String>> {
+    match name {
+        "outline" => Some(parse(arguments).and_then(|asked| outline(folder, &asked))),
+        "sequence" => Some(parse(arguments).and_then(|asked| sequence(folder, &asked))),
+        _ => None,
+    }
+}
+
+fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, String> {
+    T::deserialize(arguments).map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Outline {
+    file: String,
+}
+
+fn outline(folder: &Folder, asked: &Outline) -> Result<Value, String> {
+    let (session, notes) = open(&folder.find(&asked.file)?, None)?;
+    let scene = session.engine().scene();
+    let groups: Vec<Value> = scene
+        .groups()
+        .iter()
+        .map(|g| {
+            let after = g.predecessors.iter();
+            let mut row = holding(scene.members(g.id));
+            row["id"] = json!(g.id);
+            row["name"] = json!(g.name);
+            row["inside"] = json!(g.parent);
+            row["elevation"] = json!(g.elevation);
+            row["after"] = after
+                .map(|p| json!({"group": p.id, "wait": lag_text(p.lag)}))
+                .collect();
+            row
+        })
+        .collect();
+    let mut found = holding(scene.entities().iter());
+    found["groups"] = json!(groups);
+    if let Some(notes) = notes {
+        found["import"] = json!(notes);
+    }
+    Ok(found)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Sequence {
+    file: String,
+    group: Option<GroupId>,
+    start_date: Option<String>,
+    #[serde(default = "one")]
+    days_between: u16,
+    #[serde(default)]
+    order: SequenceOrder,
+    save_as: Option<String>,
+}
+
+fn one() -> u16 {
+    1
+}
+
+fn sequence(folder: &Folder, asked: &Sequence) -> Result<Value, String> {
+    let from = folder.find(&asked.file)?;
+    let to = asked.save_as.as_deref().map(|name| beside(&from, name));
+    let to = to.transpose()?;
+    let start = asked.start_date.as_deref().map(|day| {
+        parse_date(day).ok_or_else(|| format!("startDate is a day as YYYY-MM-DD, not {day:?}"))
+    });
+    let (mut session, _) = open(&from, start.transpose()?)?;
+    let scene = session.engine().scene();
+    if let Some(id) = asked.group.filter(|id| scene.group(*id).is_none()) {
+        return Err(format!("there is no group with id {}", id.0));
+    }
+    let (lag, order) = (i64::from(asked.days_between) * DAY, asked.order);
+    let plan = sequenced(scene, asked.group, lag, order).map_err(|e| e.to_string())?;
+    let action = Action::Sequence {
+        group: asked.group,
+        lag,
+        order,
+    };
+    session.perform(&action).map_err(|e| e.to_string())?;
+
+    let row = |scene: &Scene, id: &GroupId| {
+        let mut row = holding(scene.members(*id));
+        row["id"] = json!(id);
+        row["name"] = json!(scene.group(*id).map(|g| &g.name));
+        row
+    };
+    let scene = session.engine().scene();
+    let order: Vec<Value> = plan.groups.iter().map(|id| row(scene, id)).collect();
+    if let Some(to) = &to {
+        let bytes = project::save(&session).map_err(|e| e.to_string())?;
+        create(to, &bytes)?;
+    }
+    Ok(json!({"order": order, "saved": asked.save_as}))
+}
+
+/// How many elements there are, how many of them are already there, and when the first and last
+/// of the rest install.
+fn holding<'a>(elements: impl Iterator<Item = &'a Entity>) -> Value {
+    let starts: Vec<Option<Timestamp>> = elements.map(|e| e.lifespan.start).collect();
+    let dated = || starts.iter().flatten().copied();
+    json!({
+        "elements": starts.len(),
+        "alreadyThere": starts.len() - dated().count(),
+        "first": dated().min().map(date),
+        "last": dated().max().map(date),
+    })
+}
+
+/// The project in a file, and what became of the parts in it if another tool wrote it. Those
+/// install on `start`, or today.
+fn open(path: &Path, start: Option<Timestamp>) -> Result<(Session, Option<String>), String> {
+    let is = |kind: &str| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(kind))
+    };
+    let read = || std::fs::read(path).map_err(|e| format!("can't open it: {e}"));
+    if is("ifc") {
+        let start = start.unwrap_or_else(today);
+        let model = basil_ifc::import(&read()?, start).map_err(|e| e.to_string())?;
+        let notes = import::summary(&model);
+        let session = import::project(model).map_err(|e| e.to_string())?;
+        return Ok((session, Some(notes)));
+    }
+    if is("json") {
+        if start.is_some() {
+            return Err("startDate is for an .ifc: a project already has its dates".into());
+        }
+        return Ok((project::load(&read()?)?, None));
+    }
+    Err("Basil opens .ifc and .json files".into())
+}
+
+/// The day it is in UTC. The standard library doesn't know where the person is.
+fn today() -> Timestamp {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |t| t.as_secs() as i64);
+    Timestamp(now - now % DAY)
+}
+
+/// The file `name` in the same folder as `from`.
+fn beside(from: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut parts = Path::new(name).components();
+    // A colon would write into another file on Windows.
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.contains([':', '/', '\\']);
+    let to = from.with_file_name(name);
+    if !plain || to.extension().is_none_or(|e| e != "json") {
+        return Err("saveAs is the name of a .json file, with no folder".into());
+    }
+    Ok(to)
+}
+
+/// Write a file that doesn't exist yet.
+fn create(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut file = std::fs::File::create_new(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            "saveAs names a file that exists. Choose another name".into()
+        }
+        _ => format!("can't save it: {e}"),
+    })?;
+    file.write_all(bytes).map_err(|e| {
+        // Half a project is no use to anyone.
+        let _ = std::fs::remove_file(path);
+        format!("can't save it: {e}")
+    })
+}

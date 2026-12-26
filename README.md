@@ -11,6 +11,7 @@ apps/desktop (native, gpui)  ─────── window, native input, embedde
                                                                                            └► crates/basil-core   (pure Rust: camera, input, 4D scene, engine)
 crates/basil-conformance ─► basil-core   (the migration contract: invariants + fixtures)
 crates/basil-sample      ─  the demo 4D project (shared by both apps and tests)
+apps/cli (native, `basil mcp`) ─► basil-session, basil-ifc  (functions for coding agents)
 xtask (cargo xtask) ─ project automation
 ```
 
@@ -194,6 +195,21 @@ move a bend and accept once. **Back** leaves the original suggestion available.
 **Decline** keeps the warning and the current path. If no usable suggestion
 arrives, **Ask again** requests another for that break. Undo restores the previous
 route. Disconnect before handing the viewer to another person.
+
+### Let your agent sequence a building
+
+Claude Code, Codex and other agents that speak [MCP](https://modelcontextprotocol.io) can work on
+the models in a folder, without the viewer. Build Basil's functions once and add them:
+
+```sh
+cargo build --release -p basil-cli
+claude mcp add basil -- /path/to/Basil/target/release/basil mcp /path/to/models
+```
+
+Then ask: "Sequence house.ifc storey by storey from March 1, two days apart". The agent can
+outline an IFC file or a saved project, try a sequence, and save it as a new project beside the
+original. It can't change a file that exists or reach outside the folder. Open the new project
+with **File** to check it.
 
 ### Check the café connections in Rust
 
@@ -638,6 +654,7 @@ crates/basil-sample          the demo project: nested groups, install logic, sch
 crates/basil-web             WebViewer: a Session on a canvas + DOM input + resize + on-demand rAF loop (web-sys)
 crates/basil-wasm            generated JS bindings (BasilEngine, Viewer) + types.d.ts + in-browser tests
 apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline, IFC worker + WebDriver tests
+apps/cli                     `basil mcp`: outline and sequence model files, for coding agents
 apps/desktop                 native demo (gpui, macOS; spike): the same Session with the viewport embedded
 xtask                        cargo xtask: setup, hooks, lint, docs-check, precommit, agent-hook, dev, desktop,
                              build, package, test, ci, bless

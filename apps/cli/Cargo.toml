@@ -1,0 +1,23 @@
+[package]
+name = "basil-cli"
+description = "Basil on the command line: `basil mcp` gives coding agents functions to call, over the Model Context Protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "basil"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+basil-core.workspace = true
+basil-ifc.workspace = true
+basil-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true

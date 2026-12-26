@@ -26,6 +26,10 @@ What already exists:
 
 ## Steps
 
+A first slice came with the [phase plan](phase-a-building.md): `apps/cli` serves two MCP tools,
+`outline` and `sequence`, that read files and write new ones. Their schemas are written by hand
+and it adds no dependency. It settles none of the questions below.
+
 1. Generate JSON Schemas for `Command` and `Action` from the Rust types, commit them, and check
    them for drift the way `types.d.ts` is checked. Test: a drift test like `docs_in_sync`.
 2. Add a headless native host, `apps/cli`, that runs a session: `basil run <fixture>` and

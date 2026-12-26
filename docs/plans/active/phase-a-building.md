@@ -166,6 +166,10 @@ Each is a commit that passes `cargo xtask lint` and its tests.
 8. **The whole workflow in Chrome** (PHASE-08), and the two timings in the goal. Screenshots in
    the pull request. Update the tech-debt row and the backlog.
 
+9. **Agents can sequence.** `basil mcp` in a new `apps/cli`: outline a file, try a sequence and
+   save it as a new project. Tests run the program and compare what it saves with the same action
+   in a session.
+
 ## Risks and open questions
 
 - **Needs approval:** group links change the wording of the SCH invariants, the project file

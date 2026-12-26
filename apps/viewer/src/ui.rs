@@ -107,16 +107,6 @@ pub fn date_value(t: Option<Timestamp>) -> String {
     t.map_or(String::new(), describe::date)
 }
 
-/// Parse `YYYY-MM-DD` (UTC midnight).
-pub fn parse_date(s: &str) -> Option<Timestamp> {
-    let mut parts = s.trim().splitn(3, '-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: u32 = parts.next()?.parse().ok()?;
-    let d: u32 = parts.next()?.parse().ok()?;
-    ((1..=12).contains(&m) && (1..=31).contains(&d))
-        .then(|| Timestamp(describe::days_from_civil(y, m, d) * 86_400))
-}
-
 // ------------------------------------------------------------------ resizable panels
 
 pub fn storage() -> Option<web_sys::Storage> {
