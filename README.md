@@ -196,6 +196,30 @@ move a bend and accept once. **Back** leaves the original suggestion available.
 arrives, **Ask again** requests another for that break. Undo restores the previous
 route. Disconnect before handing the viewer to another person.
 
+### Make phase drawings
+
+**Drawings** in the toolbar turns the project and its dates into a set of sheets: a cover with the
+program, a storyboard with every phase in 3D, and a sheet for each phase with its plans to scale.
+Nothing has to be drawn. Try it on **File › New from sample › Clinic renovation in phases**, or open
+[`?sample=clinic`](http://localhost:5173/?sample=clinic).
+
+- **What is what** follows from the dates. An element with no start date is existing. One that goes
+  in and stays is new. One that comes out is removed, or temporary if it also went in. Each has its
+  own line and hatch as well as a color, so a black and white print still reads.
+- **A sheet for each** phase, month or week. Months and weeks suit phases that overlap.
+- **Removal** can have sheets of its own, as demolition plans usually do. A phase that takes out and
+  puts in then has two: P-102A for what comes out and P-102B for the new work.
+- **Notes** on a phase are written on its sheet. An element's **Note**, in **Properties**, becomes a
+  numbered keynote on the plan. Both are part of the project, with undo, and so is the title block.
+- **Before you send them** lists what to look at: phases that overlap, new work that goes in before
+  what stands in its place comes out, temporary work that never does, work with no price.
+- **Paper** is A3, A2, A1, 11 × 17 or 24 × 36 in. The US sizes are in feet and inches.
+- **Download PDF** has the whole set. **DXF** has one sheet's plans at the model's coordinates in
+  meters, a layer for each type and status, to lay under your own drawing. **Quantities** is a
+  table of what goes in and comes out in each phase.
+
+The drawings show what the model has. They don't check a building code or an escape route.
+
 ### Let your agent sequence a building
 
 Claude Code, Codex and other agents that speak [MCP](https://modelcontextprotocol.io) can work on
@@ -210,6 +234,10 @@ Then ask: "Sequence house.ifc storey by storey from March 1, two days apart". Th
 outline an IFC file or a saved project, try a sequence, and save it as a new project beside the
 original. It can't change a file that exists or reach outside the folder. Open the new project
 with **File** to check it.
+
+It can make the phase drawings too: "Draw the phases of plan.json on 11 × 17 as a PDF". It gets back
+what is on each sheet and what to check, so it can answer "what goes in during phase 2, and what does
+it cost?" without a file.
 
 ### Check the café connections in Rust
 
@@ -654,7 +682,7 @@ crates/basil-sample          the demo project: nested groups, install logic, sch
 crates/basil-web             WebViewer: a Session on a canvas + DOM input + resize + on-demand rAF loop (web-sys)
 crates/basil-wasm            generated JS bindings (BasilEngine, Viewer) + types.d.ts + in-browser tests
 apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline, IFC worker + WebDriver tests
-apps/cli                     `basil mcp`: outline and sequence model files, for coding agents
+apps/cli                     `basil mcp`: outline, sequence and draw model files, for coding agents
 apps/desktop                 native demo (gpui, macOS; spike): the same Session with the viewport embedded
 xtask                        cargo xtask: setup, hooks, lint, docs-check, precommit, agent-hook, dev, desktop,
                              build, package, test, ci, bless
