@@ -16,7 +16,6 @@ graph TD
   SAVE02 --> SAVE07["SAVE-07 JavaScript API"]
   SAVE02 --> SITE02["SITE-02 Project location"]:::ext
   SAVE02 --> SHARE03["SHARE-03 Open from a link"]:::ext
-  SAVE02 --> AGENT04["AGENT-04 CLI outline"]:::ext
   classDef ext stroke-dasharray: 5 5
 ```
 

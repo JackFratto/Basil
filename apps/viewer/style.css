@@ -96,12 +96,18 @@ kbd { font: 11px ui-monospace, Menlo, monospace; color: var(--text); background:
   --w-right: var(--size-dock-right, 300px);
   --w-left: var(--size-dock-left, 38vw);
   --h-bottom: var(--size-dock-bottom, 34vh);
-  /* Where the uncovered view starts, from the left and right edges of the window. */
-  --view-left: var(--gap);
+  /* Where the uncovered view starts, from the left, right and bottom edges of the window. */
+  --view-left: calc(var(--w-left) + 2 * var(--gap));
   --view-right: calc(var(--w-right) + 2 * var(--gap));
+  --view-bottom: calc(var(--h-bottom) + 2 * var(--gap));
 }
-.layout:has(> #dock-left:not(.collapsed, .collapsing)) { --view-left: calc(var(--w-left) + 2 * var(--gap)); }
+/* Whenever anything in the page changes, Chrome checks each :has() again. So that it doesn't go
+   through a building's thousands of rows, these look only at children, without :not(), and what
+   they change in others goes through a variable. */
+.layout:has(> #dock-left:is(.collapsed, .collapsing)) { --view-left: var(--gap); }
 .layout:has(> #dock-right:is(.collapsed, .collapsing)) { --view-right: var(--gap); }
+/* Clear of the button on the edge that opens the bottom slot. */
+.layout:has(> #dock-bottom:is(.collapsed, .collapsing)) { --view-bottom: 28px; }
 /* No stacking context of its own: what floats in the view sits under the windows, except the
    display wheel (Z) and errors, which go over them. */
 .stage { position: absolute; inset: 0; background: var(--bg); }
@@ -244,11 +250,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 /* A file from another tool: how far it is read, then what became of its elements. */
 .reading {
   /* Clear of the button on the edge that opens the left slot. */
-  z-index: 5; left: calc(var(--view-left) + 18px); bottom: calc(var(--h-bottom) + 2 * var(--gap));
+  z-index: 5; left: calc(var(--view-left) + 18px); bottom: var(--view-bottom);
   width: min(320px, calc(100% - var(--view-left) - var(--view-right) - 18px)); max-height: 40vh; overflow-y: auto;
   display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 10px; font-size: 12px;
 }
-.layout:has(> #dock-bottom:is(.collapsed, .collapsing)) .reading { bottom: 28px; }
 .reading > progress, .reading > span, .reading > details { grid-column: 1 / -1; }
 .reading p { margin: 0; overflow-wrap: anywhere; }
 .reading progress { width: 100%; height: 6px; accent-color: #164d58; }
@@ -336,10 +341,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 #dock-bottom { left: var(--view-left); right: var(--view-right); bottom: var(--gap); height: var(--h-bottom); }
 /* Collapsed (or held collapsed while its edge is dragged shut): gone, its expand button shows. */
 .dock:is(.collapsed, .collapsing) { display: none; }
-.dock-head { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; flex: none; }
+.dock-head { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-bottom: 1px solid var(--head-line, var(--border)); white-space: nowrap; overflow: hidden; flex: none; }
 .dock-head h2 { margin: 0; font: 600 12px/1.45 var(--mono); letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; }
 .dock-kind { display: inline-flex; align-items: center; gap: 2px; padding: 3px 4px; border-color: transparent; background: none; color: inherit; }
-.dock-kind:hover, .dock-kind[aria-expanded="true"] { background: var(--wash); border-color: var(--border); }
+.dock-kind:hover, .dock-kind[aria-expanded="true"] { background: var(--head-wash, var(--wash)); border-color: var(--head-edge, var(--border)); }
 /* A small caret says the icon opens a menu. */
 .dock-kind::after { content: ""; width: 0; height: 0; border: 3px solid transparent; border-top: 3.5px solid currentColor; margin-top: 3px; opacity: 0.55; }
 .dock-kind svg, .expander svg, .dock-menu svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
@@ -370,9 +375,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 /* Entities panel */
 .list-tools { display: flex; align-items: center; gap: 8px; padding: 6px 10px 2px; font-size: 11px; color: var(--muted); }
 .list-tools select { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; }
-.entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 0; }
-/* The browser skips the rows that are scrolled out of view: a building has thousands. */
-.entity-list li { --depth: 0; content-visibility: auto; contain-intrinsic-height: auto 25.4px; }
+.entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; overflow-anchor: none; flex: 1; min-height: 0; }
+/* A building has thousands of rows. The browser skips the blocks of them that are out of view. */
+.entity-list .block { content-visibility: auto; }
+.entity-list li { --depth: 0; height: var(--row); }
 .entity-list li[data-id] { display: flex; align-items: stretch; }
 .entity-list li > button.row {
   all: unset; box-sizing: border-box; width: 100%; cursor: pointer;
@@ -380,7 +386,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
   padding: 4px 14px 4px calc(14px + var(--depth) * 14px); font-size: 12px; border-left: 2px solid transparent;
 }
 /* Group rows: caret, name, element count, total cost. Drop elements or groups on them. */
-.entity-list li.group { display: flex; align-items: stretch; margin-top: 2px; }
+.entity-list li.group { display: flex; align-items: stretch; }
 .entity-list li.group .caret {
   all: unset; cursor: pointer; width: 16px; text-align: center; color: var(--muted); font-size: 10px;
   padding-left: calc(8px + var(--depth) * 14px);
@@ -469,9 +475,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 #split-detail:has(+ .detail[hidden]) { display: none; }
 
 /* Blackprint: the selected group's sheet, drawn white on black; its slot goes dark with it. */
-.dock:has(#blackprint) { background: rgba(16, 17, 19, 0.96); color: #eceef1; border-color: rgba(236, 238, 241, 0.14); }
-.dock:has(#blackprint) .dock-head { border-bottom-color: rgba(236, 238, 241, 0.16); }
-.dock:has(#blackprint) .dock-kind:hover, .dock:has(#blackprint) .dock-kind[aria-expanded="true"] { background: rgba(236, 238, 241, 0.1); border-color: rgba(236, 238, 241, 0.22); }
+.dock:has(> .dock-body > #blackprint) {
+  background: rgba(16, 17, 19, 0.96); color: #eceef1; border-color: rgba(236, 238, 241, 0.14);
+  --head-line: rgba(236, 238, 241, 0.16); --head-wash: rgba(236, 238, 241, 0.1); --head-edge: rgba(236, 238, 241, 0.22);
+}
 .blueprint-caption { padding: 6px 12px 0; font-size: 12px; color: #9ea4ad; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .blueprint-caption:empty { display: none; }
 .blueprint-empty { color: #9ea4ad; font-size: 12px; }
@@ -598,7 +605,7 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 @media (max-width: 720px) {
   /* Narrow: the right slot is a sheet along the bottom, the bottom slot floats above it, and the
      left slot over the view above them. */
-  .layout, .layout:has(> #dock-left:not(.collapsed, .collapsing)) { --view-left: var(--gap); --view-right: var(--gap); }
+  .layout { --view-left: var(--gap); --view-right: var(--gap); }
   #dock-right { top: auto; left: var(--gap); width: auto; height: 40%; }
   #dock-bottom { bottom: calc(40% + 2 * var(--gap)); height: min(var(--h-bottom), 30%); }
   .layout:has(> #dock-right:is(.collapsed, .collapsing)) > #dock-bottom { bottom: var(--gap); }

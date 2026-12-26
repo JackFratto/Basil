@@ -27,8 +27,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   review)
 - [Axonometric views](active/axonometric-views.md): parallel projections for drawing the
   building in its context (approved; implemented, awaiting review)
-- [Agent command surface](active/agent-command-surface.md): let any model drive Basil through
-  its commands (draft)
+- [Agent command surface](active/agent-command-surface.md): an agent works on the project you have
+  open, over MCP (approved)
 - [Dynamic panels](active/dynamic-panels.md): windows as slots that can show any panel, swapped
   from the header's icon, with sticky collapse and expand buttons (approved; implemented,
   awaiting review)

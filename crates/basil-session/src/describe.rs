@@ -450,7 +450,7 @@ pub fn details(engine: &Engine, id: EntityId) -> Option<Details> {
             row(&label(key), property(v));
         }
     }
-    for (key, v) in &e.properties {
+    for (key, v) in &*e.properties {
         if !conventional.contains(&key.as_str()) {
             row(&label(key), property(v));
         }

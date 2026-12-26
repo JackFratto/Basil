@@ -45,8 +45,8 @@ pub use manipulator::{Edit, Handle, Manipulator, Tool};
 pub use mesh::{Mesh, MeshData, MeshError};
 pub use scene::{
     Appearance, Attachment, BrokenConnection, Entity, EntityId, EntityPatch, Geometry, Group,
-    GroupId, GroupLink, Pose, Predecessor, PropertyValue, Route, RouteEnd, RouteSide, Scene,
-    System, props,
+    GroupId, GroupLink, Pose, Predecessor, Properties, PropertyValue, Route, RouteEnd, RouteSide,
+    Scene, System, props,
 };
 pub use shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 pub use terrain::Terrain;

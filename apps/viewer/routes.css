@@ -22,10 +22,9 @@
 /* Asking in words, and the options that come back: a bar above the bottom slot. */
 #design {
   z-index: 4; left: var(--view-left); right: var(--view-right);
-  bottom: calc(var(--h-bottom) + 2 * var(--gap));
+  bottom: var(--view-bottom);
   max-width: 720px; margin-inline: auto; display: grid; gap: 6px; font-size: 12px;
 }
-.layout:has(> #dock-bottom:is(.collapsed, .collapsing)) #design { bottom: 28px; }
 #design[hidden], #design [hidden] { display: none; }
 #design p { margin: 0; color: #42535a; overflow-wrap: anywhere; }
 #design p:empty { display: none; }

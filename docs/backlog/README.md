@@ -207,12 +207,12 @@ sets it to `Done`.
 | [PHASE-06](phase.md) | Decide whether 1.0 needs durations and start-to-start links | needs-decision | S | USR-01 | Todo |
 | [PHASE-07](phase.md#phase-07-decide-how-to-link-storeys-at-building-scale) | Decide how to link storeys at building scale | needs-decision | S | none | Done |
 | [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome) | Replay a saved IFC sequence in Chrome | agent-ready | S | IFC-07, PHASE-04, SAVE-03, SAVE-04 | Done |
-| [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Todo |
-| [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Todo |
-| [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Todo |
-| [AGENT-04](agent.md) | Print a project's outline from the command line | agent-ready | S | AGENT-03, SAVE-02 | Todo |
-| [AGENT-05](agent.md) | Serve read-only MCP tools | agent-ready | M | AGENT-02, AGENT-04 | Todo |
-| [AGENT-06](agent.md) | Let MCP clients edit with undo | agent-ready | M | AGENT-05, PHASE-03 | Todo |
+| [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Done (#31) |
+| [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Dropped |
+| [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Dropped |
+| [AGENT-04](agent.md) | Print a project's outline from the command line | agent-ready | S | AGENT-03, SAVE-02 | Dropped |
+| [AGENT-05](agent.md) | Let an agent look at the open project | agent-ready | M | AGENT-01 | Todo |
+| [AGENT-06](agent.md) | Let an agent propose changes to the open project | agent-ready | M | AGENT-05, PHASE-03 | Todo |
 | [AGENT-07](agent.md) | Decide how a change records that a model made it | needs-decision | S | AGENT-01 | Todo |
 | [AGENT-08](agent.md) | Measure whether a model can phase a real building | needs-plan | S | AGENT-06, IFC-06 | Todo |
 | [SHARE-01](share.md) | Refuse edits in a read-only session | agent-ready | S | none | Todo |

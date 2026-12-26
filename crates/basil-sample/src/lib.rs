@@ -159,7 +159,7 @@ impl Builder {
                 start: Some(Timestamp(start)),
                 end: end.map(Timestamp),
             },
-            properties: spec.properties(),
+            properties: spec.properties().into(),
             appearance: spec.appearance,
             group: self.group,
             ..Entity::boxed(

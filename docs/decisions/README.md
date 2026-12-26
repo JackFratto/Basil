@@ -20,7 +20,7 @@ convention, a protocol, a rule that `cargo xtask lint` or the invariants enforce
 | [0004](0004-z-up-meters-utc-seconds.md) | Z-up, meters, UTC seconds | Accepted |
 | [0005](0005-everything-in-rust.md) | Everything is Rust | Accepted |
 | [0006](0006-one-lint-gate.md) | One lint gate for people and agents | Accepted |
-| [0007](0007-ai-acts-through-commands.md) | AI acts through commands; models are pluggable | Proposed |
+| [0007](0007-ai-acts-through-commands.md) | AI acts through commands; models are pluggable | Accepted |
 | [0008](0008-goal-in-the-repo-tasks-in-issues.md) | The goal in the repository, the tasks in issues | Proposed |
 | [0009](0009-read-ifc-with-ifc-lite.md) | Read IFC with ifc-lite | Accepted |
 | [0010](0010-keep-routes-on-runs.md) | Keep service routes on their runs | Proposed |

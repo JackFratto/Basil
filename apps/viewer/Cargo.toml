@@ -53,6 +53,7 @@ web-sys = { workspace = true, features = [
   "ResizeObserver",
   "ResizeObserverEntry",
   "KeyboardEvent",
+  "IdleDeadline",
   "MediaQueryList",
   "Text",
   "ScrollIntoViewOptions",
