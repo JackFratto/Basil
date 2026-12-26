@@ -57,8 +57,8 @@ fn homes(scene: &Scene, groups: &[GroupId]) -> Vec<Option<usize>> {
     scene.entities().iter().map(home).collect()
 }
 
-/// The groups to sequence in `parent` (or at the top): its own that hold something, or, while
-/// there is only one, such as a site's one building, the ones in that. With each entity's.
+/// The groups to sequence in `parent` (or at the top): its own that hold something to install, or,
+/// while there is only one, such as a site's one building, the ones in that. With each entity's.
 fn stages(
     scene: &Scene,
     mut parent: Option<GroupId>,
@@ -67,8 +67,11 @@ fn stages(
         let own = scene.groups().iter().filter(|g| g.parent == parent);
         let mut own: Vec<GroupId> = own.map(|g| g.id).collect();
         let mut used = vec![false; own.len()];
-        for home in homes(scene, &own).into_iter().flatten() {
-            used[home] = true;
+        // What has no date is already there.
+        for (e, home) in scene.entities().iter().zip(homes(scene, &own)) {
+            if let Some(home) = home.filter(|_| e.lifespan.start.is_some()) {
+                used[home] = true;
+            }
         }
         let mut used = used.into_iter();
         own.retain(|_| used.next() == Some(true));
@@ -129,7 +132,7 @@ pub fn sequenced(
         return Err(invalid("the days between can't be negative"));
     }
     let (stages, homes) = stages(scene, parent)
-        .ok_or_else(|| invalid("a sequence needs two groups or more with elements in them"))?;
+        .ok_or_else(|| invalid("a sequence needs two groups or more with elements to install"))?;
     let mut places: Vec<usize> = (0..stages.len()).collect();
     match order {
         SequenceOrder::Height => {

@@ -428,7 +428,8 @@ invariants), so imports, scripts and plugins can't break it either.
 **Sequencing a building.** Select a group that holds others, such as an imported building, and
 press **Sequence**: its groups install one after another, lowest first, a day apart unless you
 type another number. That is one link per pair of neighboring groups, whatever they hold
-([ADR 0015](docs/decisions/0015-link-groups.md)), and one undo takes it back. A group's
+([ADR 0015](docs/decisions/0015-link-groups.md)), and one undo takes it back. Elements with no
+install date are already there, and stay so. A group's
 **After** list shows its links, with a lag you can edit. In the sequence editor a linked group
 has a bar, from its first install to its last: drag its ● onto another bar to link them, and
 click its arrow to close it or show what is in it. Projects of more than 200 elements open

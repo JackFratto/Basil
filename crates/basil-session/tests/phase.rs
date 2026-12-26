@@ -69,6 +69,29 @@ fn days(s: &Session) -> Vec<i64> {
     starts.map(|e| e.lifespan.start.unwrap().0 / DAY).collect()
 }
 
+/// Renovating it: work in the lower storey, on what stands there and in the upper one.
+fn renovation() -> Session {
+    let existing = |id, group, z| Entity {
+        lifespan: Lifespan::default(),
+        ..element(id, group, z, 0)
+    };
+    session(
+        vec![
+            group(1, "Building", None),
+            group(2, "Lower", Some(1)),
+            group(3, "Middle", Some(1)),
+            group(4, "Upper", Some(1)),
+        ],
+        vec![
+            existing(1, 2, 0.0),
+            element(2, 2, 0.0, 0),
+            existing(3, 3, 3.0),
+            existing(4, 4, 6.0),
+            element(5, 4, 6.0, 0),
+        ],
+    )
+}
+
 fn sequence(s: &mut Session, days: i64) -> Result<(), String> {
     s.perform(&Action::Sequence {
         group: Some(GroupId(1)),
@@ -114,6 +137,39 @@ fn storeys_go_up_one_after_another_and_one_undo_puts_it_back() {
     sequence(&mut s, 1).unwrap();
     s.undo().unwrap();
     assert_eq!(s.engine().scene(), &before);
+}
+
+/// What has no install date is already there. It stays, and a storey of nothing else has no turn.
+#[test]
+fn existing_work_gets_no_date() {
+    let starts = |s: &Session| -> Vec<Option<i64>> {
+        let entities = s.engine().scene().entities().iter();
+        let start = |e: &Entity| e.lifespan.start.map(|t| t.0 / DAY);
+        entities.map(start).collect()
+    };
+    let mut s = renovation();
+    sequence(&mut s, 1).unwrap();
+    assert_eq!(starts(&s), [None, Some(0), None, None, Some(1)]);
+    assert!(links(&s, 3).is_empty());
+    assert_eq!(links(&s, 4)[0].id, GroupId(2));
+    // Nor does moving it to another storey date it.
+    s.move_to_group(&[EntityId(3)], Some(GroupId(4))).unwrap();
+    assert_eq!(starts(&s)[2], None);
+
+    // New work below can hang from what is there above.
+    let mut s = renovation();
+    let (from, to) = (EntityId(4), EntityId(2));
+    let lag = Some(DAY);
+    s.dispatch(&Command::Link { from, to, lag }).unwrap();
+    sequence(&mut s, 1).unwrap();
+    assert_eq!(starts(&s), [None, Some(0), None, None, Some(1)]);
+
+    // Only one storey has work in it.
+    let mut s = renovation();
+    let ids = vec![EntityId(5)];
+    s.dispatch(&Command::RemoveEntities { ids }).unwrap();
+    let refused = sequence(&mut s, 1).unwrap_err();
+    assert!(refused.contains("two groups"), "{refused}");
 }
 
 #[test]

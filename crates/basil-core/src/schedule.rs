@@ -4,7 +4,7 @@
 //! downstream. A pushed entity keeps its duration (a removal date moves with it).
 //!
 //! A group can install after another group too: everything in it then installs after everything in
-//! the other ([`GroupLink`]).
+//! the other ([`GroupLink`]). What has no start date is already there, so it waits for no group.
 
 use crate::scene::{Entity, EntityId, Group, GroupId, GroupLink, install_key};
 use crate::time::Timestamp;
@@ -28,8 +28,9 @@ pub fn earliest_start(
 }
 
 /// What must come before what: a node per entity and, if any group has a link, two per group.
-/// A group's start comes before everything in it and its finish after, so one link from finish
-/// to start holds back a whole group (ADR 0015). Built from the scene when needed, never saved.
+/// A group's start comes before everything installed in it and its finish after, so one link from
+/// finish to start holds back a whole group (ADR 0015). Built from the scene when needed, never
+/// saved.
 struct Network {
     entities: usize,
     /// For each node, what comes after it, and how many seconds later at least.
@@ -56,9 +57,12 @@ impl Network {
                 .zip(0..)
                 .map(|(g, i)| (g.id, (n + 2 * i, n + 2 * i + 1)))
                 .collect();
+            let installed = installed(entities, &after);
             for (i, e) in entities.iter().enumerate() {
                 if let Some(&(start, finish)) = e.group.and_then(|g| ends.get(&g)) {
-                    after[start].push((i, 0));
+                    if installed[i] {
+                        after[start].push((i, 0));
+                    }
                     after[i].push((finish, 0));
                 }
             }
@@ -122,6 +126,25 @@ impl Network {
     }
 }
 
+/// Which `entities` have a start date, or get one from a link of their own to one that has. The
+/// rest are already there. `after` holds the links between them.
+fn installed(entities: &[Entity], after: &[Vec<(usize, i64)>]) -> Vec<bool> {
+    let mut installed: Vec<bool> = entities
+        .iter()
+        .map(|e| e.lifespan.start.is_some())
+        .collect();
+    let mut stack: Vec<usize> = (0..entities.len()).filter(|&i| installed[i]).collect();
+    while let Some(i) = stack.pop() {
+        for &(to, _) in &after[i] {
+            if !installed[to] {
+                installed[to] = true;
+                stack.push(to);
+            }
+        }
+    }
+    installed
+}
+
 /// Indices of `entities` with every entity after what its links and its groups' links put before
 /// it, otherwise earliest start first (no start = existing), ties broken by id. `None` if the
 /// links form a cycle.
@@ -167,7 +190,7 @@ pub fn creates_cycle(entities: &[Entity], groups: &[Group], from: EntityId, to: 
 
 /// Push starts later where predecessors require it, an entity's own or its groups'. Returns the
 /// ids that moved, in dependency order. Entities whose dates already satisfy their predecessors
-/// are untouched. `None`, with nothing changed, if the links contain a cycle.
+/// are untouched, and one without a date gets one only from its own. `None`, with nothing changed, if the links contain a cycle.
 pub fn reschedule(entities: &mut [Entity], groups: &[Group]) -> Option<Vec<EntityId>> {
     let network = Network::new(entities, groups);
     let order = network.order(entities)?;
@@ -374,6 +397,26 @@ mod tests {
         assert_eq!(after, [2, 3, 4, 5].map(GroupId).into());
         let after = groups_after(&v, &groups[..1], GroupId(1));
         assert_eq!(after, [1].map(GroupId).into(), "with no links yet");
+    }
+
+    #[test]
+    fn what_is_already_there_waits_for_no_group() {
+        // In the second group: 2 is there, 3 follows it, and 4 follows new work.
+        let groups = [group(1, None, &[]), group(2, None, &[(1, 10)])];
+        let mut v = vec![
+            within(1, task(1, Some(100), &[(2, 0)])),
+            within(2, task(2, None, &[])),
+            within(2, task(3, None, &[(2, 5)])),
+            within(2, task(4, None, &[(1, 5)])),
+        ];
+        assert_eq!(reschedule(&mut v, &groups), Some(vec![EntityId(4)]));
+        assert_eq!(starts(&v), [Some(100), None, None, Some(110)]);
+        assert_eq!(reschedule(&mut v, &groups), Some(vec![]), "settled");
+        let order = topological_order(&v, &groups).unwrap();
+        assert_eq!(order, [1, 2, 0, 3], "what is there first");
+        // Installing it after all would have it wait for what stands on it.
+        v[1].lifespan.start = Some(Timestamp(0));
+        assert_eq!(reschedule(&mut v, &groups), None);
     }
 
     #[test]

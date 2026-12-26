@@ -77,7 +77,8 @@ least 1 day after the latest install date in Level 1.
 
 - Element links still work, and an element obeys both. The later date wins.
 - An empty group passes its own wait on, so deleting everything on Level 2 doesn't cut Level 3
-  loose from Level 1. Undated elements don't hold anything up, as today.
+  loose from Level 1. Undated elements are already there: they don't hold anything up, as today,
+  and wait for no group.
 - A loop through any mix of groups and elements is refused with a reason, and nothing changes. A
   group can't be linked to one inside it.
 - Moving an element into a linked group can push dates. The panel says how many moved.
@@ -106,7 +107,7 @@ the dates. The field is optional, so scenes without group links are unchanged.
 - **Order:** lowest first, by the median height of the undersides of each group's elements. One
   deep pile or tall shaft can't misplace a storey, and it works for imported, drawn and sample
   groups alike. Heights that match to the centimeter keep their listed order. **As listed** is
-  the other choice, for groups by trade. Empty groups are skipped.
+  the other choice, for groups by trade. Groups with nothing to install are skipped.
 - **Which groups:** the selected group's direct children. If it has only one, such as a site
   holding one building, use the first level below with two or more.
 - **Dates:** the first group stays. Each next group moves as a block, keeping its internal

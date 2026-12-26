@@ -198,9 +198,11 @@ fn finish(scene: &Scene, group: GroupId) -> Option<Timestamp> {
     members.chain(inside.filter_map(|g| wait(scene, g))).max()
 }
 
-/// The earliest start `e`'s links and its groups' allow.
-fn required(scene: &Scene, e: &Entity) -> Option<Timestamp> {
+/// The earliest start `e`'s links and its groups' allow, if it was to start at `wanted`. Without
+/// that or a link of its own to something dated it is already there, and waits for no group.
+fn required(scene: &Scene, e: &Entity, wanted: Option<Timestamp>) -> Option<Timestamp> {
     let own = earliest_start(e, |id| start(scene, id));
+    own.or(wanted)?;
     own.max(e.group.and_then(|g| wait(scene, g)))
 }
 
@@ -208,7 +210,7 @@ fn required(scene: &Scene, e: &Entity) -> Option<Timestamp> {
 /// earlier than the last of each group its own groups install after.
 fn logic_holds(scene: &Scene) -> R {
     for e in scene.entities() {
-        let required = required(scene, e);
+        let required = required(scene, e, e.lifespan.start);
         prop_assert!(e.lifespan.start >= required, "{e:?} before {required:?}");
     }
     for e in scene.entities() {
@@ -294,20 +296,20 @@ fn every_pair<M: CameraModel + Clone>(m: &M) {
                 .map(|_| e.scene().clone())
         };
         let plain = load(groups.clone(), elements.clone()).unwrap();
-        // An empty group passes its wait on, and has no element to link.
+        // A group with nothing to install passes its wait on, and has no element to link.
+        let installed = |g: GroupId| plain.members(g).any(|e| e.lifespan.start.is_some());
         let links: Vec<_> = links
             .into_iter()
             .map(|(a, b, lag)| (GroupId(a), GroupId(b), lag))
             .filter(|(a, b, _)| !plain.is_within(*a, *b) && !plain.is_within(*b, *a))
-            .filter(|(a, b, _)| [a, b].iter().all(|g| plain.members(**g).count() > 0))
+            .filter(|(a, b, _)| installed(*a) && installed(*b))
             .collect();
         let mut pairs = elements.clone();
         let mut linked = groups;
         for &(a, b, lag) in &links {
-            for e in pairs
-                .iter_mut()
-                .filter(|e| e.group.is_some_and(|g| plain.is_within(g, b)))
-            {
+            for e in pairs.iter_mut().filter(|e| {
+                e.lifespan.start.is_some() && e.group.is_some_and(|g| plain.is_within(g, b))
+            }) {
                 for from in plain.members(a) {
                     match e.predecessors.iter_mut().find(|p| p.id == from.id) {
                         Some(p) => p.lag = p.lag.max(lag),
@@ -345,8 +347,11 @@ pub fn sch_002<M: CameraModel + Clone>(m: &M) {
             if let (Op::Link(a, b, _), Err(_)) = (op, &r) {
                 let (a, b) = (EntityId(*a), EntityId(*b));
                 if a != b && before.get(a).is_some() && before.get(b).is_some() {
+                    // The link can also give `b` its first date, so that it waits for groups.
+                    let asked: Vec<Entity> = requested(before, op).into_values().collect();
                     prop_assert!(
-                        dependents(before.entities(), before.groups(), b).contains(&a),
+                        dependents(before.entities(), before.groups(), b).contains(&a)
+                            || topological_order(&asked, before.groups()).is_none(),
                         "{b:?} → {a:?} was rejected but closes no cycle"
                     );
                 }
@@ -379,7 +384,7 @@ pub fn sch_003<M: CameraModel + Clone>(m: &M) {
             let asked = requested(before, op);
             for e in after.entities() {
                 let wanted = asked[&e.id].lifespan.start;
-                let required = required(after, e);
+                let required = required(after, e, wanted);
                 let expected = match (wanted, required) {
                     (w, None) => w,
                     (None, r) => r,
@@ -455,7 +460,8 @@ pub fn sch_004<M: CameraModel + Clone>(m: &M) {
             for g in after.groups() {
                 for (p, e) in g.predecessors.iter().filter_map(|p| {
                     let last = after.members(p.id).map(|e| order[&e.id]).max();
-                    let first = after.members(g.id).map(|e| order[&e.id]).min();
+                    let dated = after.members(g.id).filter(|e| e.lifespan.start.is_some());
+                    let first = dated.map(|e| order[&e.id]).min();
                     last.zip(first)
                 }) {
                     prop_assert!(p < e, "all of {:?} after the groups before it", g.id);

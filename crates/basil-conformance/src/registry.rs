@@ -243,7 +243,7 @@ pub const INVARIANTS: &[Invariant] = &[
         "SCH-001",
         Engine,
         "sch_001_links_drive_dates",
-        "After any edit, every entity installs no earlier than each dated predecessor plus the link's lag, and everything in a group no earlier than the last of everything in each group it installs after, plus that link's lag: linking, unlinking, redating and regrouping push dates later as needed.",
+        "After any edit, every entity installs no earlier than each dated predecessor plus the link's lag, and everything with a date in a group no earlier than the last of everything in each group it installs after, plus that link's lag: linking, unlinking, redating and regrouping push dates later as needed.",
         "Install logic drives the 4D schedule, like a P6 or MS Project network: what must come first does."
     ),
     inv!(
@@ -257,14 +257,14 @@ pub const INVARIANTS: &[Invariant] = &[
         "SCH-003",
         Engine,
         "sch_003_rescheduling_is_minimal",
-        "Rescheduling is minimal: every start is exactly the later of the requested date and what its predecessors and its groups' require; nothing moves earlier or further than needed, and a pushed entity keeps its duration.",
-        "Automatic rescheduling must be predictable: it never invents slack or loses a removal date."
+        "Rescheduling is minimal: every start is exactly the later of the requested date and what its predecessors and its groups' require; nothing moves earlier or further than needed, a pushed entity keeps its duration, and one without a date is already there and gets a date only from a link of its own.",
+        "Automatic rescheduling must be predictable: it never invents slack, loses a removal date or turns existing work into new."
     ),
     inv!(
         "SCH-004",
         Engine,
         "sch_004_installation_order_follows_links",
-        "Installation order lists every entity after all of its predecessors, and after everything in the groups its own install after (then by date).",
+        "Installation order lists every entity after all of its predecessors, and every one with a date after everything in the groups its own install after (then by date).",
         "Placement numbers must agree with the logic, even for entities installed the same day."
     ),
     inv!(

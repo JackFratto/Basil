@@ -39,7 +39,8 @@ pub struct Group {
 }
 
 /// Install logic between groups: everything in the group carrying this, at any depth, installs
-/// at least `lag` seconds after the last of everything in group `id` (SCH-001).
+/// at least `lag` seconds after the last of everything in group `id` (SCH-001). What has no
+/// install date is already there, and stays so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct GroupLink {
     pub id: GroupId,

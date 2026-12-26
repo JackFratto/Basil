@@ -21,7 +21,9 @@ A group can install after other groups, each with a lag, as an element can after
 - Every element in the group, at any depth, installs at least the lag after the latest install
   date in the other group. An element obeys its own links too: the later date wins.
 - An empty group passes its own wait on, so emptying a storey doesn't cut the one above loose.
-  An undated element holds nothing up, as with element links.
+- An element with no install date is already there. It holds nothing up, as with element links, and
+  waits for no group: sequencing a renovation doesn't turn what stands there into new work. It gets
+  a date only from a person, or from a link of its own to something dated.
 - A loop through any mix of groups and elements is refused, whether it comes from a link, from
   moving an element or a group, or from a file. So is a link between a group and one inside it.
 - Removing a group removes its links, and no date moves.
