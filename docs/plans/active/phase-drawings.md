@@ -69,8 +69,9 @@ screen.
    for boxes and meshes alike. Test: an L-shaped wall cuts to an L with the right area.
 4. **Plans and axonometrics.** `drawings/{plan,axo}.rs`: floors found from where walls stand,
    line weights by status, the work area, keynotes, crane reach and room names. Test: DRW-002.
-5. **Sheets.** `drawings/sheet.rs`: cover, storyboard, and a sheet per phase with plans, picture,
-   quantities, notes, legend and title block, on metric or US paper and scales.
+5. **Sheets.** `drawings/sheet/`: cover, storyboard, and a sheet per phase with plans, picture,
+   quantities, notes, legend and title block, on metric or US paper and scales. Removal can have
+   sheets of its own. Test: each change is still counted once.
 6. **Files.** `drawings/{svg,pdf,dxf,table}.rs`. Test: each parses, and names from a file can't
    break out of any of them.
 7. **In the viewer.** A Drawings window: the sheets, a preview, the notes and title block, what
@@ -78,6 +79,10 @@ screen.
 8. **For agents.** A `drawings` tool in `basil mcp` writes the PDF and says what is on each
    sheet. Test: the tool writes a PDF and never replaces a file.
 9. **A renovation sample**, since the three-storey one has nothing existing or demolished.
+10. **What the architect already said.** An IFC file marks elements as existing, new, temporary or
+    to be demolished. Import keeps that as dates, Sequence moves a storey's removals with its new
+    work, and playback starts a day before the first removal, so it can be seen. Tests:
+    `a_renovation_says_what_is_there_and_what_comes_out`, `removals_move_with_their_storey`.
 
 ## Risks and open questions
 
@@ -86,8 +91,11 @@ screen.
 - **A phase is a group, and groups overlap in time.** Finishes on Level 1 go in while Level 2 is
   framed. The sheet then shows the other work as "also under way", and the checks say which phases
   overlap. Drawing by month avoids it.
-- **Demolition isn't in the install logic.** A link moves install dates, not removal dates. The
-  checks point out new work that goes in before what stands in its place comes out.
+- **Demolition isn't in the install logic.** Sequence moves it with its storey, but a link moves
+  install dates only, so a later delay leaves it behind. The checks point out new work that goes in
+  before what stands in its place comes out.
+- **Which tools write a status is known for one file only**, an ArchiCAD export. What Revit writes
+  for its phases hasn't been checked with a real export (PHASE-12).
 - **The PDF uses Helvetica**, which has the letters of Western Europe only. The checks say so when
   a name needs others. To reverse the choice, embed a font.
 - The roadmap leaves construction documents out of 1.0. These are phasing diagrams that can go in

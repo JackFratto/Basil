@@ -4,7 +4,7 @@
 #![expect(clippy::panic, reason = "a panic is a failed test")]
 
 use basil_core::{
-    Entity, Geometry, ImportedModel, Mesh, PropertyValue, Ray, Timestamp, Vec3, props,
+    Entity, Geometry, ImportedModel, Lifespan, Mesh, PropertyValue, Ray, Timestamp, Vec3, props,
 };
 use basil_ifc::{IfcError, import, import_with_progress};
 use glam::DQuat;
@@ -638,4 +638,64 @@ fn every_group_has_something_in_it() {
     let model = read(file.replace("#42,#46,", "#42,$,").as_bytes());
     assert_eq!(names(&model), ["Courtyard", "Studio", "Ground"]);
     assert_eq!(path(&model, &model.entities[0]), names(&model));
+}
+
+/// The standard's words for what a renovation does with an element, and those of `ArchiCAD`.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_renovation_says_what_is_there_and_what_comes_out() {
+    let (new, existing, removed) = (
+        Lifespan::from(INSTALLED),
+        Lifespan::default(),
+        Lifespan {
+            start: None,
+            end: Some(INSTALLED),
+        },
+    );
+    let standard = |value: &str| {
+        (
+            "Pset_WallCommon",
+            format!("IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('{value}')),$)"),
+        )
+    };
+    let archicad = |value: &str| {
+        (
+            "AC_Pset_RenovationAndPhasing",
+            format!("IFCPROPERTYSINGLEVALUE('Renovation Status',$,IFCLABEL('{value}'),$)"),
+        )
+    };
+    let other = (
+        "Approvals",
+        "IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('Existing'),$)".to_string(),
+    );
+    let cases = [
+        (standard("EXISTING"), existing),
+        (standard("DEMOLISH"), removed),
+        (standard("NEW"), new),
+        (standard("TEMPORARY"), new),
+        (standard("NOTKNOWN"), new),
+        (archicad("Existing"), existing),
+        (archicad("To Be Demolished"), removed),
+        (archicad("New"), new),
+        // Someone's own property of that name can mean anything.
+        (other, new),
+    ];
+    let mut more = String::new();
+    for (i, ((set, property), _)) in cases.iter().enumerate() {
+        let n = i + 1;
+        let _ = write!(
+            more,
+            "#{n}60={property};\n\
+             #{n}61=IFCPROPERTYSET('0Walls{n:013}400',$,'{set}',$,(#{n}60));\n\
+             #{n}62=IFCRELDEFINESBYPROPERTIES('0Walls{n:013}500',$,$,$,(#{n}28),#{n}61);\n",
+        );
+    }
+    let walls = repeated(cases.len() as u32);
+    let model = read(file_of(&walls, Placed::InTheWall, &more).as_bytes());
+    for (i, ((_, property), lifespan)) in cases.iter().enumerate() {
+        let wall = element(&model, &format!("Wall {}", i + 1));
+        assert_eq!(wall.lifespan, *lifespan, "{property}");
+        let temporary = text(wall, props::SYSTEM) == Some(props::systems::TEMPORARY);
+        assert_eq!(temporary, property.contains("TEMPORARY"), "{property}");
+    }
 }

@@ -68,8 +68,8 @@ pub fn list() -> Value {
             "title": "Sequence a building",
             "description": "Install the groups inside a group one after another, such as a \
                 building's storeys from the lowest up: each starts the given days after the last \
-                install in the one before. Its elements keep their spacing, and what is already \
-                there stays. Returns the order and dates. Without saveAs nothing is written, so \
+                install in the one before. Its elements keep their spacing. What is already \
+                there stays, or comes out with the work around it. Returns the order and dates. Without saveAs nothing is written, so \
                 try it first. With saveAs the result becomes a new project; the file it came from \
                 never changes.",
             "inputSchema": {

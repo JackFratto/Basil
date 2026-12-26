@@ -39,7 +39,12 @@ pub fn summary(model: &ImportedModel) -> String {
         "{shown} element{}",
         if shown == 1 { "" } else { "s" }
     )];
+    let entities = || model.entities.iter().map(|e| e.lifespan);
+    let existing = entities().filter(|l| l.start.is_none() && l.end.is_none());
+    let removed = entities().filter(|l| l.start.is_none() && l.end.is_some());
     for (count, what) in [
+        (existing.count(), "existing"),
+        (removed.count(), "to come out"),
         (*without_shape, "without a shape"),
         (failed.len(), "couldn't be read"),
         (incomplete.len(), "incomplete"),

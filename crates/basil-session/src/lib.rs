@@ -1662,11 +1662,18 @@ impl Session {
     // ------------------------------------------------------------------ 4D playback
 
     /// The schedule playback runs over: set explicitly, or else from the earliest to the latest
-    /// lifespan boundary in the scene.
+    /// lifespan boundary in the scene. It starts a day before anything that was already there
+    /// comes out, or nobody would see it.
     pub fn schedule_range(&self) -> Option<(Timestamp, Timestamp)> {
         self.playback.range.or_else(|| {
             let entities = self.engine.scene().entities();
-            let start = entities.iter().filter_map(|e| e.lifespan.start).min()?;
+            let first = |e: &Entity| match (e.lifespan.start, e.lifespan.end) {
+                (None, Some(end)) => {
+                    Some(Timestamp(end.0.saturating_sub(basil_core::schedule::DAY)))
+                }
+                (start, _) => start,
+            };
+            let start = entities.iter().filter_map(first).min()?;
             let end = entities
                 .iter()
                 .flat_map(|e| [e.lifespan.start, e.lifespan.end])

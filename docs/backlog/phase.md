@@ -274,7 +274,9 @@ week, as SVG, PDF, DXF and a table of quantities.
 - [x] DRW-002: plans are to scale on every paper size, and a DXF keeps the model's coordinates
 - [x] DRW-003: making drawings changes nothing, and the same project gives the same files
 - [x] The title block and the notes on phases and elements save, reopen and undo
-- [x] Text from a model can't end a string early in any of the formats
+- [x] Text from a model can't end a string early in any of the formats, or run as a formula
+- [x] An element of any size or date draws in bounded time and memory
+- [x] An IFC file's own statuses decide what is existing and what is demolished
 - [x] Must not: rely on color alone. Removed and temporary work have their own lines and hatches
 
 **Out of scope.** Arranging a sheet by hand; details; door and room schedules.
@@ -344,6 +346,8 @@ notes, what to check first, and the downloads.
       measures right with a ruler
 - [ ] The DXF opens in AutoCAD and links into Revit in meters, at the right place, with its layers
 - [ ] The table opens in Excel with its accents and numbers intact
+- [ ] An IFC file from a phased Revit project opens in Basil with the right walls existing and
+      demolished
 - [ ] What went wrong is a task here, with the file attached
 
 **Done when.** The result is in this task.

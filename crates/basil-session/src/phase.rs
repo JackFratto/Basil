@@ -109,15 +109,13 @@ fn heights(scene: &Scene, groups: &[GroupId], homes: &[Option<usize>]) -> Vec<(i
     elevations.into_iter().zip(undersides).collect()
 }
 
-/// `lifespan` moved by `seconds`, with its duration.
+/// `lifespan` moved by `seconds`, with its duration. What was already there still is, and comes out
+/// with the work around it.
 fn moved(lifespan: Lifespan, seconds: i64) -> Lifespan {
     let by = |t: Timestamp| Timestamp(t.0.saturating_add(seconds));
-    match lifespan.start {
-        Some(start) => Lifespan {
-            start: Some(by(start)),
-            end: lifespan.end.map(by),
-        },
-        None => lifespan,
+    Lifespan {
+        start: lifespan.start.map(by),
+        end: lifespan.end.map(by),
     }
 }
 

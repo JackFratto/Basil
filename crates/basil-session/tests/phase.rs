@@ -142,6 +142,33 @@ fn storeys_go_up_one_after_another_and_one_undo_puts_it_back() {
     assert_eq!(s.engine().scene(), &before);
 }
 
+/// What comes out does so with the new work of its storey, not all of it on the first day.
+#[test]
+fn removals_move_with_their_storey() {
+    let mut s = renovation();
+    let out = |id, group, z, day: i64| Entity {
+        lifespan: Lifespan {
+            start: None,
+            end: Some(Timestamp(day * DAY)),
+        },
+        ..element(id, group, z, 0)
+    };
+    let entities = vec![out(6, 2, 0.0, 0), out(7, 4, 6.0, 0), out(8, 3, 3.0, 0)];
+    s.dispatch(&Command::UpsertEntities { entities }).unwrap();
+    // The day before the first comes out, to see it.
+    assert_eq!(s.schedule_range().unwrap().0, Timestamp(-DAY));
+    sequence(&mut s, 3).unwrap();
+    let ends = |s: &Session| -> Vec<Option<i64>> {
+        let entities = s.engine().scene().entities().iter();
+        let end = |e: &Entity| e.lifespan.end.map(|t| t.0 / DAY);
+        entities.skip(5).map(end).collect()
+    };
+    // Nothing goes in on the middle storey, so it has no turn.
+    assert_eq!(ends(&s), [Some(0), Some(3), Some(0)]);
+    s.undo().unwrap();
+    assert_eq!(ends(&s), [Some(0); 3]);
+}
+
 /// What has no install date is already there. It stays, and a storey of nothing else has no turn.
 #[test]
 fn existing_work_gets_no_date() {
