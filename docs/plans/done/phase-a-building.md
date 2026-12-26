@@ -1,12 +1,12 @@
 # Phase a building
 
-- Status: Approved by Nick on 2026-12-25; implemented, awaiting review
+- Status: Done (#30). Approved by Nick on 2026-12-25
 - Owner: Nick, with an agent
 - Epic: [PHASE](../../backlog/phase.md)
 - Covers: PHASE-01, 02, 03, 04, 05, 07 and 08, in one pull request. PHASE-06 waits for the
   architect interviews (USR-01)
 - Links: [ADR 0015](../../decisions/0015-link-groups.md),
-  [Open a real building](open-a-real-building.md), [tech debt](../../tech-debt.md)
+  [Open a real building](../active/open-a-real-building.md), [tech debt](../../tech-debt.md)
 
 ## Goal
 

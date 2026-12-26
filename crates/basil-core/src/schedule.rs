@@ -190,7 +190,8 @@ pub fn creates_cycle(entities: &[Entity], groups: &[Group], from: EntityId, to: 
 
 /// Push starts later where predecessors require it, an entity's own or its groups'. Returns the
 /// ids that moved, in dependency order. Entities whose dates already satisfy their predecessors
-/// are untouched, and one without a date gets one only from its own. `None`, with nothing changed, if the links contain a cycle.
+/// are untouched, and one without a date gets one only from its own. `None`, with nothing changed,
+/// if the links contain a cycle.
 pub fn reschedule(entities: &mut [Entity], groups: &[Group]) -> Option<Vec<EntityId>> {
     let network = Network::new(entities, groups);
     let order = network.order(entities)?;

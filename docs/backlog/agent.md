@@ -10,7 +10,7 @@ When Basil flags a broken connection, a connected agent automatically proposes a
 repair. The person decides whether to accept, modify or decline it.
 
 `basil mcp` already lets an agent outline and sequence a file ([README](../../README.md#let-your-agent-sequence-a-building)).
-It came with the [phase plan](../plans/active/phase-a-building.md) and closes none of these tasks.
+It came with the [phase plan](../plans/done/phase-a-building.md) and closes none of these tasks.
 
 ```mermaid
 graph TD

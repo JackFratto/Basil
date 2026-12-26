@@ -26,7 +26,7 @@ What already exists:
 
 ## Steps
 
-A first slice came with the [phase plan](phase-a-building.md): `apps/cli` serves two MCP tools,
+A first slice came with the [phase plan](../done/phase-a-building.md): `apps/cli` serves two MCP tools,
 `outline` and `sequence`, that read files and write new ones. Their schemas are written by hand
 and it adds no dependency. It settles none of the questions below.
 
