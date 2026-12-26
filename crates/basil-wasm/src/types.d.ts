@@ -101,7 +101,7 @@ proj: number[], };
 
 export type ColorBy = { 
 /**
- * Property key to read, or [`ColorBy::STATUS`].
+ * Property key to read, [`ColorBy::STATUS`] or [`ColorBy::PHASE`].
  */
 key: string, 
 /**
@@ -113,7 +113,7 @@ colors: { [key in string]: [number, number, number] },
  */
 fallback: [number, number, number], };
 
-export type Coloring = "element" | "systems" | "status";
+export type Coloring = "element" | "systems" | "phase" | "status";
 
 export type ColumnEdit = { 
 /**

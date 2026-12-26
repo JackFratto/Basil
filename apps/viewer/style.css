@@ -144,8 +144,10 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .tool svg .filled { fill: currentColor; }
 
 /* Display switcher, top right: how it's drawn, how it's colored, and the wheel (Z). */
-.display { margin-left: auto; display: flex; align-items: center; gap: 4px; padding: 5px; }
+.display { margin-left: auto; display: flex; align-items: center; gap: 3px; padding: 5px; }
 .display .segmented { display: flex; gap: 2px; }
+/* Tight, so the bar is one row on a laptop. */
+.display .tool { padding: 4px; }
 
 /* The display wheel (Z): a pie under the pointer. Top half draws, bottom half colors. */
 .wheel { position: absolute; inset: 0; z-index: 8; cursor: default; }
@@ -365,6 +367,8 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .expander svg { width: 14px; height: 14px; }
 
 /* Entities panel */
+.list-tools { display: flex; align-items: center; gap: 8px; padding: 6px 10px 2px; font-size: 11px; color: var(--muted); }
+.list-tools select { font: inherit; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; }
 .entity-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; flex: 1; min-height: 0; }
 /* The browser skips the rows that are scrolled out of view: a building has thousands. */
 .entity-list li { --depth: 0; content-visibility: auto; contain-intrinsic-height: auto 25.4px; }
@@ -432,6 +436,10 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 .detail-body .preds { display: flex; flex-wrap: wrap; gap: 4px; }
 .detail-body .pred { display: inline-flex; gap: 4px; align-items: center; background: var(--wash); border: 1px solid var(--border); border-radius: 12px; padding: 0 2px 0 8px; }
 .detail-body .pred button.icon { border: 0; background: none; padding: 0 5px; }
+.detail-body input.lag { flex: 0 0 48px; width: 48px; }
+.detail-body .pred input.lag { padding: 0 2px; border-radius: 4px; }
+.detail-body p { margin: 0; }
+.detail-body button.primary { justify-self: start; }
 .detail-body button.danger { justify-self: start; color: var(--danger); }
 .detail-error { color: var(--danger); font-size: 12px; margin: 4px 0 0; min-height: 0; }
 .detail-error:empty { display: none; }
@@ -561,6 +569,25 @@ input.swatch::-moz-color-swatch { border: none; border-radius: 2px; }
 }
 .seq-node .port.out:hover { transform: scale(1.5); }
 /* The systems the nodes are colored by. */
+/* A group as one bar, from its first install to its last. */
+.seq-fold { font: inherit; line-height: 1; color: inherit; background: none; border: 0; padding: 0 5px 0 0; cursor: pointer; }
+.seq-bar {
+  position: absolute; height: 24px; box-sizing: border-box; z-index: 2; cursor: pointer;
+  display: flex; align-items: center; gap: 8px; padding: 0 20px 0 8px; font-size: 11px; line-height: 1;
+  color: var(--bg); background: var(--text); border-radius: 3px; white-space: nowrap;
+}
+.seq-bar .seq-name { flex: 1 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.seq-bar .seq-date { flex: none; font: 500 10px/1 var(--mono); font-variant-numeric: tabular-nums; }
+.seq-bar.upcoming { color: var(--text); background: repeating-linear-gradient(135deg, rgba(var(--ink-rgb), 0.16) 0 1.5px, transparent 1.5px 5px) var(--field); box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.5); }
+.seq-bar.active { color: var(--text); background: var(--wash-strong); box-shadow: inset 0 0 0 1px rgba(var(--ink-rgb), 0.7); }
+.seq-bar[aria-selected="true"] { box-shadow: 0 0 0 2px var(--select); }
+.seq-bar .port.out {
+  position: absolute; right: 4.5px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%;
+  box-sizing: border-box; background: var(--text); box-shadow: 0 0 0 1.5px var(--field); cursor: crosshair;
+}
+.seq-link.groups { stroke: var(--text); stroke-opacity: 0.8; stroke-width: 2; }
+.seq-link.groups.selected { stroke: var(--select); stroke-opacity: 1; stroke-width: 2.8; }
+
 .seq-legend { display: flex; gap: 12px; padding: 5px 12px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); background: var(--surface); overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
 .seq-legend:empty { display: none; }
 .seq-legend .chip { display: inline-flex; align-items: center; gap: 5px; }

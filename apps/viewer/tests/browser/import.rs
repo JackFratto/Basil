@@ -4,7 +4,7 @@ use super::*;
 use basil_core::{Entity, PropertyValue, props};
 use std::fmt::Write as _;
 
-fn sample(name: &str) -> PathBuf {
+pub(super) fn sample(name: &str) -> PathBuf {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/basil-ifc/tests/data");
     let path = std::fs::canonicalize(data).unwrap().join(name);
     // Chrome can't take the verbatim prefix canonicalize adds on Windows.
@@ -52,12 +52,12 @@ fn walls(folder: &Path, count: usize) -> PathBuf {
 }
 
 impl Page {
-    async fn element(&self, name: &str) -> Entity {
+    pub(super) async fn element(&self, name: &str) -> Entity {
         serde_json::from_value(self.await_run(name).await).unwrap()
     }
 
     /// Wait for the panel about a file being read, or read, to say `needle`.
-    async fn reading_says(&self, needle: &str) {
+    pub(super) async fn reading_says(&self, needle: &str) {
         for _ in 0..600 {
             if !self.hidden("reading").await && self.text("reading").await.contains(needle) {
                 return;
@@ -81,7 +81,7 @@ impl Page {
     }
 
     /// The longest time between two frames since this was last asked, in milliseconds.
-    async fn longest_stall(&self) -> f64 {
+    pub(super) async fn longest_stall(&self) -> f64 {
         self.js("if (!window.__stall) { \
                const s = window.__stall = { longest: 0, last: performance.now() }; \
                requestAnimationFrame(function step() { \

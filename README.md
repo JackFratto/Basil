@@ -234,7 +234,7 @@ one-metre move, repair the waste connection alone, then restore both runs.
 | R / F | Move up / down |
 | Shift | Move faster (turning speed is unchanged) |
 | Home | Frame everything that exists at the current time ("zoom extents") |
-| Z | The display wheel under the pointer: Wireframe / Inspect / Render on top, Element / Systems / Install status colors below. Click a choice (or anywhere toward it), or hold Z, point and let go; Z again or Esc closes it |
+| Z | The display wheel under the pointer: Wireframe / Inspect / Render on top, Element / Systems / Phase / Install status colors below. Click a choice (or anywhere toward it), or hold Z, point and let go; Z again or Esc closes it |
 | Space | Play / pause the 4D schedule |
 | V / Shift+V | Next / previous view mode (or use the display switcher, top right) |
 | 1 / 2 / 3 | Wireframe / Inspect / Render |
@@ -327,6 +327,9 @@ How it's colored, in any of those modes (REN-018):
 - **Element**: each mode's own (graphite lines, each element's color, its material).
 - **Systems** (C): by building system (structural, cold water, hot water, sanitary waste, HVAC,
   electrical, architectural, temporary works, and any you add), with an editable legend.
+- **Phase**: a color for each storey, or other group in the sequence, with a legend. A phase is
+  the outermost group linked to another or, with no such links, one at the first level that has
+  two or more (`ColorBy::phases`).
 - **Install status**: in place green, installed this week amber, upcoming blue-grey, removed
   muted red, at the timeline's current date, so 4D playback sweeps the work front across the
   model (`ColorBy::status`).
@@ -415,6 +418,16 @@ a time; click a link and press Delete to remove it. **Logic drives the dates**, 
 Project: an element is pushed later if a predecessor requires it, and moving one later ripples
 downstream (never earlier). Loops are refused. The engine enforces this for every command (SCH
 invariants), so imports, scripts and plugins can't break it either.
+
+**Sequencing a building.** Select a group that holds others, such as an imported building, and
+press **Sequence**: its groups install one after another, lowest first, a day apart unless you
+type another number. That is one link per pair of neighboring groups, whatever they hold
+([ADR 0015](docs/decisions/0015-link-groups.md)), and one undo takes it back. A group's
+**After** list shows its links, with a lag you can edit. In the sequence editor a linked group
+has a bar, from its first install to its last: drag its ● onto another bar to link them, and
+click its arrow to close it or show what is in it. Projects of more than 200 elements open
+closed. **Group by**, above the list, regroups the model by type, system or storey and moves no
+date.
 
 **The edit gizmo** (Move, Rotate, Scale; G cycles) follows one visual language. Hue is
 identity: X red, Y green, Z blue, always; a hovered or held handle gets heavier, never another

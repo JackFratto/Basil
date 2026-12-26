@@ -267,26 +267,36 @@ pub enum Coloring {
     Element,
     /// By building system (the project's systems and colors).
     Systems,
+    /// By phase: a color for each storey or other group in the sequence
+    /// ([`basil_core::Scene::phases`]).
+    Phase,
     /// By install status at the current time: in place, installed this week, upcoming, removed.
     Status,
 }
 
 impl Coloring {
-    pub const ALL: [Coloring; 3] = [Coloring::Element, Coloring::Systems, Coloring::Status];
+    pub const ALL: [Coloring; 4] = [
+        Coloring::Element,
+        Coloring::Systems,
+        Coloring::Phase,
+        Coloring::Status,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Coloring::Element => "Element",
             Coloring::Systems => "Systems",
+            Coloring::Phase => "Phase",
             Coloring::Status => "Install status",
         }
     }
 
-    /// Stable identifier (`"element"`, `"systems"`, `"status"`).
+    /// Stable identifier (`"element"`, `"systems"`, `"phase"`, `"status"`).
     pub fn id(self) -> &'static str {
         match self {
             Coloring::Element => "element",
             Coloring::Systems => "systems",
+            Coloring::Phase => "phase",
             Coloring::Status => "status",
         }
     }

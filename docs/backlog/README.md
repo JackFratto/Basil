@@ -199,14 +199,14 @@ sets it to `Done`.
 | [SITE-05](site.md) | Set the time of day for shadow studies | agent-ready | S | SITE-04 | Todo |
 | [SITE-06](site.md) | Plan the terrain import | needs-plan | S | SITE-01, MESH-02 | Todo |
 | [SITE-07](site.md) | Decide how terrain changes over time | needs-decision | S | SITE-06 | Todo |
-| [PHASE-01](phase.md) | Group the model by a property in one undoable step | agent-ready | S | none | Todo |
-| [PHASE-02](phase.md) | Offer Group by in the entity panel | agent-ready | S | PHASE-01 | Todo |
-| [PHASE-03](phase.md) | Sequence a group's children by elevation | agent-ready | S | PHASE-07 | Todo |
-| [PHASE-04](phase.md) | Offer Sequence in the panel | agent-ready | S | PHASE-03 | Todo |
-| [PHASE-05](phase.md) | Color the model by phase | agent-ready | S | none | Todo |
+| [PHASE-01](phase.md) | Group the model by a property in one undoable step | agent-ready | S | none | Done |
+| [PHASE-02](phase.md) | Offer Group by in the entity panel | agent-ready | S | PHASE-01 | Done |
+| [PHASE-03](phase.md) | Sequence a group's children by elevation | agent-ready | S | PHASE-07 | Done |
+| [PHASE-04](phase.md) | Offer Sequence in the panel | agent-ready | S | PHASE-03 | Done |
+| [PHASE-05](phase.md) | Color the model by phase | agent-ready | S | none | Done |
 | [PHASE-06](phase.md) | Decide whether 1.0 needs durations and start-to-start links | needs-decision | S | USR-01 | Todo |
-| [PHASE-07](phase.md#phase-07-decide-how-to-link-storeys-at-building-scale) | Decide how to link storeys at building scale | needs-decision | S | none | Todo |
-| [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome) | Replay a saved IFC sequence in Chrome | agent-ready | S | IFC-07, PHASE-04, SAVE-03, SAVE-04 | Todo |
+| [PHASE-07](phase.md#phase-07-decide-how-to-link-storeys-at-building-scale) | Decide how to link storeys at building scale | needs-decision | S | none | Done |
+| [PHASE-08](phase.md#phase-08-replay-a-saved-ifc-sequence-in-chrome) | Replay a saved IFC sequence in Chrome | agent-ready | S | IFC-07, PHASE-04, SAVE-03, SAVE-04 | Done |
 | [AGENT-01](agent.md) | Approve the agent command surface plan | needs-decision | S | none | Todo |
 | [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Todo |
 | [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Todo |

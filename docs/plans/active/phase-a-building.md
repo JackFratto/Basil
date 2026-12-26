@@ -1,6 +1,6 @@
 # Phase a building
 
-- Status: Approved by Nick on 2026-12-25
+- Status: Approved by Nick on 2026-12-25; implemented, awaiting review
 - Owner: Nick, with an agent
 - Epic: [PHASE](../../backlog/phase.md)
 - Covers: PHASE-01, 02, 03, 04, 05, 07 and 08, in one pull request. PHASE-06 waits for the
@@ -26,6 +26,11 @@ hold, and it survives saving and reopening. Done when:
 6. **Group by** regroups by type, system or storey in one undoable step, without moving a date.
 7. **Phase** coloring gives each storey of an imported building its own color, in every view
    mode.
+
+Measured for goal 3 on a Windows desktop, with a release build in Chrome and 5,000 elements in
+five storeys: sequencing stalls the page for 133 to 143 ms in four runs, and playback has a 95th
+percentile frame time of 16.8 ms. Rebuilding every row of the Entities panel was most of the
+first 315 ms, so unchanged rows are now kept, and the sheet is drawn a frame after the panels.
 
 ## Research
 

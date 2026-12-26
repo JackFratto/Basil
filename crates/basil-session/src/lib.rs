@@ -574,6 +574,12 @@ impl Session {
             self.view.color_by = Some(ColorBy::from_systems(self.engine.scene().systems()));
             self.view_changed();
         }
+        let regrouped = events
+            .iter()
+            .any(|e| matches!(e, Event::GroupsChanged { .. }));
+        if regrouped && self.coloring() == Some(Coloring::Phase) {
+            self.set_coloring(Coloring::Phase);
+        }
         self.outbox.events.extend_from_slice(events);
         if events
             .iter()
@@ -1637,15 +1643,17 @@ impl Session {
             None => Some(Coloring::Element),
             Some(props::SYSTEM) => Some(Coloring::Systems),
             Some(ColorBy::STATUS) => Some(Coloring::Status),
+            Some(ColorBy::PHASE) => Some(Coloring::Phase),
             Some(_) => None,
         }
     }
 
-    /// Color elements by system, by install status, or by their own colors, in every mode.
+    /// Color elements by system, by phase, by install status, or by their own colors, in every mode.
     pub fn set_coloring(&mut self, coloring: Coloring) {
         self.set_color_by(match coloring {
             Coloring::Element => None,
             Coloring::Systems => Some(ColorBy::from_systems(self.engine.scene().systems())),
+            Coloring::Phase => Some(ColorBy::phases(self.engine.scene())),
             Coloring::Status => Some(ColorBy::status()),
         });
     }

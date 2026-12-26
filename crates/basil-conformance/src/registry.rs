@@ -474,7 +474,7 @@ pub const INVARIANTS: &[Invariant] = &[
         "REN-018",
         Render,
         "ren_018_colorings_apply_in_every_mode",
-        "A coloring (by building system, by install status, or any property) colors entities in every view mode, not just wireframe; status coloring follows the current time.",
+        "A coloring (by building system, by phase, by install status, or any property) colors entities in every view mode, not just wireframe; status coloring follows the current time.",
         "How the model is colored is a question of what you're reviewing (systems, progress), not of how it's drawn."
     ),
     inv!(

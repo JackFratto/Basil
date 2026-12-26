@@ -78,7 +78,7 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | [SAVE](backlog/save.md) Projects that persist | Work that survives a reload | 2 | Autosave to browser storage |
 | [IFC](backlog/ifc.md) Open the project model | Their own building | 1, 6 | A file's building parts become elements, with their shapes, storeys and properties. The viewer opens or imports one. Next, keep where it is on the map, and take in a revision |
 | [SITE](backlog/site.md) Put it on its site | The building on its land | 3 | Store the project's location, then light it with the real sun. Terrain waits on the first input (the [terrain plan](plans/active/terrain-and-survey.md)) |
-| [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Decide how to link storeys, then test the action on the sample |
+| [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Groups are sequenced lowest first, regrouped by type, system or storey, and colored by phase. Next, watch architects do it on their own models (USR-04) |
 | [AGENT](backlog/agent.md) Let a model do the work | Describe it; a model does it | 5 | Approve the [agent command surface plan](plans/active/agent-command-surface.md) |
 | [SHARE](backlog/share.md) Share a live link | A link instead of a video | 7 | Read-only mode, and touch input |
 

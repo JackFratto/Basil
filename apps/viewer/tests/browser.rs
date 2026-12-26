@@ -28,6 +28,8 @@ use thirtyfour::prelude::*;
 mod files;
 #[path = "browser/import.rs"]
 mod import;
+#[path = "browser/phase.rs"]
+mod phase;
 #[path = "browser/routes.rs"]
 mod routes;
 

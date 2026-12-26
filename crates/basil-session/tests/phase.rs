@@ -8,7 +8,7 @@ use basil_core::{
     Timestamp, props,
 };
 use basil_session::phase::{SequenceOrder, sequenced};
-use basil_session::{Action, Session};
+use basil_session::{Action, Coloring, Session};
 use glam::DVec3;
 
 fn group(id: u32, name: &str, parent: Option<u32>) -> Group {
@@ -216,6 +216,34 @@ fn the_sample_sequences_a_level() {
     }
     s.undo().unwrap();
     assert_eq!(s.engine().scene(), &before);
+}
+
+/// The storeys of a building on a site differ, and what is in one shares its color.
+#[test]
+fn phase_colors_follow_the_groups() {
+    let mut s = building();
+    s.perform(&Action::SetColoring {
+        coloring: Coloring::Phase,
+    })
+    .unwrap();
+    assert_eq!(s.coloring(), Some(Coloring::Phase));
+    let colors = |s: &Session| {
+        let by = s.color_by().unwrap();
+        let entities = s.engine().scene().entities().iter();
+        let colors: Vec<_> = entities.map(|e| by.color_of(e, Timestamp(0))).collect();
+        (colors, by.fallback)
+    };
+    let (before, unphased) = colors(&s);
+    assert_eq!(before[0], before[1], "a group in the upper storey");
+    assert_ne!(before[0], before[2]);
+    assert!(!before.contains(&unphased));
+    s.rename_group(GroupId(3), "Attic").unwrap();
+    assert_eq!(colors(&s).0, before);
+    s.move_to_group(&[EntityId(1)], None).unwrap();
+    assert_eq!(colors(&s).0[0], unphased);
+    // Links decide what the phases are.
+    s.link_groups(GroupId(5), GroupId(6), DAY).unwrap();
+    assert_eq!(colors(&s).0[1], unphased);
 }
 
 #[test]

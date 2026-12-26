@@ -1110,6 +1110,44 @@ impl Scene {
             .filter(move |e| e.group.is_some_and(|g| self.is_within(g, group)))
     }
 
+    /// The groups that are the project's phases: the outermost ones with a link to or from
+    /// another or, with no such links, those at the first level that has two or more (an imported
+    /// building is one group in its site's). With each group in one, itself included.
+    pub fn phases(&self) -> HashMap<GroupId, GroupId> {
+        let mut linked: HashSet<GroupId> = HashSet::new();
+        for g in &self.groups {
+            for p in &g.predecessors {
+                linked.extend([g.id, p.id]);
+            }
+        }
+        if linked.is_empty() {
+            let mut parent = None;
+            // Groups form a forest, so each step goes down a level.
+            loop {
+                let level: Vec<GroupId> = self
+                    .groups
+                    .iter()
+                    .filter(|g| g.parent == parent)
+                    .map(|g| g.id)
+                    .collect();
+                match level[..] {
+                    [] => break,
+                    [only] => parent = Some(only),
+                    _ => {
+                        linked.extend(level);
+                        break;
+                    }
+                }
+            }
+        }
+        let phase = |g: &Group| {
+            let path = self.group_path(g.id);
+            path.iter().map(|g| g.id).find(|id| linked.contains(id))
+        };
+        let own = |g: &Group| Some((g.id, phase(g)?));
+        self.groups.iter().filter_map(own).collect()
+    }
+
     // ------------------------------------------------------------------ install logic
 
     /// Entities that install directly after `id`.
@@ -1367,6 +1405,42 @@ mod tests {
         s.upsert(boxed(3, Vec3::ZERO, Lifespan::from(Timestamp(10))));
         let ids: Vec<u32> = s.installation_order().iter().map(|e| e.id.0).collect();
         assert_eq!(ids, [2, 3, 1]);
+    }
+
+    #[test]
+    fn phases_are_linked_groups_or_the_first_level_with_several() {
+        let g = |id, parent: Option<u32>, after: &[u32]| Group {
+            id: GroupId(id),
+            name: format!("g{id}"),
+            parent: parent.map(GroupId),
+            predecessors: after
+                .iter()
+                .map(|&id| GroupLink {
+                    id: GroupId(id),
+                    lag: 0,
+                })
+                .collect(),
+        };
+        let phases = |groups: Vec<Group>| {
+            let mut s = Scene::new();
+            s.set_groups(groups);
+            let mut of: Vec<_> = s.phases().into_iter().map(|(g, p)| (g.0, p.0)).collect();
+            of.sort_unstable();
+            of
+        };
+        let site = |after: &[u32]| {
+            vec![
+                g(1, None, &[]),
+                g(2, Some(1), &[]),
+                g(3, Some(2), &[]),
+                g(4, Some(2), &[]),
+                g(5, Some(3), &[]),
+                g(6, Some(3), after),
+            ]
+        };
+        assert_eq!(phases(site(&[])), [(3, 3), (4, 4), (5, 3), (6, 3)]);
+        assert_eq!(phases(site(&[5])), [(5, 5), (6, 6)], "links decide");
+        assert_eq!(phases(vec![g(1, None, &[])]), []);
     }
 
     #[test]
