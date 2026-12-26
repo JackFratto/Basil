@@ -10,7 +10,7 @@ use basil_core::manipulator::Axis;
 use basil_core::schedule::DAY;
 use basil_core::{
     CameraCommand, Command, Engine, Entity, EntityId, EntityPose, Event, Group, GroupId,
-    InputEvent, Lifespan, Modifiers, PointerButton, Timestamp,
+    InputEvent, Lifespan, Modifiers, PointerButton, Timestamp, Tool,
 };
 use basil_session::phase::SequenceOrder;
 use basil_session::{SelectMode, Session};
@@ -68,6 +68,9 @@ fn drag(n: usize) -> (f64, Vec<Event>) {
         .map(|e| e.id)
         .collect();
     s.select_many(&ids, SelectMode::Replace);
+    // The most a move costs: it looks for snap points too.
+    s.set_snapping(true).unwrap();
+    s.set_tool(Tool::Move);
     let g = s.gizmo().unwrap();
     let (obs, vp) = (s.engine().observe(), s.engine().viewport());
     let at = obs

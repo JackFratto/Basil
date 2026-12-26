@@ -13,7 +13,7 @@
     reason = "test helpers: a panic is a failed test"
 )]
 
-use basil_core::sketch::FlatTri;
+use basil_core::sketch::{FlatTri, Mark, MarkShape};
 use basil_core::{CameraCommand, Command, Engine, Entity, EntityId, Lifespan, Terrain, Timestamp};
 use basil_render::{
     AnnotationLine, ColorBy, FrameData, FrameOptions, GroundStyle, OverlayBox, Palette,
@@ -734,6 +734,150 @@ fn ren_012_overlay_draws_on_top() {
             c[2] > c[0] + 60 && c[2] > c[1] + 60,
             "{mode:?}: center {c:?} should be the nearer, blue square"
         );
+    }
+}
+
+/// Tool handles are drawn over everything as exact, smooth shapes, with nothing around them.
+#[test]
+fn marks_are_exact_and_have_no_outline() {
+    let Some(mut r) = renderer(W, H) else { return };
+    let e = engine(DVec3::ZERO, scene(DVec3::ZERO));
+    let o = e.observe();
+    let px = o.pixel_size(o.pivot, &e.viewport());
+    // Behind the red box, and still on top. `x` and `y` are pixels from the middle of the view.
+    let at = |x: f64, y: f64| {
+        let k = 1.5;
+        let c = o.eye + (o.pivot - o.eye) * k;
+        c + (o.right * x - o.up * y) * (px * k)
+    };
+    let color = [0.1, 0.3, 0.9];
+    let with = |r: &mut WgpuRenderer, shapes: &[MarkShape], opacity: f32| {
+        let opts = FrameOptions {
+            palette: PAPER,
+            marks: shapes
+                .iter()
+                .map(|&shape| Mark {
+                    shape,
+                    color: [color[0], color[1], color[2], opacity],
+                })
+                .collect(),
+            ..FrameOptions::default()
+        };
+        draw_with(r, &e, &opts)
+    };
+    let base = with(&mut r, &[], 1.0);
+    // How much of a pixel is covered: 0 as it was, 1 in the mark's color.
+    let ink = rgb8(color);
+    let cover = |img: &[u8], x: i32, y: i32| {
+        let (x, y) = ((W as i32 / 2 + x) as u32, (H as i32 / 2 + y) as u32);
+        let (a, b) = (pixel(&base, W, x, y), pixel(img, W, x, y));
+        for i in 0..3 {
+            let (lo, hi) = (a[i].min(ink[i]), a[i].max(ink[i]));
+            assert!(
+                b[i] + 1 >= lo && b[i] <= hi.saturating_add(1),
+                "({x}, {y}) is {b:?}: neither the drawing {a:?} nor the mark {ink:?}"
+            );
+        }
+        let i = (0..3).max_by_key(|&i| a[i].abs_diff(ink[i])).unwrap();
+        f32::from(a[i].abs_diff(b[i])) / f32::from(a[i].abs_diff(ink[i]))
+    };
+
+    let arrow = MarkShape::Arrow {
+        a: at(-60.0, 0.0),
+        b: at(60.0, 0.0),
+        width: 3.0,
+        head_length: 12.0,
+        head_width: 9.0,
+    };
+    let img = with(&mut r, &[arrow], 1.0);
+    save("marks_arrow", &img, W, H);
+    let across = |img: &[u8], x: i32| (-20..20).map(|y| cover(img, x, y)).sum::<f32>();
+    for (x, wide) in [
+        (-62, 0.0),
+        (-40, 3.0),
+        (0, 3.0),
+        (30, 3.0),
+        (54, 4.1),
+        (61, 0.0),
+    ] {
+        let drawn = across(&img, x);
+        assert!(
+            (drawn - wide).abs() < 0.8,
+            "{drawn} px wide at {x}, not {wide}"
+        );
+    }
+
+    // A ring of strokes: whole, and no darker where they meet.
+    let (radius, n) = (50.0, 96);
+    let on = |i: usize| {
+        let (s, c) = (std::f64::consts::TAU * i as f64 / f64::from(n)).sin_cos();
+        at(radius * c, radius * s)
+    };
+    let ring: Vec<MarkShape> = (0..n as usize)
+        .map(|i| MarkShape::Line {
+            a: on(i),
+            b: on(i + 1),
+            width: 5.0,
+            before: Some(on(i + n as usize - 1)),
+            after: Some(on(i + 2)),
+        })
+        .collect();
+    let img = with(&mut r, &ring, 0.5);
+    save("marks_ring", &img, W, H);
+    let whole = with(
+        &mut r,
+        &[MarkShape::Disc {
+            c: at(0.0, 0.0),
+            radius: radius + 2.5,
+            ring: Some(5.0),
+        }],
+        0.5,
+    );
+    save("marks_disc", &whole, W, H);
+    for i in 0..720 {
+        let (s, c) = (std::f64::consts::TAU * f64::from(i) / 720.0).sin_cos();
+        let (x, y) = (
+            (radius * c - 0.5).round() as i32,
+            (radius * s - 0.5).round() as i32,
+        );
+        let (a, b) = (cover(&img, x, y), cover(&whole, x, y));
+        assert!(
+            (a - b).abs() < 0.06,
+            "at ({x}, {y}) the strokes cover {a}, a whole ring {b}"
+        );
+    }
+    assert_eq!(cover(&img, 0, 0), 0.0, "empty in the middle");
+
+    // Squares, filled in and hollow.
+    let square = |ring| MarkShape::Square {
+        c: at(0.0, 0.0),
+        half: 6.0,
+        ring,
+    };
+    let solid = with(&mut r, &[square(None)], 1.0);
+    let hollow = with(&mut r, &[square(Some(1.0))], 1.0);
+    save("marks_square", &hollow, W, H);
+    assert!((across(&solid, 0) - 12.0).abs() < 0.1);
+    assert!((across(&hollow, 0) - 2.0).abs() < 0.1);
+    assert_eq!(cover(&hollow, 0, 0), 0.0);
+    // A thin box is sharp wherever it lands: each pixel is its color or left alone.
+    let thin = |x: f64, y: f64| MarkShape::Square {
+        c: at(x, y),
+        half: 5.5,
+        ring: Some(1.0),
+    };
+    for (x, y) in [(0.0, 0.0), (0.3, 0.45), (-0.62, 0.8)] {
+        let img = with(&mut r, &[thin(x, y)], 1.0);
+        save("marks_box", &img, W, H);
+        let mut inked = 0;
+        for i in -12..12 {
+            for j in -12..12 {
+                let c = cover(&img, i, j);
+                assert!(!(0.02..=0.98).contains(&c), "({i}, {j}) is {c} covered");
+                inked += i32::from(c > 0.5);
+            }
+        }
+        assert_eq!(inked, 4 * 10, "11 px across, 1 px thick, at ({x}, {y})");
     }
 }
 

@@ -26,27 +26,35 @@
           <div class="panel modebar">
             <button id="file" type="button" class="chip" aria-haspopup="menu" aria-expanded="false" title="Open or save a project, import a model, or start from a sample">File</button>
             <span class="divider" aria-hidden="true"></span>
-            <div class="tools" role="group" aria-label="Edit tools (select an element first)">
-              <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="true" disabled title="Move — drag an arrow along its axis, a square across a plane, or the center in the view (G cycles tools · Alt moves freely)">
+            <div class="tools" role="group" aria-label="Tools">
+              <button id="tool-select" type="button" class="tool" data-tool="select" aria-pressed="true" aria-label="Select" title="Select (1): click an element for its details, or drag a box around several (G cycles tools)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5v15l4-3.7 2.6 5.7 2.7-1.2-2.6-5.6 5.3-.5z" /></svg>
+              </button>
+              <button id="tool-move" type="button" class="tool" data-tool="move" aria-pressed="false" aria-label="Move" title="Move (2): drag an arrow along its axis, or the center in the view. While dragging: X, Y or Z locks to an axis, Shift+X, Y or Z to the plane across it (G cycles tools)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5" /></svg>
               </button>
-              <button id="tool-rotate" type="button" class="tool" data-tool="rotate" aria-pressed="false" disabled title="Rotate — drag a ring; turns step by 15° (G cycles tools · Alt turns freely)">
+              <button id="tool-rotate" type="button" class="tool" data-tool="rotate" aria-pressed="false" aria-label="Rotate" title="Rotate (3): drag a ring (G cycles tools)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" /><path d="M19.5 3.5v4.5H15" /></svg>
               </button>
-              <button id="tool-scale" type="button" class="tool" data-tool="scale" aria-pressed="false" disabled title="Scale — drag the grip on a face to move just that face (G cycles tools · Alt sizes freely)">
+              <button id="tool-scale" type="button" class="tool" data-tool="scale" aria-pressed="false" aria-label="Scale" title="Scale (4): drag the grip on a face to move just that face (G cycles tools)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-9h9v9z" /><path d="M12.5 11.5 20 4M14.5 4H20v5.5" /></svg>
               </button>
             </div>
-            <button id="insert" type="button" class="tool insert" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="Insert an element: pick one, then it follows the pointer, snapping to other elements; click to place it (I repeats the last one · Esc cancels · hold Alt to place freely)">
+            <button id="insert" type="button" class="tool insert" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="Insert an element: pick one, then it follows the pointer over whatever is under it; click to place it (I repeats the last one · Esc cancels)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9.5 11 5.5l7.5 4v7.5L11 21l-7.5-4z M3.5 9.5 11 13.5l7.5-4 M11 13.5V21" /><path d="M19 1.5v6M16 4.5h6" /></svg>
               <span>Insert</span>
             </button>
-            <button id="draw" type="button" class="tool insert" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="Draw an element to size in three clicks: a corner, the opposite corner, then the height. Points snap to a grid around the pointer and to other elements (B draws another · Esc cancels · hold Alt to draw freely)">
+            <button id="draw" type="button" class="tool insert" aria-pressed="false" aria-haspopup="menu" aria-expanded="false" title="Draw an element to size in three clicks: a corner, the opposite corner, then the height (B draws another · Esc cancels)">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15.5 11 19.5l8-4-8-4z" /><path d="M19 15.5V5" stroke-dasharray="2 2.2" /><circle cx="3" cy="15.5" r="1.7" class="filled" /><circle cx="19" cy="15.5" r="1.7" class="filled" /><circle cx="19" cy="4.5" r="1.7" class="filled" /></svg>
               <span>Draw</span>
             </button>
+            <button id="snapping" type="button" class="tool" aria-pressed="false" aria-label="Snapping" title="Snapping (M): moves and drawn points click onto other elements' corners, edge midpoints and face centers, or else a grid; sizes go by 0.1 m and turns by 15°. Hold Ctrl or ⌘ while you work to switch it for a moment">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v8.5a7 7 0 0 0 14 0V4h-4.5v8.5a2.5 2.5 0 0 1-5 0V4z" /><path d="M5 8h4.5M14.5 8H19" /></svg>
+            </button>
             <span class="divider" aria-hidden="true"></span>
-            <button id="frame-all" type="button" class="chip" title="Frame everything (Home)">Frame all</button>
+            <button id="frame-all" type="button" class="tool" aria-label="Frame all" title="Frame everything (Home)">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /><rect x="8.5" y="8.5" width="7" height="7" rx="1" class="filled" /></svg>
+            </button>
             <button id="toggle-coords" type="button" class="chip" title="Move the project to UTM-scale coordinates">Local</button>
             <span class="divider" aria-hidden="true"></span>
             <button id="undo" type="button" class="tool" aria-label="Undo" title="Undo (⌘Z / Ctrl+Z)" disabled>
@@ -77,13 +85,13 @@
           </div>
           <div id="display" class="panel display" role="toolbar" aria-label="Display (Z opens the wheel)">
             <div class="segmented" role="group" aria-label="Draw">
-              <button type="button" class="tool" data-mode="wireframe" aria-pressed="false" aria-label="Wireframe" title="Wireframe (1)">
+              <button type="button" class="tool" data-mode="wireframe" aria-pressed="false" aria-label="Wireframe" title="Wireframe (Shift+1)">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z M4 7.5 12 12l8-4.5 M12 12v9" /><path d="M4 16.5 12 12 M12 3v9" stroke-dasharray="2 2" /></svg>
               </button>
-              <button type="button" class="tool" data-mode="inspect" aria-pressed="true" aria-label="Inspect" title="Inspect (2): marker drawing, with work not yet installed ghosted">
+              <button type="button" class="tool" data-mode="inspect" aria-pressed="true" aria-label="Inspect" title="Inspect (Shift+2): marker drawing, with work not yet installed ghosted">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3 3 7v8l7 4 7-4V7z" /><path d="m13.5 13.5 4 9 1.6-3.4 3.4-1.6z" class="filled" /></svg>
               </button>
-              <button type="button" class="tool" data-mode="render" aria-pressed="false" aria-label="Render" title="Render (3): shaded, with sun and shadows">
+              <button type="button" class="tool" data-mode="render" aria-pressed="false" aria-label="Render" title="Render (Shift+3): shaded, with sun and shadows">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" class="filled" /><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3l1.7 1.7M17 17l1.7 1.7M5.3 18.7 7 17M17 7l1.7-1.7" /></svg>
               </button>
             </div>

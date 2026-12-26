@@ -3,7 +3,7 @@
 use crate::fail;
 use crate::strategies::check;
 use basil_core::manipulator::{Axis, Handle, MOVE_SNAP, Manipulator, Tool};
-use basil_core::snap::{self, Freedom, MAX_JUMP_PX, SNAP_PX, Snap, SnapPoint};
+use basil_core::snap::{self, Freedom, NEAR_PX, SNAP_PX, Snap, SnapPoint};
 use basil_core::{
     CameraCommand, CameraModel, CameraObservation, Command, Engine, EntityId, Pose, Viewport,
 };
@@ -54,16 +54,20 @@ impl Case {
             .map(|(x, y)| DVec2::new(x, y))
     }
 
-    /// Whether some (source, target) pair is in reach and allowed to snap.
+    /// The distance in space within which a target attracts the moving point `p`.
+    fn near(&self, p: DVec3) -> f64 {
+        NEAR_PX * self.obs.pixel_size(p, &self.vp)
+    }
+
+    /// Whether some (source, target) pair is in reach: on screen and in space.
     fn reachable(&self) -> bool {
         snap::snap_points(&self.raw).iter().any(|s| {
             self.targets.iter().any(|(_, t)| {
                 let (Some(a), Some(b)) = (self.screen(s.point), self.screen(t.point)) else {
                     return false;
                 };
-                let moved = self.screen(s.point + self.freedom.constrain(t.point - s.point));
                 (a - b).length() <= SNAP_PX - 1e-6
-                    && moved.is_some_and(|m| (m - a).length() <= MAX_JUMP_PX - 1e-6)
+                    && (t.point - s.point).length() <= self.near(s.point) - 1e-9
             })
         })
     }
@@ -137,9 +141,10 @@ fn close(a: DVec3, b: DVec3) -> bool {
     (a - b).length() <= 1e-9 * (1.0 + a.length().max(b.length()))
 }
 
-/// SNP-001: whenever another element's snap point is in reach, the move snaps; a snap brings
-/// one of the element's own snap points onto the target along every direction the handle
-/// allows (and moves in no other), and never drags the element far across the screen.
+/// SNP-001: whenever another element's snap point is in reach, on screen and in space, the move
+/// snaps, and otherwise it doesn't; a snap brings one of the element's own snap points onto the
+/// target along every direction the handle allows (and moves in no other), and never carries the
+/// element farther than that reach.
 pub fn snp_001<M: CameraModel + Clone>(m: &M) {
     cases(m, |c| {
         let Some(s) = c.snap else {
@@ -162,8 +167,14 @@ pub fn snp_001<M: CameraModel + Clone>(m: &M) {
         };
         prop_assert!(
             (src - tgt).length() <= SNAP_PX + 1e-9,
-            "only points in reach snap"
+            "only points in reach on screen snap"
         );
+        let reach = c.near(s.source.point) + 1e-9;
+        prop_assert!(
+            (s.target.point - s.source.point).length() <= reach,
+            "only points close in space snap"
+        );
+        prop_assert!(s.offset.length() <= reach, "never jumps");
         let met = s.source.point + s.offset;
         let gap = c.freedom.constrain(s.target.point - met);
         prop_assert!(
@@ -174,10 +185,6 @@ pub fn snp_001<M: CameraModel + Clone>(m: &M) {
             close(c.freedom.constrain(s.offset), s.offset),
             "moves only along free directions"
         );
-        let moved = c
-            .screen(met)
-            .ok_or_else(|| fail("moved behind the camera"))?;
-        prop_assert!((moved - src).length() <= MAX_JUMP_PX + 1e-9, "never jumps");
         Ok(())
     });
 }

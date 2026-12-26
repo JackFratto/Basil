@@ -108,6 +108,7 @@ fn eye_button(name: &str, hidden: bool) -> Element {
 
 pub fn tool_button(tool: Tool) -> &'static str {
     match tool {
+        Tool::Select => "tool-select",
         Tool::Move => "tool-move",
         Tool::Rotate => "tool-rotate",
         Tool::Scale => "tool-scale",
@@ -448,24 +449,21 @@ impl Panel {
         }
     }
 
-    /// Tool buttons: enabled with a selection, pressed for the active tool. With several
-    /// elements selected only Move works (it moves them all).
+    /// Tool buttons: pressed for the active tool, disabled where the selection can't use one.
     pub fn update_tools(&self) {
-        let count = self.viewer.session().selected().len();
-        let tool = if count > 1 {
-            Tool::Move
-        } else {
-            self.viewer.tool()
-        };
-        let inserting = self.viewer.session().is_inserting() || self.viewer.session().is_drawing();
+        let tool = self.viewer.tool();
+        let s = self.viewer.session();
+        let building = s.is_inserting() || s.is_drawing() || s.brush_state().is_some();
         for t in Tool::ALL {
             let b: HtmlButtonElement = el(tool_button(t));
             let usable = self.viewer.session().can_use(t);
-            b.set_disabled(count == 0 || !usable || (count > 1 && t != Tool::Move));
-            set_pressed(&b, count > 0 && t == tool && !inserting);
+            b.set_disabled(!usable);
+            set_pressed(&b, t == tool && !building);
         }
+        let snapping: HtmlButtonElement = el("snapping");
+        set_pressed(&snapping, self.viewer.session().snapping());
         let insert: HtmlButtonElement = el("insert");
-        set_pressed(&insert, inserting);
+        set_pressed(&insert, self.viewer.session().is_inserting());
         // While placing, the button names what's being placed.
         let label = self
             .viewer

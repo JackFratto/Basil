@@ -23,7 +23,7 @@ The words Basil's code and docs use, and where each one lives.
 | Pose | Where a box entity is and how big: origin, rotation and size. Edit tools change poses | `basil_core::Pose` |
 | Predecessor | An install link: the entity carrying it installs after the entity named, at least `lag` later | `basil_core::Predecessor` |
 | Session | Everything a person does with a model, independent of platform: selection, gizmos, editing, undo, playback, hover | `basil_session::Session` |
-| Snap | While moving an element, its corners, edge midpoints and face centers lock onto another element's when close on screen | `basil_core::snap` |
+| Snap | With snapping on (it starts off), a moving element's corners, edge midpoints and face centers lock onto another element's when they come close, on screen and in the model | `basil_core::snap` |
 | Status | Where an entity stands at the current time: not yet installed, in place, or removed | `basil_session::describe::Status` |
 | System | A building system (structure, HVAC, cold water) that colors its entities in system views; entities name it in the `system` property | `basil_core::System` |
 | Turntable | The camera model: orbiting keeps the eye's height (CAM-001) and never rolls | `basil_core::camera` |

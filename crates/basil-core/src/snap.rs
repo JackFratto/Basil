@@ -1,8 +1,10 @@
 //! Object snaps: the corners, edge midpoints and face centers of elements. While an element is
-//! moved (or a new one placed), whenever one of its own snap points comes within [`SNAP_PX`] of
-//! another element's on screen, the move is corrected so the two meet: exactly for a free move,
-//! lined up along the handle's axis or plane for a constrained one. With nothing in reach, the
-//! move rounds to the [`MOVE_SNAP`](crate::manipulator::MOVE_SNAP) grid instead.
+//! moved (or a new one placed) with snapping on, whenever one of its own snap points comes near
+//! another element's, the move is corrected so the two meet: exactly for a free move, lined up
+//! along the handle's axis or plane for a constrained one. Near means near in the model
+//! ([`NEAR_PX`]), not only on screen ([`SNAP_PX`]): a point far behind the element may look close
+//! to it, but nobody is aiming at it. With nothing in reach, the move rounds to the
+//! [`MOVE_SNAP`](crate::manipulator::MOVE_SNAP) grid instead.
 //!
 //! Pure functions of poses and the camera observation, so snapping is testable without a host.
 
@@ -14,10 +16,10 @@ use glam::DVec2;
 use std::collections::HashMap;
 
 /// Screen distance (logical px) within which two snap points attract.
-pub const SNAP_PX: f64 = 10.0;
-/// A snap may move the element at most this far on screen (px) from where the pointer put it,
-/// so a constrained move never jumps.
-pub const MAX_JUMP_PX: f64 = 2.0 * SNAP_PX;
+pub const SNAP_PX: f64 = 6.0;
+/// They must also be this close in space: a length that would look this many pixels long at the
+/// moving point. So a snap never carries an element farther than this either.
+pub const NEAR_PX: f64 = 2.0 * SNAP_PX;
 
 /// What kind of point a snap found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -127,11 +129,54 @@ pub struct Snap {
     pub source: SnapPoint,
 }
 
+/// How good a pair is, best first: how close on screen, then corners before midpoints before face
+/// centers (the target's kind, then the source's), then the lowest entity id.
+type Rank = (f64, SnapKind, SnapKind, EntityId);
+
+/// One of the moving element's snap points, seen by the camera.
+struct Source {
+    snap: SnapPoint,
+    screen: DVec2,
+    /// How far from it (meters) a target may be: [`NEAR_PX`] at its distance.
+    near: f64,
+}
+
+impl Source {
+    /// `None` behind the camera.
+    fn new(snap: SnapPoint, obs: &CameraObservation, vp: &Viewport) -> Option<Self> {
+        Some(Source {
+            snap,
+            screen: obs.project_to_screen(snap.point, vp)?.into(),
+            near: NEAR_PX * obs.pixel_size(snap.point, vp),
+        })
+    }
+
+    /// Its rank with the target `t` of `entity`, seen at `at`, if that is in reach.
+    fn reaches(&self, entity: EntityId, t: &SnapPoint, at: DVec2) -> Option<Rank> {
+        let d = (at - self.screen).length();
+        let near = d <= SNAP_PX && (t.point - self.snap.point).length() <= self.near;
+        near.then(|| rank(d, t, &self.snap, entity))
+    }
+
+    fn snap(&self, entity: EntityId, t: &SnapPoint, freedom: Freedom) -> Snap {
+        Snap {
+            offset: freedom.constrain(t.point - self.snap.point),
+            target: *t,
+            entity,
+            source: self.snap,
+        }
+    }
+}
+
+/// Quantized, so float noise can't reorder equally close pairs.
+fn rank(px: f64, target: &SnapPoint, source: &SnapPoint, entity: EntityId) -> Rank {
+    ((px * 64.0).round() / 64.0, target.kind, source.kind, entity)
+}
+
 /// The best object snap between the moving element's `sources` and the `targets` (snap points
-/// of other elements): the pair closest together on screen within [`SNAP_PX`] whose correction,
-/// limited to `freedom`, moves the element no more than [`MAX_JUMP_PX`]. Ties go to corners,
-/// then midpoints, then face centers, then the lowest entity id, so the result is
-/// deterministic.
+/// of other elements): of the pairs within [`SNAP_PX`] on screen and [`NEAR_PX`] in space, the
+/// closest on screen, its correction limited to `freedom`. Ties go to corners, then midpoints,
+/// then face centers, then the lowest entity id, so the result is deterministic.
 pub fn find(
     sources: &[SnapPoint],
     targets: &[(EntityId, SnapPoint)],
@@ -139,44 +184,55 @@ pub fn find(
     obs: &CameraObservation,
     vp: &Viewport,
 ) -> Option<Snap> {
-    let screen = |p: Vec3| obs.project_to_screen(p, vp).map(|(x, y)| DVec2::new(x, y));
-    let src: Vec<(SnapPoint, DVec2)> = sources
+    let sources: Vec<Source> = sources
         .iter()
-        .filter_map(|s| Some((*s, screen(s.point)?)))
+        .filter_map(|s| Source::new(*s, obs, vp))
         .collect();
-    let mut best: Option<((f64, SnapKind, SnapKind, EntityId), Snap)> = None;
+    let mut best: Option<(Rank, Snap)> = None;
     for (entity, t) in targets {
-        let Some(ts) = screen(t.point) else { continue };
-        for (s, ss) in &src {
-            let d = (ts - *ss).length();
-            if d > SNAP_PX {
-                continue;
-            }
-            // Quantize so float noise can't reorder equally close pairs.
-            let key = ((d * 64.0).round() / 64.0, t.kind, s.kind, *entity);
-            if best.as_ref().is_some_and(|(k, _)| {
-                (k.0, k.1, k.2, k.3)
-                    .partial_cmp(&key)
-                    .is_some_and(|o| o.is_le())
-            }) {
-                continue;
-            }
-            let offset = freedom.constrain(t.point - s.point);
-            let Some(moved) = screen(s.point + offset) else {
+        let Some(at) = obs.project_to_screen(t.point, vp) else {
+            continue;
+        };
+        for s in &sources {
+            let Some(rank) = s.reaches(*entity, t, at.into()) else {
                 continue;
             };
-            if (moved - *ss).length() > MAX_JUMP_PX {
-                continue;
+            if best.as_ref().is_none_or(|(b, _)| rank < *b) {
+                best = Some((rank, s.snap(*entity, t, freedom)));
             }
-            best = Some((
-                key,
-                Snap {
-                    offset,
-                    target: *t,
-                    entity: *entity,
-                    source: *s,
-                },
-            ));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+/// The snap point a pointer means when it is over `point` on a surface whose `normal` faces the
+/// viewer: the closest one on screen within [`SNAP_PX`], however far in front of the surface it
+/// is (just off an element's corner, the pointer is over whatever lies beyond), but none hidden
+/// behind the surface.
+pub fn find_at_pointer(
+    point: Vec3,
+    normal: Vec3,
+    targets: &[(EntityId, SnapPoint)],
+    obs: &CameraObservation,
+    vp: &Viewport,
+) -> Option<Snap> {
+    let pointer = SnapPoint {
+        point,
+        kind: SnapKind::Corner,
+    };
+    let source = Source::new(pointer, obs, vp)?;
+    let mut best: Option<(Rank, Snap)> = None;
+    for (entity, t) in targets {
+        let Some(at) = obs.project_to_screen(t.point, vp) else {
+            continue;
+        };
+        let px = (DVec2::from(at) - source.screen).length();
+        if px > SNAP_PX || normal.dot(t.point - point) < -source.near {
+            continue;
+        }
+        let rank = rank(px, t, &pointer, *entity);
+        if best.as_ref().is_none_or(|(b, _)| rank < *b) {
+            best = Some((rank, source.snap(*entity, t, Freedom::Free)));
         }
     }
     best.map(|(_, s)| s)
@@ -303,50 +359,23 @@ impl SnapTargets for SnapIndex {
         if !self.fits(obs, vp) {
             return find(sources, &self.targets, freedom, obs, vp);
         }
-        let screen = |p: Vec3| obs.project_to_screen(p, vp).map(|(x, y)| DVec2::new(x, y));
         // [`find`] keeps the first of equally good pairs, scanning targets then sources: the
-        // smallest (key, target, source). The same order here.
-        type Key = ((f64, SnapKind, SnapKind, EntityId), usize, usize);
-        let mut best: Option<(Key, Snap)> = None;
+        // smallest (rank, target, source). The same order here.
+        let mut best: Option<((Rank, usize, usize), Snap)> = None;
         for (si, s) in sources.iter().enumerate() {
-            let Some(ss) = screen(s.point) else { continue };
-            let (cx, cy) = cell(ss);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    let Some(near) = self.cells.get(&(cx + dx, cy + dy)) else {
-                        continue;
-                    };
-                    for &ti in near {
-                        let (entity, t) = self.targets[ti];
-                        let Some(ts) = self.screen[ti] else { continue };
-                        let d = (ts - ss).length();
-                        if d > SNAP_PX {
-                            continue;
-                        }
-                        let key = (((d * 64.0).round() / 64.0, t.kind, s.kind, entity), ti, si);
-                        if best
-                            .as_ref()
-                            .is_some_and(|(k, _)| k.partial_cmp(&key).is_some_and(|o| o.is_le()))
-                        {
-                            continue;
-                        }
-                        let offset = freedom.constrain(t.point - s.point);
-                        let Some(moved) = screen(s.point + offset) else {
-                            continue;
-                        };
-                        if (moved - ss).length() > MAX_JUMP_PX {
-                            continue;
-                        }
-                        best = Some((
-                            key,
-                            Snap {
-                                offset,
-                                target: t,
-                                entity,
-                                source: *s,
-                            },
-                        ));
-                    }
+            let Some(s) = Source::new(*s, obs, vp) else {
+                continue;
+            };
+            let (cx, cy) = cell(s.screen);
+            let cells = (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (cx + dx, cy + dy)));
+            for &ti in cells.filter_map(|c| self.cells.get(&c)).flatten() {
+                let (entity, t) = &self.targets[ti];
+                let Some(rank) = self.screen[ti].and_then(|at| s.reaches(*entity, t, at)) else {
+                    continue;
+                };
+                let key = (rank, ti, si);
+                if best.as_ref().is_none_or(|(b, _)| key < *b) {
+                    best = Some((key, s.snap(*entity, t, freedom)));
                 }
             }
         }
@@ -511,6 +540,59 @@ mod tests {
             }
         }
         assert!(found > 200, "only {found} searches found a snap");
+    }
+
+    #[test]
+    fn points_that_only_line_up_on_screen_do_not_snap() {
+        let (obs, vp) = camera();
+        let moving = snap_points(&cube(0.0));
+        let corner = moving
+            .iter()
+            .find(|p| p.kind == SnapKind::Corner)
+            .unwrap()
+            .point;
+        let px = obs.pixel_size(corner, &vp);
+        let away = (corner - obs.eye).normalize();
+        let at = |point| {
+            [(
+                EntityId(9),
+                SnapPoint {
+                    point,
+                    kind: SnapKind::Corner,
+                },
+            )]
+        };
+        let found = |t: Vec3, f| find(&moving, &at(t), f, &obs, &vp);
+        // Right behind the corner on screen, but metres deeper into the model.
+        for f in [
+            Freedom::Free,
+            Freedom::Line(Vec3::Y),
+            Freedom::Plane(Vec3::Z),
+        ] {
+            assert_eq!(found(corner + away * 3.0, f), None);
+            assert!(found(corner + away * (8.0 * px), f).is_some(), "{f:?}");
+        }
+        // Beside it on screen: a few pixels away is in reach, a little more isn't.
+        assert!(found(corner + obs.right * (5.0 * px), Freedom::Free).is_some());
+        assert_eq!(found(corner + obs.right * (-7.0 * px), Freedom::Free), None);
+    }
+
+    #[test]
+    fn the_pointer_finds_corners_it_can_see() {
+        let (obs, vp) = camera();
+        let targets = targets(&cube(0.0));
+        let near_top = Vec3::new(0.5, -0.5, 1.0);
+        let (x, y) = obs.project_to_screen(near_top, &vp).unwrap();
+        // Just off the corner, the pointer is over the ground well behind the cube.
+        let ray = obs.screen_ray(x, y - 3.0, &vp);
+        let ground = ray.at(ray.intersect_plane_z(0.0).unwrap());
+        assert!((ground - near_top).length() > 1.0);
+        let s = find_at_pointer(ground, Vec3::Z, &targets, &obs, &vp).unwrap();
+        assert_eq!(s.target.point, near_top);
+        assert!((ground + s.offset - near_top).length() < 1e-9);
+        // Through the top of a slab in front of it, the same corner is hidden.
+        let slab = ray.at(ray.intersect_plane_z(2.0).unwrap());
+        assert_eq!(find_at_pointer(slab, Vec3::Z, &targets, &obs, &vp), None);
     }
 
     #[test]

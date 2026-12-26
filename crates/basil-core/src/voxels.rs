@@ -119,7 +119,7 @@ pub fn default_materials() -> Vec<Material> {
 pub enum Rim {
     /// Only its material does.
     Paint,
-    /// It is level inside, and slopes away from the outline.
+    /// It carries on inside as it is up to the outline, and slopes away from it.
     Slope,
     /// It is cut straight up and down.
     Cut,
@@ -282,7 +282,8 @@ pub struct Voxels {
 pub enum Crossing {
     /// Only its material does.
     Paint(f64),
-    /// Level from the node inside the outline up to it: the first (`true`) or the second.
+    /// The ground carries on up to it from the node inside the outline, the first (`true`) or the
+    /// second, and slopes away from there to the other.
     Slope(f64, bool),
     /// Cut straight up and down.
     Cut(f64),
@@ -299,23 +300,34 @@ pub struct Split {
     t: f64,
     /// The shape changes there, not just the material.
     sharp: bool,
+    /// Which side the ground carries on up to it from, if it slopes away from it on the other: the
+    /// first corner's (0) or the second's (1).
+    inside: Option<usize>,
 }
 
 impl Split {
     /// `crossing` between corners `a` and `b`. Two triangles share those corners, one of them the
     /// other way round: both make it from the same end and [`Split::turned`] it, so that they
     /// agree to the last bit.
-    pub fn new(crossing: Crossing, a: Vec3, b: Vec3) -> Split {
-        let (t, z, sharp) = match crossing {
-            Crossing::Paint(t) => (t, [a.z + (b.z - a.z) * t; 2], false),
-            Crossing::Slope(t, first) => (t, [if first { a.z } else { b.z }; 2], true),
-            Crossing::Cut(t) => (t, [a.z, b.z], true),
+    ///
+    /// Up to an outline the ground goes on as it comes to each corner: rising by `rise` a step, from
+    /// `a` toward `b` and from `b` toward `a`.
+    fn new(crossing: Crossing, a: Vec3, b: Vec3, rise: [f64; 2]) -> Split {
+        let up_to = |t: f64| [a.z + rise[0] * t, b.z + rise[1] * (1.0 - t)];
+        let (t, z, sharp, inside) = match crossing {
+            Crossing::Paint(t) => (t, [a.z + (b.z - a.z) * t; 2], false, None),
+            Crossing::Slope(t, first) => {
+                let side = usize::from(!first);
+                (t, [up_to(t)[side]; 2], true, Some(side))
+            }
+            Crossing::Cut(t) => (t, in_step(up_to(t), rise), true, None),
         };
         Split {
             at: [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t],
             z,
             t,
             sharp,
+            inside,
         }
     }
 
@@ -324,6 +336,7 @@ impl Split {
         Split {
             z: [self.z[1], self.z[0]],
             t: 1.0 - self.t,
+            inside: self.inside.map(|side| 1 - side),
             ..self
         }
     }
@@ -338,12 +351,34 @@ impl Split {
     }
 }
 
+/// The heights `z` of the ground either side of a cut, coming to it by `rise` a step, without what
+/// their rounding to whole millimetres has added. Ground moved up or down in one piece slopes the
+/// same on both sides, and stands apart by as much all along the cut: by whole centimetres, as the
+/// tools move it. So its contours cross the cut without a gap.
+fn in_step(z: [f64; 2], rise: [f64; 2]) -> [f64; 2] {
+    /// What rounding can add to each (meters).
+    const ROUNDING: f64 = 2.5e-3;
+    const STEP: f64 = 0.01;
+    let apart = z[0] - z[1];
+    let whole = (apart / STEP).round() * STEP;
+    // (Ground cut to a level that it meets there has no step at all.)
+    let one_piece = (rise[0] + rise[1]).abs() <= ROUNDING || whole == 0.0;
+    if one_piece && (apart - whole).abs() <= ROUNDING {
+        let middle = (z[0] + z[1]) * 0.5;
+        if whole == 0.0 {
+            return [middle; 2];
+        }
+        return [middle + whole * 0.5, middle - whole * 0.5];
+    }
+    z
+}
+
 /// What the ground does just past a corner of a [`Region`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Beyond {
     /// It carries on, or ends in another material.
     Same,
-    /// Level up to here, it slopes down from here.
+    /// It slopes down from here, more than up to here.
     Falls,
     /// A vertical face joins it to ground at this height.
     Step(f64),
@@ -431,14 +466,12 @@ pub fn regions(corners: [Vec3; 3], splits: [Option<Split>; 3]) -> (Vec<Region>, 
             share[(k + 1) % 3] = split.t;
         }
         let (here, there) = (split.z[side], split.z[1 - side]);
-        // (The side a slope is level on is the one whose corner is as high as the split.)
-        let level = split.sharp && corners[own].z == here;
         Corner {
             at: split.point(side),
             share,
             beyond: if split.is_cut() {
                 Beyond::Step(there)
-            } else if level && corners[(k + 1 - side) % 3].z < here {
+            } else if split.inside == Some(side) && corners[(k + 1 - side) % 3].z < here {
                 Beyond::Falls
             } else {
                 Beyond::Same
@@ -958,6 +991,7 @@ impl Voxels {
     /// The splits between `nodes`, the corners of a triangle at `corners`, where `crossing` (asked
     /// from the node that comes first) says there is one.
     pub fn splits(
+        &self,
         nodes: [(i64, i64); 3],
         corners: [Vec3; 3],
         crossing: impl Fn((i64, i64), (i64, i64)) -> Option<Crossing>,
@@ -966,11 +1000,40 @@ impl Voxels {
             let n = (k + 1) % 3;
             let first = |p: (i64, i64)| (p.1, p.0);
             if first(nodes[k]) < first(nodes[n]) {
-                crossing(nodes[k], nodes[n]).map(|c| Split::new(c, corners[k], corners[n]))
+                crossing(nodes[k], nodes[n])
+                    .map(|c| self.split(c, [nodes[k], nodes[n]], [corners[k], corners[n]]))
             } else {
-                crossing(nodes[n], nodes[k]).map(|c| Split::new(c, corners[n], corners[k]).turned())
+                crossing(nodes[n], nodes[k])
+                    .map(|c| self.split(c, [nodes[n], nodes[k]], [corners[n], corners[k]]))
+                    .map(Split::turned)
             }
         })
+    }
+
+    /// The split where `crossing` is between neighboring `nodes`, `at` these places (the one that
+    /// comes first, first).
+    pub fn split(&self, crossing: Crossing, nodes: [(i64, i64); 2], at: [Vec3; 2]) -> Split {
+        let [a, b] = nodes;
+        let rise = match crossing {
+            Crossing::Paint(_) => [0.0; 2],
+            _ => [self.rise(a, b), self.rise(b, a)],
+        };
+        Split::new(crossing, at[0], at[1], rise)
+    }
+
+    /// How much the ground rises (meters) in the step that comes to node `a` on the way to its
+    /// neighbor `b`: none known if another outline is in that step.
+    fn rise(&self, a: (i64, i64), b: (i64, i64)) -> f64 {
+        /// A rise of a millimetre may be no more than the heights' rounding, and counts for nothing;
+        /// from a few on, one counts for nearly all it is (mm).
+        const ROUNDING: f64 = 1.5;
+        let before = (2 * a.0 - b.0, 2 * a.1 - b.1);
+        if self.crossing(before, a).is_some() {
+            return 0.0;
+        }
+        let mm = f64::from(self.ground(a.0, a.1) - self.ground(before.0, before.1));
+        let sure = 1.0 - (ROUNDING / mm).powi(2);
+        if sure > 0.0 { mm * sure / 1000.0 } else { 0.0 }
     }
 
     /// The surface over the square north-east of node (`i`, `j`) where an outline shapes it: its
@@ -987,7 +1050,7 @@ impl Voxels {
         let mut any = false;
         for nodes in self.triangles(i, j) {
             let corners = nodes.map(|(a, b)| self.node(a, b));
-            let splits = Voxels::splits(nodes, corners, |a, b| self.crossing(a, b));
+            let splits = self.splits(nodes, corners, |a, b| self.crossing(a, b));
             any |= splits.iter().any(Option::is_some);
             let (regions, walls) = regions(corners, splits);
             for r in regions {

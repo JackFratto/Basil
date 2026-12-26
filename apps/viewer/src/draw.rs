@@ -217,11 +217,10 @@ pub fn sync(session: &Session) {
         DrawStep::Outline if state.points >= 3 => {
             "Shift+click: corner · click the first point or Enter: close · Backspace: undo · Esc cancels"
         }
-        DrawStep::Outline => {
-            "Shift+click: corner · Backspace: undo · Esc cancels · Alt draws freely"
-        }
+        DrawStep::Outline => "Shift+click: corner · Backspace: undo · Esc cancels",
         DrawStep::Level => "Click to set · Backspace: reopen · Esc cancels",
-        _ => "Esc cancels · Alt draws freely",
+        _ if session.snapping() => "Esc cancels · Hold Ctrl or ⌘ to draw freely",
+        _ => "Esc cancels · Hold Ctrl or ⌘ to snap",
     };
     let title = create("strong", "", label);
     if let DrawKind::Terrain { color } = state.kind {

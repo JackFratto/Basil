@@ -3,14 +3,14 @@
 //! other: the brushes ([`crate::brush`]) smooth, raise, lower, flatten and repaint it.
 //!
 //! 1. **Outline.** Click points on whatever is under the pointer; the outline is a smooth curve
-//!    through them, sharp at points clicked with Shift. They snap like the rest of the Draw tool
-//!    (other elements' points, else the grid, lined up with the first point) and stay on its
-//!    level. Backspace takes the last point back. Click the first point again, or press Enter,
+//!    through them, sharp at points clicked with Shift. With snapping on they click like the rest
+//!    of the Draw tool's (onto other elements' points, else the grid, lined up with the first
+//!    point). They stay on the first one's level. Backspace takes the last point back. Click the first point again, or press Enter,
 //!    to close it (three points at least).
 //! 2. **Level.** The pad starts level with the ground at its first point (a flat patch of a new
-//!    color: a lawn, paving, water); move up to raise it or down to cut it, in steps of
-//!    [`PAD_STEP`], or while the ground is drawn as card, onto whole sheets (Alt: freely).
-//!    Click to make it: one undoable step, in the color chosen. Without a site yet, it makes one:
+//!    color: a lawn, paving, water); move up to raise it or down to cut it: by whole
+//!    sheets while the ground is drawn as card, else freely, or in steps of [`PAD_STEP`] with
+//!    snapping on. Click to make it: one undoable step, in the color chosen. Without a site yet, it makes one:
 //!    level ground around the drawing.
 //!
 //! The sides ([`PadSides`]) fall or climb from the outline at the slope chosen until they meet
@@ -21,12 +21,12 @@
 //! Esc cancels at any step.
 
 use super::{
-    DRAW_COLOR, DrawKind, DrawState, DrawStep, Drawing, GRID_STEPS, Spot, Stage, grid_patch,
-    line_param, marker, round_from,
+    DRAW_COLOR, DrawKind, DrawState, DrawStep, Drawing, FLAT_PX, GRID_STEPS, POINT_PX, STROKE,
+    Spot, Stage, grid_patch, line_param, marker, round_from,
 };
 use crate::{Session, signed_length};
 use basil_core::outline::{self, Point};
-use basil_core::sketch::{Inked, Sketch, rgba};
+use basil_core::sketch::{Pen, Sketch, rgba};
 use basil_core::snap::Snap;
 use basil_core::voxels::{self, ColumnEdit, EDGE_REACH, Edge, Outlines, Rim, Run, Voxels};
 use basil_core::{Aabb, EngineError, Terrain, Vec3};
@@ -120,13 +120,6 @@ pub fn parse_color(s: &str) -> Option<[f32; 3]> {
     Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
-/// Where a pad on ground at `z` starts: level with it, or on the sheet of card drawn there.
-pub(crate) fn level_of(z: f64, style: GroundStyle) -> f64 {
-    style
-        .interval()
-        .map_or(z, |sheet| (z / sheet + 1e-6).floor() * sheet)
-}
-
 /// The step a pad's level snaps to (meters).
 fn level_step(style: GroundStyle) -> f64 {
     style.interval().unwrap_or(PAD_STEP)
@@ -207,24 +200,25 @@ pub(super) fn state(kind: DrawKind, stage: &Stage, style: GroundStyle) -> Option
     })
 }
 
-/// The readout: the grid, then the outline's area, then the height of the pad above the ground it
+/// The readout: the grid (while `snapping`), then the outline's area, then the height of the pad above the ground it
 /// starts on.
 pub(super) fn readout(
     stage: &Stage,
     state: &DrawState,
     style: GroundStyle,
+    snapping: bool,
 ) -> Option<(String, Option<usize>)> {
     Some(match stage {
         Stage::Outline { points, .. } if points.len() >= 2 => {
             let plan: Vec<Point> = state.outline.iter().map(|p| [p.x, p.y]).collect();
             (format!("{:.1} m\u{b2}", outline::area(&plan)), None)
         }
-        Stage::Outline { .. } => (
+        Stage::Outline { .. } if snapping => (
             format!("{} grid", crate::annotate::format_length(state.grid)),
             None,
         ),
         Stage::Level { start, top, .. } => (
-            format!("H {}", signed_length(top - level_of(start.point.z, style))),
+            format!("H {}", signed_length(top - style.drawn_at(start.point.z))),
             Some(2),
         ),
         _ => return None,
@@ -240,7 +234,6 @@ impl Session {
         color: [f32; 3],
         x: f64,
         y: f64,
-        snapping: bool,
     ) -> Result<(), EngineError> {
         match d.stage.clone() {
             Stage::Outline {
@@ -254,9 +247,9 @@ impl Session {
                 } else {
                     let found = match start {
                         Some(s) if !points.is_empty() => {
-                            self.draw_corner(&s, x, y, snapping).map(|(p, _)| (s, p))
+                            self.draw_corner(&s, x, y).map(|(p, _)| (s, p))
                         }
-                        _ => self.draw_start(x, y, snapping).map(|(s, _)| (s, s.point)),
+                        _ => self.pad_start(x, y).map(|(s, _)| (s, s.point)),
                     };
                     let Some((start, p)) = found else {
                         return Ok(());
@@ -280,7 +273,7 @@ impl Session {
                 corners,
                 ..
             } => {
-                let top = self.pad_top(&start, x, y, snapping);
+                let top = self.pad_top(&start, x, y);
                 self.grade_pad(&points, &corners, top, color)?;
                 d.stage = Stage::Outline {
                     start: None,
@@ -361,12 +354,7 @@ impl Session {
     }
 
     /// Follow the pointer with the terrain step in progress.
-    pub(super) fn follow_terrain(
-        &self,
-        stage: &mut Stage,
-        at: Option<(f64, f64)>,
-        snapping: bool,
-    ) -> Option<Snap> {
+    pub(super) fn follow_terrain(&self, stage: &mut Stage, at: Option<(f64, f64)>) -> Option<Snap> {
         match stage {
             Stage::Outline {
                 start,
@@ -380,7 +368,7 @@ impl Session {
                     return None;
                 };
                 if points.is_empty() {
-                    let found = self.draw_start(x, y, snapping);
+                    let found = self.pad_start(x, y);
                     *start = found.map(|f| f.0);
                     *next = start.map(|s| s.point);
                     return found.and_then(|f| f.1);
@@ -398,13 +386,13 @@ impl Session {
                     return None;
                 }
                 let s = (*start)?;
-                let (p, snap) = self.draw_corner(&s, x, y, snapping)?;
+                let (p, snap) = self.draw_corner(&s, x, y)?;
                 *next = Some(p);
                 snap
             }
             Stage::Level { start, top, .. } => {
                 if let Some((x, y)) = at {
-                    *top = self.pad_top(start, x, y, snapping);
+                    *top = self.pad_top(start, x, y);
                 }
                 None
             }
@@ -426,8 +414,9 @@ impl Session {
     }
 
     /// The level for the pointer at (`x`, `y`): up or down the vertical through the first point,
-    /// from the ground there, in steps (freely without `snapping`).
-    fn pad_top(&self, start: &Spot, x: f64, y: f64, snapping: bool) -> f64 {
+    /// from the ground there: in whole sheets where the ground is card (there is nothing between
+    /// them to show), else in steps of [`PAD_STEP`] while snapping.
+    fn pad_top(&self, start: &Spot, x: f64, y: f64) -> f64 {
         let anchor = start.point;
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let ray = obs.screen_ray(x, y, &vp);
@@ -437,10 +426,12 @@ impl Session {
                 Some((cy - y) * obs.pixel_size(anchor, &vp))
             })
             .unwrap_or(0.0);
-        let base = level_of(anchor.z, self.ground_style);
+        let base = self.ground_style.drawn_at(anchor.z);
         let top = base + raw;
-        if snapping {
+        if self.snaps() || self.ground_style.interval().is_some() {
             round_from(top, base, level_step(self.ground_style))
+        } else if raw.abs() < FLAT_PX * obs.pixel_size(anchor, &vp) {
+            base
         } else {
             top
         }
@@ -501,7 +492,7 @@ impl Session {
 ///
 /// Columns are placed by their distance from the outline, not by whether they are in it, and those
 /// beside it keep that distance, so the pad's rim follows its curve and not the grid. So does the
-/// line where the sides meet level ground.
+/// line where the sides meet the ground.
 fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<ColumnEdit> {
     let ends = poly.iter().fold(
         [
@@ -519,6 +510,9 @@ fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<C
             ]
         },
     );
+    /// How much faster (or slower) than the way out from the outline the sides can part from ground
+    /// that itself slopes.
+    const STEEPEST: f64 = 4.0;
     let rim = if run > 0.0 { Rim::Slope } else { Rim::Cut };
     let ground = |runs: &[Run]| runs.last().map_or(0, Run::top);
     let mut edits = Vec::new();
@@ -530,11 +524,12 @@ fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<C
             // Sides reach as far as the slope takes to close the gap: no farther than that from
             // the box around the outline, so most of a site is passed over cheaply.
             let toe = f64::from((top - h).abs()) / 1000.0 * run;
+            let reach = toe + STEEPEST * EDGE_REACH;
             let (dx, dy) = (
                 (ends[0] - x).max(x - ends[2]).max(0.0),
                 (ends[1] - y).max(y - ends[3]).max(0.0),
             );
-            if dx.max(dy) >= toe + EDGE_REACH {
+            if dx.max(dy) >= reach {
                 continue;
             }
             let index = v.index(i, j) as u32;
@@ -550,7 +545,7 @@ fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<C
                 });
                 continue;
             }
-            if away >= toe + EDGE_REACH {
+            if away >= reach {
                 continue;
             }
             let height = if run > 0.0 {
@@ -560,17 +555,28 @@ fn graded(v: &Voxels, poly: &[Point], top: i32, run: f64, material: u8) -> Vec<C
             } else {
                 h
             };
-            // On level ground, the line where the sides meet it is one too.
-            let level = || {
-                (-1..=1).all(|b| {
-                    (-1..=1).all(|a| {
-                        let (i, j) = v.node_column(i64::from(i) + a, i64::from(j) + b);
-                        (ground(v.column(i, j)) - h).abs() <= 1
-                    })
+            // The line where the sides meet the ground is an outline too: where `away` is `toe`. How
+            // far that is follows from how fast the two part, going across it.
+            let foot = (run > 0.0 && top != h && (away - toe).abs() < STEEPEST * EDGE_REACH)
+                .then(|| {
+                    let rise = |a: i64, b: i64| {
+                        let at = |a: i64, b: i64| {
+                            let (i, j) = v.node_column(i64::from(i) + a, i64::from(j) + b);
+                            f64::from(ground(v.column(i, j)))
+                        };
+                        (at(a, b) - at(-a, -b)) / 1000.0 / (2.0 * v.size)
+                    };
+                    let outward = |a: f64, b: f64| {
+                        const BY: f64 = 0.05;
+                        let at = |k: f64| outline::distance(poly, [x + a * k, y + b * k]);
+                        (at(BY) - at(-BY)) / (2.0 * BY)
+                    };
+                    let climbs = if top > h { run } else { -run };
+                    let parts = (outward(1.0, 0.0) + climbs * rise(1, 0))
+                        .hypot(outward(0.0, 1.0) + climbs * rise(0, 1))
+                        .clamp(1.0 / STEEPEST, STEEPEST);
+                    Edge::new((away - toe) / parts, Rim::Slope)
                 })
-            };
-            let foot = (run > 0.0 && top != h && level())
-                .then(|| Edge::new(away - toe, Rim::Slope))
                 .flatten();
             let was = v.edges.get(&index).copied().unwrap_or_default();
             let old = was.shape.filter(|_| height == h);
@@ -646,7 +652,7 @@ fn level_stage(start: Option<Spot>, points: &[(Vec3, bool)], style: GroundStyle)
         start,
         points,
         corners,
-        top: level_of(start.point.z, style),
+        top: style.drawn_at(start.point.z),
     }
 }
 
@@ -655,10 +661,14 @@ pub(super) struct Ground<'a> {
     pub terrain: Option<&'a Terrain>,
     pub style: GroundStyle,
     pub sides: PadSides,
+    /// Points click onto a grid, so show it.
+    pub snapping: bool,
+    /// The other element's point the next one has caught.
+    pub caught: Option<Vec3>,
 }
 
-/// The terrain draw's overlay: the grid, the outline so far filled in its color, its points (a
-/// square at each corner, a ring on the first that fills when a click would close it), then the
+/// The terrain draw's overlay: the grid while snapping, the outline so far filled in its color, its points (a
+/// square at each corner, a ring on the first, heavier when a click would close it), then the
 /// pad at its level, its sides down (or up) to the line where they meet the ground, and a ruler
 /// of its steps.
 pub(super) fn sketch(
@@ -667,7 +677,7 @@ pub(super) fn sketch(
     on: &Ground<'_>,
     grid: &mut Sketch<'_>,
     fill: &mut Sketch<'_>,
-    pen: &mut Inked<'_>,
+    pen: &mut Pen<'_>,
 ) {
     let ink = |a: f32| rgba(DRAW_COLOR, a);
     let area = |fill: &mut Sketch<'_>, poly: &[Point], z: f64, alpha: f32| {
@@ -683,29 +693,28 @@ pub(super) fn sketch(
             next,
             closes,
         } => {
-            if let (Some(n), Some(s), false) = (next, start, closes) {
+            if let (true, Some(n), Some(s), false) = (on.snapping, next, start, closes) {
                 grid_patch(grid, *n, s.grid);
             }
             let (poly, z) = preview(points, *next, *closes);
             if poly.len() >= 3 {
                 area(fill, &poly, z, 0.35);
-                pen.polyline(&lift(&poly, z), true, 2.2, ink(1.0));
+                pen.polyline(&lift(&poly, z), true, STROKE, ink(1.0));
             } else if poly.len() == 2 {
-                pen.polyline(&lift(&poly, z), false, 2.2, ink(1.0));
+                pen.polyline(&lift(&poly, z), false, STROKE, ink(1.0));
             }
             for (i, (p, corner)) in points.iter().enumerate() {
                 if *corner {
-                    pen.polygon(*p, 4.0, 4, std::f64::consts::FRAC_PI_4, ink(1.0));
+                    pen.square(*p, POINT_PX, ink(1.0));
                 } else {
-                    pen.disc(*p, 3.2, ink(1.0));
+                    pen.disc(*p, POINT_PX, ink(1.0));
                 }
                 if i == 0 && points.len() >= 3 {
-                    let ring = pen.ink.around(*p, 9.0, 24, 0.0);
-                    pen.polyline(&ring, true, if *closes { 3.0 } else { 1.6 }, ink(1.0));
+                    pen.ring(*p, 9.0, if *closes { 2.5 } else { STROKE }, ink(1.0));
                 }
             }
             if let (Some(n), false) = (next, closes) {
-                marker(pen, *n);
+                marker(pen, *n, on.caught);
             }
         }
         Stage::Level {
@@ -715,7 +724,7 @@ pub(super) fn sketch(
             top,
         } => {
             let poly = outline::closed_curve(points, corners);
-            let base = level_of(start.point.z, on.style);
+            let base = on.style.drawn_at(start.point.z);
             area(fill, &poly, *top, 0.55);
             let upper = lift(&poly, *top);
             // Where the sides meet the ground (without a site, level ground), out from the
@@ -740,12 +749,12 @@ pub(super) fn sketch(
                     })
                 })
                 .collect();
-            pen.polyline(&upper, true, 2.2, ink(1.0));
-            pen.polyline(&toe, true, 1.4, ink(0.6));
+            pen.polyline(&upper, true, STROKE, ink(1.0));
+            pen.polyline(&toe, true, 1.0, ink(0.7));
             // A few lines down the sides, so the pad reads as a solid.
             let every = (n / 12).max(1);
             for i in (0..n).step_by(every) {
-                pen.line(toe[i], upper[i], 1.2, ink(0.7));
+                pen.line(toe[i], upper[i], 1.0, ink(0.5));
             }
             // A ruler of steps up (or down) the first point, longer at every fifth.
             let a = start.point;
@@ -753,12 +762,12 @@ pub(super) fn sketch(
             let steps = ((top - base).abs() / step + 1e-6).floor().min(200.0) as i32;
             for k in 1..=steps {
                 let p = Vec3::new(a.x, a.y, base + (top - base).signum() * f64::from(k) * step);
-                let w = pen.ink.pixel(p) * if k % 5 == 0 { 9.0 } else { 5.0 };
-                pen.line(p, p + pen.ink.observation().right * w, 1.4, ink(0.9));
+                let w = pen.pixel(p) * if k % 5 == 0 { 9.0 } else { 5.0 };
+                pen.line(p, p + pen.observation().right * w, 1.0, ink(0.9));
             }
             let peak = Vec3::new(a.x, a.y, *top);
-            pen.line(a, peak, 1.4, ink(0.9));
-            marker(pen, peak);
+            pen.line(a, peak, 1.0, ink(0.9));
+            marker(pen, peak, on.caught);
         }
         _ => {}
     }

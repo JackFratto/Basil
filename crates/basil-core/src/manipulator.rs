@@ -9,8 +9,8 @@
 //!
 //! - **Hue is identity.** X red, Y green, Z blue, always. A hovered or held handle gets
 //!   heavier, never another color, so you can always tell which axis you have.
-//! - **Paper halos.** Every stroke sits on a thin paper outline ([`Inked`]), so handles read
-//!   over any drawing, element color or each other.
+//! - **Hairlines.** Handles are thin, flat [`Mark`]s in full color with nothing around them, as
+//!   fine as the drawing they lie on.
 //! - **Depth without shading.** The far half of a rotate ring thins to a faint hairline; scale
 //!   grips on faces turned away from you are hollow.
 //! - **Fade, don't pop.** A handle turning to point at you fades out (and stops being
@@ -18,25 +18,28 @@
 //! - **One thing at a time.** While dragging, only the held handle stays, with feedback
 //!   ([`Manipulator::sketch_drag`]): a dashed ghost of where the element started, a guide along
 //!   the constraint, and for rotations the swept wedge with its 15° stops.
+//! - **Constraints come later.** Once a move is under way it can be locked to any axis or plane
+//!   ([`Manipulator::lock`]), whichever handle started it, so planes need no handles of their own.
 
 use crate::camera::{CameraObservation, Viewport};
 use crate::coords::Vec3;
 use crate::geom::Ray;
 use crate::scene::Pose;
-use crate::sketch::{Inked, PAPER, pixel_size, rgba};
+use crate::sketch::{Mark, MarkShape, Sketch, pixel_size, rgba};
 use crate::snap::Freedom;
 use glam::{DQuat, DVec2};
 use serde::{Deserialize, Serialize};
-use std::f64::consts::{FRAC_PI_4, TAU};
+use std::f64::consts::TAU;
 use ts_rs::TS;
 
-/// Which edit the gizmo performs.
+/// What the pointer does with the selected element.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Tool {
-    /// Arrows along world X/Y/Z, squares that drag in the XY / YZ / XZ planes; the center drags
-    /// in the screen plane.
+    /// Nothing but selecting: no handles, and hosts show what is selected.
     #[default]
+    Select,
+    /// Arrows along world X/Y/Z; the center drags in the screen plane.
     Move,
     /// Rings about world X/Y/Z through the entity center.
     Rotate,
@@ -47,7 +50,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 3] = [Tool::Move, Tool::Rotate, Tool::Scale];
+    pub const ALL: [Tool; 4] = [Tool::Select, Tool::Move, Tool::Rotate, Tool::Scale];
 
     #[must_use]
     pub fn next(self) -> Tool {
@@ -57,6 +60,7 @@ impl Tool {
 
     pub fn label(self) -> &'static str {
         match self {
+            Tool::Select => "Select",
             Tool::Move => "Move",
             Tool::Rotate => "Rotate",
             Tool::Scale => "Scale",
@@ -64,7 +68,8 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub enum Axis {
     X,
     Y,
@@ -109,12 +114,13 @@ impl Axis {
     }
 }
 
-/// A grabbable part of the gizmo.
+/// A part of the gizmo to drag, or what a move is locked to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Handle {
     /// A move arrow, or a rotate ring about this axis.
     Axis(Axis),
-    /// Move only: drag within the plane perpendicular to this axis (`Plane(Z)` is the XY plane).
+    /// Move only: within the plane perpendicular to this axis (`Plane(Z)` is the XY plane). It
+    /// can't be grabbed: a move under way is locked to it ([`Manipulator::lock`]).
     Plane(Axis),
     /// Scale only: the face on the `positive` (or negative) side of this local axis.
     Face { axis: Axis, positive: bool },
@@ -129,7 +135,8 @@ pub enum Focus {
     Idle,
     /// The pointer is over this handle: it gets heavier.
     Hover(Handle),
-    /// This handle is being dragged: it is the only one drawn.
+    /// This handle is being dragged: it is the only one drawn (for a plane, the center and the
+    /// arrows along it).
     Drag(Handle),
 }
 
@@ -142,7 +149,12 @@ impl Focus {
     }
 
     fn shows(self, h: Handle) -> bool {
-        !matches!(self, Focus::Drag(held) if held != h)
+        match (self, h) {
+            (Focus::Drag(Handle::Plane(n)), Handle::Axis(a)) => a != n,
+            (Focus::Drag(Handle::Plane(_)), Handle::Center) => true,
+            (Focus::Drag(held), h) => held == h,
+            _ => true,
+        }
     }
 }
 
@@ -155,7 +167,7 @@ pub struct Edit {
     pub after: Pose,
 }
 
-/// Snapping steps (snapping is on unless the host turns it off, Alt in the viewer).
+/// Snapping steps, used only while snapping is on.
 pub const MOVE_SNAP: f64 = 0.1;
 pub const ROTATE_SNAP: f64 = std::f64::consts::PI / 12.0; // 15°
 pub const SIZE_SNAP: f64 = 0.1;
@@ -169,26 +181,31 @@ pub const PICK_PX: f64 = 11.0;
 pub const CENTER_PX: f64 = 7.0;
 /// Scale grips sit this far outside the middle of their face (logical px)...
 pub const GRIP_GAP_PX: f64 = 18.0;
-/// ...and are squares this many px from center to side.
+/// ...and are grabbed as squares this many px from center to side.
 pub const GRIP_PX: f64 = 5.0;
 
-const INK: [f32; 3] = [0.16, 0.16, 0.19];
 /// Stroke widths (px): at rest, and hovered or held.
-const STROKE: f64 = 2.25;
-const STROKE_HOT: f64 = 3.5;
+const STROKE: f64 = 1.5;
+const STROKE_HOT: f64 = 2.5;
+/// An arrow's head, `(length, width)` in px: at rest, and hovered or held.
+const HEAD: (f64, f64) = (10.0, 7.0);
+const HEAD_HOT: (f64, f64) = (13.0, 10.0);
+/// The center handle's ring as drawn, and the disc it becomes when hovered (px).
+const CENTER_RING_PX: f64 = 5.0;
+const CENTER_HOT_PX: f64 = 6.0;
 const RING_SEGMENTS: usize = 96;
-/// Move arrow proportions (fractions of the arm length).
+/// Move arrows start this far out (fraction of the arm length).
 const SHAFT_FROM: f64 = 0.17;
-const HEAD_BASE: f64 = 0.78;
-const HEAD_RADIUS: f64 = 0.062;
-/// Plane squares span this range along both of their axes.
-const PLANE_SPAN: (f64, f64) = (0.24, 0.46);
 /// A handle along a direction fades out as |cos| to the viewer goes across this range...
 const FACING_FADE: (f64, f64) = (0.93, 0.99);
-/// ...a plane square fades in as its normal turns toward the viewer across this one...
-const EDGE_ON_FADE: (f64, f64) = (0.12, 0.3);
-/// ...and either can be grabbed only while at least this visible.
+/// ...and can be grabbed only while at least this visible.
 const GRABBABLE: f64 = 0.25;
+/// A plane seen flatter than this (sine of the angle) can't be pointed at: a move locked to it
+/// goes across the view instead, as far as the plane allows.
+const EDGE_ON: f64 = 0.1;
+/// Toward a plane's horizon a pointer ray meets it ever farther off: rays flatter than this slope
+/// count as this steep, so a move stops short of the horizon instead of flying past it.
+const HORIZON: f64 = 0.05;
 
 /// A gizmo anchored on an entity's pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -261,17 +278,6 @@ const BOX_EDGES: [(usize, usize); 12] = [
     (2, 6),
     (3, 7),
 ];
-
-/// Whether `p` is inside the convex polygon `poly` (either winding), or within `margin` px of it.
-fn inside_convex(p: DVec2, poly: &[DVec2], margin: f64) -> bool {
-    let n = poly.len();
-    let cross = |i: usize| {
-        let (a, b) = (poly[i], poly[(i + 1) % n]);
-        (b - a).perp_dot(p - a)
-    };
-    let inside = (0..n).all(|i| cross(i) >= 0.0) || (0..n).all(|i| cross(i) <= 0.0);
-    inside || (0..n).any(|i| dist_to_segment(p, poly[i], poly[(i + 1) % n]) <= margin)
-}
 
 fn snap(v: f64, step: f64, on: bool) -> f64 {
     if on { (v / step).round() * step } else { v }
@@ -358,33 +364,6 @@ impl Manipulator {
     pub fn facing_alpha(&self, dir: Vec3, obs: &CameraObservation) -> f64 {
         let f = dir.dot(self.toward_viewer(obs)).abs();
         1.0 - smoothstep(FACING_FADE.0, FACING_FADE.1, f)
-    }
-
-    /// How visible the plane square across `normal` is: 0 edge-on, 1 once turned toward you.
-    fn plane_alpha(&self, normal: Axis, obs: &CameraObservation) -> f64 {
-        let f = normal.unit().dot(self.toward_viewer(obs)).abs();
-        smoothstep(EDGE_ON_FADE.0, EDGE_ON_FADE.1, f)
-    }
-
-    /// The square of a plane handle, or `None` when it is seen edge-on (not grabbable).
-    pub fn plane_quad(&self, normal: Axis, obs: &CameraObservation) -> Option<[Vec3; 4]> {
-        if self.plane_alpha(normal, obs) < GRABBABLE {
-            return None;
-        }
-        Some(self.plane_corners(normal))
-    }
-
-    fn plane_corners(&self, normal: Axis) -> [Vec3; 4] {
-        let c = self.pose.origin;
-        let (u, v) = normal.others();
-        let (u, v) = (u.unit() * self.length, v.unit() * self.length);
-        let (lo, hi) = PLANE_SPAN;
-        [
-            c + u * lo + v * lo,
-            c + u * hi + v * lo,
-            c + u * hi + v * hi,
-            c + u * lo + v * hi,
-        ]
     }
 
     /// The middle of the face on `axis` (`positive` side), and its scale grip just outside it.
@@ -475,157 +454,191 @@ impl Manipulator {
         wrap_angle(angle * axis.dot(a.unit()))
     }
 
-    /// Draw the gizmo with `pen`, as `focus` says: a hovered handle heavier, a held one alone.
-    pub fn sketch(&self, focus: Focus, pen: &mut Inked<'_>) {
-        let obs = *pen.ink.observation();
-        let vp = *pen.ink.viewport();
+    /// The handles as `focus` says: a hovered one heavier, a held one alone. `ink` (sRGB) draws
+    /// the parts that belong to no axis.
+    pub fn marks(
+        &self,
+        focus: Focus,
+        ink: [f32; 3],
+        obs: &CameraObservation,
+        vp: &Viewport,
+    ) -> Vec<Mark> {
         let (c, l) = (self.pose.origin, self.length);
         let hot = |h: Handle| focus.hot() == Some(h);
+        let mut out = Vec::new();
+        let mut mark = |shape: MarkShape, color: [f32; 4]| out.push(Mark { shape, color });
         match self.tool {
+            Tool::Select => {}
             Tool::Move => {
-                for a in Axis::ALL {
-                    let h = Handle::Plane(a);
-                    let alpha = self.plane_alpha(a, &obs) as f32;
-                    if !focus.shows(h) || alpha <= 0.0 {
-                        continue;
-                    }
-                    let q = self.plane_corners(a);
-                    let (fill, width) = if hot(h) { (0.42, 2.0) } else { (0.16, 1.25) };
-                    pen.ink.quad(q, rgba(a.color(), alpha * fill));
-                    pen.polyline(&q, true, width, rgba(a.color(), alpha * 0.95));
-                }
                 for a in Axis::ALL {
                     let h = Handle::Axis(a);
                     let u = a.unit();
-                    let alpha = self.facing_alpha(u, &obs) as f32;
+                    let alpha = self.facing_alpha(u, obs) as f32;
                     if !focus.shows(h) || alpha <= 0.0 {
                         continue;
                     }
-                    let col = rgba(a.color(), alpha);
                     let (width, head) = if hot(h) {
-                        (STROKE_HOT, HEAD_RADIUS * 1.3)
+                        (STROKE_HOT, HEAD_HOT)
                     } else {
-                        (STROKE, HEAD_RADIUS)
+                        (STROKE, HEAD)
                     };
-                    pen.line(
-                        c + u * (SHAFT_FROM * l),
-                        c + u * (HEAD_BASE * l),
+                    let arrow = MarkShape::Arrow {
+                        a: c + u * (SHAFT_FROM * l),
+                        b: c + u * l,
                         width,
-                        col,
-                    );
-                    pen.cone(c + u * (HEAD_BASE * l), c + u * l, head * l, col);
+                        head_length: head.0,
+                        head_width: head.1,
+                    };
+                    mark(arrow, rgba(a.color(), alpha));
                 }
                 if focus.shows(Handle::Center) {
-                    if hot(Handle::Center) {
-                        pen.disc(c, CENTER_PX + 1.0, rgba(INK, 0.92));
+                    let (radius, ring) = if hot(Handle::Center) {
+                        (CENTER_HOT_PX, None)
                     } else {
-                        pen.disc(c, CENTER_PX, rgba(PAPER, 0.96));
-                        pen.ink.outline(c, CENTER_PX, 28, 0.0, 1.5, rgba(INK, 0.85));
-                    }
+                        (CENTER_RING_PX, Some(STROKE))
+                    };
+                    mark(MarkShape::Disc { c, radius, ring }, rgba(ink, 0.85));
                 }
             }
             Tool::Rotate => {
-                if focus == Focus::Idle || matches!(focus, Focus::Hover(_)) {
+                if !matches!(focus, Focus::Drag(_)) {
                     // The sphere the rings lie on, as a faint silhouette.
-                    let r = l / pen.ink.pixel(c);
-                    pen.ink
-                        .outline(c, r, RING_SEGMENTS, 0.0, 1.0, rgba(INK, 0.14));
-                }
-                for a in Axis::ALL {
-                    let h = Handle::Axis(a);
-                    if !focus.shows(h) {
-                        continue;
-                    }
-                    let (near_w, far_alpha) = if hot(h) {
-                        (STROKE_HOT, 0.5)
-                    } else {
-                        (STROKE, 0.28)
+                    let sphere = MarkShape::Disc {
+                        c,
+                        radius: l / pixel_size(obs, vp, c),
+                        ring: Some(1.0),
                     };
-                    for w in self.ring_points(a).windows(2) {
-                        let k = self.nearness((w[0] + w[1]) * 0.5, &obs);
-                        let col = rgba(a.color(), lerp(far_alpha, 1.0, k) as f32);
-                        let width = lerp(1.0, near_w, k);
-                        if k > 0.5 {
-                            pen.line(w[0], w[1], width, col);
+                    mark(sphere, rgba(ink, 0.14));
+                }
+                // The far halves first: near ones pass in front of them.
+                for near in [false, true] {
+                    for a in Axis::ALL {
+                        let h = Handle::Axis(a);
+                        if !focus.shows(h) {
+                            continue;
+                        }
+                        let (near_width, far_alpha) = if hot(h) {
+                            (STROKE_HOT, 0.5)
                         } else {
-                            pen.ink.line(w[0], w[1], width, col);
+                            (STROKE, 0.28)
+                        };
+                        let points = self.ring_points(a);
+                        let point = |i: usize| points[i % RING_SEGMENTS];
+                        for i in 0..RING_SEGMENTS {
+                            let (from, to) = (point(i), point(i + 1));
+                            let k = self.nearness((from + to) * 0.5, obs);
+                            if (k > 0.5) != near {
+                                continue;
+                            }
+                            let stroke = MarkShape::Line {
+                                a: from,
+                                b: to,
+                                width: lerp(1.0, near_width, k),
+                                before: Some(point(i + RING_SEGMENTS - 1)),
+                                after: Some(point(i + 2)),
+                            };
+                            mark(stroke, rgba(a.color(), lerp(far_alpha, 1.0, k) as f32));
                         }
                     }
                 }
             }
             Tool::Scale => {
-                // The face the hot grip moves, washed in its axis color.
-                if let Some(Handle::Face { axis, positive }) = focus.hot() {
-                    let q = self.face_corners(axis, positive);
-                    pen.ink.quad(q, rgba(axis.color(), 0.3));
-                    pen.ink.polyline(&q, true, 2.0, rgba(axis.color(), 0.95));
-                }
-                for a in Axis::ALL {
+                for axis in Axis::ALL {
                     for positive in [true, false] {
-                        let h = Handle::Face { axis: a, positive };
-                        let u = self.face_dir(a, positive);
-                        let alpha = self.facing_alpha(u, &obs) as f32;
+                        let h = Handle::Face { axis, positive };
+                        let u = self.face_dir(axis, positive);
+                        let alpha = self.facing_alpha(u, obs) as f32;
                         if !focus.shows(h) || alpha <= 0.0 {
                             continue;
                         }
-                        let (face, grip) = self.grip(a, positive, &obs, &vp);
+                        let (face, grip) = self.grip(axis, positive, obs, vp);
                         let facing_you = (obs.eye - face).dot(u) > 0.0;
                         // Grips on faces turned away: smaller, lighter and hollow.
-                        let (stem, size, alpha) = if hot(h) {
-                            (2.0, GRIP_PX + 1.5, alpha)
+                        let (width, half, ring, alpha) = if hot(h) {
+                            (STROKE, GRIP_PX, None, alpha)
                         } else if facing_you {
-                            (1.25, GRIP_PX, alpha)
+                            (1.0, GRIP_PX - 1.0, None, alpha)
                         } else {
-                            (1.0, GRIP_PX - 1.0, alpha * 0.7)
+                            (1.0, GRIP_PX - 1.5, Some(1.0), alpha * 0.7)
                         };
-                        let col = rgba(a.color(), alpha);
-                        let corner = size * std::f64::consts::SQRT_2;
-                        pen.line(face, grip, stem, col);
-                        if facing_you || hot(h) {
-                            pen.polygon(grip, corner, 4, FRAC_PI_4, col);
-                        } else {
-                            pen.polygon(grip, corner, 4, FRAC_PI_4, rgba(PAPER, alpha));
-                            pen.ink
-                                .outline(grip, corner - 0.75, 4, FRAC_PI_4, 1.25, col);
+                        let color = rgba(axis.color(), alpha);
+                        // The stem ends at the square's side, so a hollow one stays empty.
+                        let across = |p| obs.project_to_screen(p, vp).map(DVec2::from);
+                        if let (Some(f), Some(g)) = (across(face), across(grip)) {
+                            let side = half / (f - g).abs().max_element().max(1e-9);
+                            if side < 1.0 {
+                                let stem = MarkShape::Line {
+                                    a: face,
+                                    b: grip + (face - grip) * side,
+                                    width,
+                                    before: None,
+                                    after: None,
+                                };
+                                mark(stem, color);
+                            }
                         }
+                        mark(
+                            MarkShape::Square {
+                                c: grip,
+                                half,
+                                ring,
+                            },
+                            color,
+                        );
                     }
                 }
             }
+        }
+        out
+    }
+
+    /// What lies under the handles: the face a hot scale grip moves, washed in its axis color.
+    pub fn sketch(&self, focus: Focus, pen: &mut Sketch<'_>) {
+        if let (Tool::Scale, Some(Handle::Face { axis, positive })) = (self.tool, focus.hot()) {
+            let q = self.face_corners(axis, positive);
+            pen.quad(q, rgba(axis.color(), 0.3));
+            pen.polyline(&q, true, STROKE, rgba(axis.color(), 0.95));
         }
     }
 
     /// Feedback while `handle` of this gizmo (as it was when the drag started) is dragged and
     /// the element is now at `now`: a dashed ghost of where it started, a guide along the
-    /// constraint, and for rotations the swept wedge with its snap stops.
-    pub fn sketch_drag(&self, handle: Handle, now: &Pose, from: (f64, f64), pen: &mut Inked<'_>) {
-        let obs = *pen.ink.observation();
-        let vp = *pen.ink.viewport();
+    /// constraint, and for rotations the swept wedge with its snap stops. `ink` (sRGB) draws the
+    /// parts that belong to no axis.
+    pub fn sketch_drag(
+        &self,
+        handle: Handle,
+        now: &Pose,
+        from: (f64, f64),
+        ink: [f32; 3],
+        pen: &mut Sketch<'_>,
+    ) {
+        let obs = *pen.observation();
+        let vp = *pen.viewport();
         let start = self.pose;
         let c = start.origin;
         let k = box_corners(&start);
         for (i, j) in BOX_EDGES {
-            pen.ink.dashed(k[i], k[j], 1.0, (5.0, 4.0), rgba(INK, 0.45));
+            pen.dashed(k[i], k[j], 1.0, (5.0, 4.0), rgba(ink, 0.45));
         }
         let reach = self.length * 60.0;
-        let travel = |pen: &mut Inked<'_>| {
+        let travel = |pen: &mut Sketch<'_>| {
             if (now.origin - c).length() > 1e-9 {
-                pen.ink
-                    .dashed(c, now.origin, 1.25, (4.0, 3.0), rgba(INK, 0.7));
-                pen.disc(c, 2.5, rgba(INK, 0.8));
+                pen.dashed(c, now.origin, 1.25, (4.0, 3.0), rgba(ink, 0.7));
+                pen.disc(c, 2.5, rgba(ink, 0.8));
             }
         };
         match (self.tool, handle) {
             (Tool::Move, Handle::Axis(a)) => {
                 let u = a.unit();
-                pen.ink
-                    .line(c - u * reach, c + u * reach, 1.0, rgba(a.color(), 0.5));
+                pen.line(c - u * reach, c + u * reach, 1.0, rgba(a.color(), 0.5));
                 travel(pen);
             }
             (Tool::Move, Handle::Plane(n)) => {
                 let (u, v) = n.others();
                 for a in [u, v] {
                     let d = a.unit() * reach;
-                    pen.ink.line(c - d, c + d, 1.0, rgba(a.color(), 0.35));
+                    pen.line(c - d, c + d, 1.0, rgba(a.color(), 0.35));
                 }
                 travel(pen);
             }
@@ -639,24 +652,24 @@ impl Manipulator {
                 // The snap stops, from where the drag started: longer every 90°.
                 for i in 0..24 {
                     let p = self.ring_point(a, start_angle + i as f64 * ROTATE_SNAP);
-                    let out = (p - c).normalize() * pen.ink.pixel(p);
+                    let out = (p - c).normalize() * pen.pixel(p);
                     let len = if i % 6 == 0 { 9.0 } else { 5.0 };
-                    pen.ink.line(p, p + out * len, 1.25, rgba(col, 0.75));
+                    pen.line(p, p + out * len, 1.25, rgba(col, 0.75));
                 }
                 // The wedge swept so far.
                 let n = ((swept.abs() / (TAU / RING_SEGMENTS as f64)).ceil() as usize).max(1);
                 let at = |i: usize| self.ring_point(a, start_angle + swept * i as f64 / n as f64);
                 for i in 0..n {
-                    pen.ink.tri(c, at(i), at(i + 1), rgba(col, 0.16));
+                    pen.tri(c, at(i), at(i + 1), rgba(col, 0.16));
                 }
-                pen.ink.dashed(c, at(0), 1.0, (4.0, 3.0), rgba(INK, 0.6));
+                pen.dashed(c, at(0), 1.0, (4.0, 3.0), rgba(ink, 0.6));
                 pen.line(c, at(n), 1.75, rgba(col, 1.0));
-                pen.disc(c, 2.5, rgba(INK, 0.8));
+                pen.disc(c, 2.5, rgba(ink, 0.8));
             }
             (Tool::Scale, Handle::Face { axis, positive }) => {
                 let u = self.face_dir(axis, positive);
                 let face = c + u * (start.size[axis.index()] * 0.5);
-                pen.ink.line(
+                pen.line(
                     face - u * reach,
                     face + u * reach,
                     1.0,
@@ -687,6 +700,7 @@ impl Manipulator {
             }
         };
         match self.tool {
+            Tool::Select => {}
             Tool::Move => {
                 if (p - c).length() <= CENTER_PX + 4.0 {
                     return Some(Handle::Center);
@@ -703,28 +717,6 @@ impl Manipulator {
                         continue;
                     };
                     consider(Handle::Axis(a), dist_to_segment(p, base, end), 0.0);
-                }
-                // Plane squares can overlap arrows on screen: right on an arrow, the arrow
-                // wins; elsewhere inside a square, the square.
-                let quads: Vec<(Axis, Vec<DVec2>)> = Axis::ALL
-                    .iter()
-                    .filter_map(|&a| {
-                        let q = self.plane_quad(a, obs)?;
-                        Some((a, q.into_iter().map(screen).collect::<Option<Vec<_>>>()?))
-                    })
-                    .collect();
-                let inside = |margin: f64| {
-                    quads
-                        .iter()
-                        .find(|(_, q)| inside_convex(p, q, margin))
-                        .map(|(a, _)| Handle::Plane(*a))
-                };
-                let on_arrow = best.is_some_and(|(_, d)| d <= 5.0);
-                if !on_arrow && let Some(plane) = inside(0.0) {
-                    return Some(plane);
-                }
-                if best.is_none() {
-                    return inside(3.0);
                 }
             }
             Tool::Rotate => {
@@ -786,11 +778,8 @@ impl Manipulator {
                 .iter()
                 .map(|t| self.axis_point(a, t * l))
                 .collect(),
-            (_, Handle::Plane(n)) => {
-                let q = self.plane_corners(n);
-                let mid = (q[0] + q[1] + q[2] + q[3]) * 0.25;
-                vec![mid, (mid + q[0]) * 0.5, (mid + q[2]) * 0.5]
-            }
+            // Nothing to take hold of: a move is locked to it.
+            (_, Handle::Plane(_)) => Vec::new(),
             (_, Handle::Face { axis, positive }) => vec![self.grip(axis, positive, obs, vp).1],
         };
         candidates.into_iter().find(|p| {
@@ -800,8 +789,7 @@ impl Manipulator {
     }
 
     /// Where to drag [`Self::grab_point`] to for a change of `along`: meters along an arrow,
-    /// face or the screen's right (center), meters along both axes of a plane square, or
-    /// radians around a ring.
+    /// face or the screen's right (center), or radians around a ring.
     pub fn drag_point(
         &self,
         handle: Handle,
@@ -816,10 +804,7 @@ impl Manipulator {
                 c + DQuat::from_axis_angle(a.unit(), along) * (g - c)
             }
             (_, Handle::Axis(a)) => g + self.axis_dir(a) * along,
-            (_, Handle::Plane(n)) => {
-                let (u, v) = n.others();
-                g + (u.unit() + v.unit()) * along
-            }
+            (_, Handle::Plane(_)) => return None,
             (_, Handle::Face { axis, positive }) => g + self.face_dir(axis, positive) * along,
             (_, Handle::Center) => g + obs.right * along,
         })
@@ -920,10 +905,59 @@ impl Manipulator {
                     _ => start,
                 }
             }
-            (_, Handle::Face { .. }) => start,
+            (Tool::Select, _) | (_, Handle::Face { .. }) => start,
             // One dimension at a time: no uniform scaling.
             (Tool::Scale, Handle::Center) => start,
         }
+    }
+
+    /// What a move locks to: along `axis`, or within the plane across it. `None` for an axis that
+    /// points at you (as its arrow, which has faded out, can't be grabbed), and for other tools.
+    pub fn lock(&self, axis: Axis, plane: bool, obs: &CameraObservation) -> Option<Handle> {
+        if self.tool != Tool::Move {
+            return None;
+        }
+        if plane {
+            return Some(Handle::Plane(axis));
+        }
+        (self.facing_alpha(axis.unit(), obs) >= GRABBABLE).then_some(Handle::Axis(axis))
+    }
+
+    /// Like [`Manipulator::drag`] (without snapping) for a move locked to `lock` after it began.
+    /// The element's center follows the pointer, wherever it was grabbed: the handle taken hold
+    /// of may be nowhere near the axis or plane.
+    pub fn drag_locked(
+        &self,
+        lock: Handle,
+        obs: &CameraObservation,
+        vp: &Viewport,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> Pose {
+        let start = self.pose;
+        let c = start.origin;
+        let Some(at) = obs.project_to_screen(c, vp) else {
+            return start;
+        };
+        let to = (at.0 + to.0 - from.0, at.1 + to.1 - from.1);
+        let Handle::Plane(normal) = lock else {
+            return self.drag(lock, obs, vp, at, to, false);
+        };
+        let n = normal.unit();
+        let facing = obs.screen_ray(at.0, at.1, vp).dir.dot(n);
+        let origin = if facing.abs() < EDGE_ON {
+            let across = self.drag(Handle::Center, obs, vp, at, to, false).origin - c;
+            c + Freedom::Plane(n).constrain(across)
+        } else {
+            let mut ray = obs.screen_ray(to.0, to.1, vp);
+            let toward = n * facing.signum();
+            let along = Freedom::Plane(n).constrain(ray.dir);
+            if ray.dir.dot(toward) < HORIZON * along.length() {
+                ray.dir = (along.normalize_or_zero() + toward * HORIZON).normalize();
+            }
+            plane_hit(c, n, &ray).map_or(c, |p| c + Freedom::Plane(n).constrain(p - c))
+        };
+        Pose { origin, ..start }
     }
 
     /// Signed rotation about `u` (through the center) implied by dragging `from` → `to`.
@@ -970,7 +1004,9 @@ impl Manipulator {
 mod tests {
     use super::*;
     use crate::camera::{CameraCommand, CameraModel, TurntableCamera};
-    use crate::sketch::{FlatTri, Sketch};
+    use crate::sketch::FlatTri;
+
+    const INK: [f32; 3] = [0.1, 0.1, 0.1];
 
     fn camera_at(eye: Vec3) -> (CameraObservation, Viewport) {
         let m = TurntableCamera::default();
@@ -1006,9 +1042,10 @@ mod tests {
 
     fn handles(tool: Tool) -> Vec<Handle> {
         match tool {
+            Tool::Select => Vec::new(),
             Tool::Move => Axis::ALL
                 .iter()
-                .flat_map(|&a| [Handle::Axis(a), Handle::Plane(a)])
+                .map(|&a| Handle::Axis(a))
                 .chain([Handle::Center])
                 .collect(),
             Tool::Rotate => Axis::ALL.iter().map(|&a| Handle::Axis(a)).collect(),
@@ -1019,22 +1056,31 @@ mod tests {
         }
     }
 
-    /// Both layers of a drawing.
-    fn draw(m: &Manipulator, focus: Focus) -> Vec<FlatTri> {
+    fn draw(m: &Manipulator, focus: Focus) -> Vec<Mark> {
         let (obs, vp) = camera();
-        let mut pen = Inked::new(&obs, &vp);
-        m.sketch(focus, &mut pen);
-        pen.layers().concat()
+        m.marks(focus, INK, &obs, &vp)
     }
 
-    /// Screen area (px²) of the triangles drawn exactly in `rgb` at full opacity.
-    fn area(tris: &[FlatTri], rgb: [f32; 3]) -> f64 {
-        let (obs, vp) = camera();
-        tris.iter()
-            .filter(|t| t.color == rgba(rgb, 1.0))
-            .map(|t| {
-                let [a, b, c] = t.vertices.map(|v| DVec2::from(px(&obs, &vp, v)));
-                (b - a).perp_dot(c - a).abs() * 0.5
+    /// The marks in `rgb`, at any opacity.
+    fn of(marks: &[Mark], rgb: [f32; 3]) -> Vec<Mark> {
+        marks
+            .iter()
+            .filter(|m| m.color[..3] == rgb)
+            .copied()
+            .collect()
+    }
+
+    /// How heavy marks are: the widths of their strokes and heads, and the sizes of the rest.
+    fn weight(marks: &[Mark]) -> f64 {
+        marks
+            .iter()
+            .map(|m| match m.shape {
+                MarkShape::Line { width, .. } => width,
+                MarkShape::Arrow {
+                    width, head_width, ..
+                } => width + head_width,
+                MarkShape::Disc { radius, .. } => radius,
+                MarkShape::Square { half, .. } => half,
             })
             .sum()
     }
@@ -1238,10 +1284,6 @@ mod tests {
                 let moved = p.origin - m.pose.origin;
                 let ok = match (tool, h) {
                     (Tool::Move, Handle::Axis(a)) => (moved - a.unit() * 0.4).length() < 1e-6,
-                    (Tool::Move, Handle::Plane(n)) => {
-                        let (u, v) = n.others();
-                        (moved - (u.unit() + v.unit()) * 0.4).length() < 1e-6
-                    }
                     (Tool::Move, Handle::Center) => (moved - obs.right * 0.4).length() < 1e-6,
                     (Tool::Rotate, Handle::Axis(a)) => (m.rotation_delta(a, &p) - 0.4).abs() < 1e-6,
                     (Tool::Scale, Handle::Face { axis, .. }) => {
@@ -1263,9 +1305,14 @@ mod tests {
         assert!(m.facing_alpha(Vec3::X, &obs) > 0.999);
         assert_eq!(m.grab_point(Handle::Axis(Axis::Z), &obs, &vp), None);
         assert!(m.grab_point(Handle::Axis(Axis::X), &obs, &vp).is_some());
-        // The squares seen edge-on go too; the one facing up stays.
-        assert!(m.plane_quad(Axis::X, &obs).is_none());
-        assert!(m.plane_quad(Axis::Z, &obs).is_some());
+        assert!(
+            of(&m.marks(Focus::Idle, INK, &obs, &vp), Axis::Z.color()).is_empty(),
+            "nor is it drawn"
+        );
+        // Nor can a move be locked to it. The plane across it is fine.
+        assert_eq!(m.lock(Axis::Z, false, &obs), None);
+        assert_eq!(m.lock(Axis::X, false, &obs), Some(Handle::Axis(Axis::X)));
+        assert_eq!(m.lock(Axis::Z, true, &obs), Some(Handle::Plane(Axis::Z)));
         let s = Manipulator {
             tool: Tool::Scale,
             ..m
@@ -1292,29 +1339,27 @@ mod tests {
         let idle = draw(&m, Focus::Idle);
         let hover = draw(&m, Focus::Hover(Handle::Axis(Axis::X)));
         assert!(
-            area(&hover, x) > area(&idle, x) * 1.3,
+            weight(&of(&hover, x)) > weight(&of(&idle, x)) * 1.3,
             "the X arrow got heavier"
         );
-        assert!(
-            (area(&hover, y) - area(&idle, y)).abs() < 1e-6,
-            "Y is untouched"
-        );
-        assert!(
-            idle.iter().any(|t| t.color[..3] == PAPER),
-            "marks have a paper halo"
+        assert_eq!(of(&hover, y), of(&idle, y), "Y is untouched");
+        assert_eq!(
+            idle.len(),
+            4,
+            "three arrows and a center, with nothing around them"
         );
         // While dragging, only the held handle remains.
         let held = draw(&m, Focus::Drag(Handle::Axis(Axis::X)));
-        assert!(area(&held, x) > 0.0);
-        assert_eq!((area(&held, y), area(&held, z)), (0.0, 0.0));
+        assert_eq!(held, of(&hover, x));
         for tool in [Tool::Rotate, Tool::Scale] {
             let m = Manipulator { tool, ..m };
             let h = handles(tool)[0];
             let held = draw(&m, Focus::Drag(h));
-            assert!(area(&held, x) > 0.0, "{tool:?}");
-            assert_eq!((area(&held, y), area(&held, z)), (0.0, 0.0), "{tool:?}");
+            assert!(!held.is_empty(), "{tool:?}");
+            assert_eq!(held, of(&held, x), "{tool:?}");
             let idle = draw(&m, Focus::Idle);
-            assert!(area(&idle, y) > 0.0 && area(&idle, z) > 0.0, "{tool:?}");
+            assert!(!of(&idle, y).is_empty(), "{tool:?}");
+            assert!(!of(&idle, z).is_empty(), "{tool:?}");
         }
     }
 
@@ -1322,19 +1367,16 @@ mod tests {
     fn far_halves_of_rings_are_hairlines() {
         let (obs, vp) = camera();
         let m = Manipulator::new(Tool::Rotate, pose(), &obs, &vp);
-        let mut pen = Inked::new(&obs, &vp);
-        m.sketch(Focus::Idle, &mut pen);
-        let opacities: Vec<f32> = pen
-            .ink
-            .tris
-            .iter()
-            .filter(|t| t.color[..3] == Axis::X.color())
-            .map(|t| t.color[3])
-            .collect();
-        let (lo, hi) = opacities
-            .iter()
-            .fold((1.0f32, 0.0f32), |(lo, hi), a| (lo.min(*a), hi.max(*a)));
+        let ring = of(&draw(&m, Focus::Idle), Axis::X.color());
+        let opacity = |m: &Mark| m.color[3];
+        let (first, last) = (ring.first().unwrap(), ring.last().unwrap());
+        let lo = ring.iter().map(opacity).fold(1.0, f32::min);
+        let hi = ring.iter().map(opacity).fold(0.0, f32::max);
         assert!(hi > 0.99 && lo < 0.4, "near {hi}, far {lo}");
+        assert!(
+            opacity(first) < opacity(last),
+            "far strokes are drawn first, under the near ones"
+        );
     }
 
     #[test]
@@ -1345,10 +1387,10 @@ mod tests {
         let from = px(&obs, &vp, m.grab_point(h, &obs, &vp).unwrap());
         let to = px(&obs, &vp, m.drag_point(h, &obs, &vp, 0.5).unwrap());
         let now = m.drag(h, &obs, &vp, from, to, false);
-        let mut pen = Inked::new(&obs, &vp);
-        m.sketch_drag(h, &now, from, &mut pen);
+        let mut pen = Sketch::new(&obs, &vp);
+        m.sketch_drag(h, &now, from, INK, &mut pen);
         let wedge = rgba(Axis::Z.color(), 0.16);
-        let tris = pen.layers().concat();
+        let tris = pen.tris;
         let swept: Vec<&FlatTri> = tris.iter().filter(|t| t.color == wedge).collect();
         assert!(swept.len() >= 8, "a wedge of {} tris", swept.len());
         // The wedge spans the swept angle about the center.
@@ -1376,36 +1418,95 @@ mod tests {
     }
 
     #[test]
-    fn plane_handles_drag_within_their_plane() {
+    fn planes_are_locked_to_not_grabbed() {
+        let (obs, vp) = camera();
+        let m = Manipulator::new(Tool::Move, pose(), &obs, &vp);
+        for a in Axis::ALL {
+            assert_eq!(m.grab_point(Handle::Plane(a), &obs, &vp), None);
+            let lock = m.lock(a, true, &obs);
+            assert_eq!(lock, Some(Handle::Plane(a)));
+            assert_eq!(m.freedom(Handle::Plane(a)), Some(Freedom::Plane(a.unit())));
+            // Locked: the two arrows along the plane and the center, without the third.
+            let held = draw(&m, Focus::Drag(Handle::Plane(a)));
+            assert_eq!(held.len(), 3);
+            assert!(of(&held, a.color()).is_empty());
+        }
+        let rotate = Manipulator {
+            tool: Tool::Rotate,
+            ..m
+        };
+        assert_eq!(rotate.lock(Axis::X, false, &obs), None);
+        assert_eq!(rotate.lock(Axis::X, true, &obs), None);
+    }
+
+    #[test]
+    fn a_locked_move_follows_the_pointer_from_any_handle() {
         let (obs, vp) = camera();
         let m = Manipulator::new(Tool::Move, pose(), &obs, &vp);
         let c = m.pose.origin;
-        let mid = (PLANE_SPAN.0 + PLANE_SPAN.1) * 0.5 * m.length;
-        let (x, y) = px(&obs, &vp, c + (Vec3::X + Vec3::Y) * mid);
-        assert_eq!(m.hit_test(&obs, &vp, x, y), Some(Handle::Plane(Axis::Z)));
-        let from = (x, y);
-        let to = px(
-            &obs,
-            &vp,
-            c + (Vec3::X + Vec3::Y) * mid + Vec3::new(1.5, -0.75, 0.0),
-        );
-        let p = m.drag(Handle::Plane(Axis::Z), &obs, &vp, from, to, false);
-        assert!(
-            (p.origin - (c + Vec3::new(1.5, -0.75, 0.0))).length() < 1e-6,
-            "{:?}",
-            p.origin - c
-        );
-        assert_eq!(
-            m.freedom(Handle::Plane(Axis::Z)),
-            Some(Freedom::Plane(Vec3::Z))
-        );
-        assert_eq!(
-            Manipulator {
-                tool: Tool::Scale,
-                ..m
+        for (lock, by) in [
+            (Handle::Plane(Axis::X), Vec3::new(0.0, 1.5, 0.75)),
+            (Handle::Plane(Axis::Y), Vec3::new(-1.0, 0.0, 0.5)),
+            (Handle::Plane(Axis::Z), Vec3::new(1.5, -0.75, 0.0)),
+            (Handle::Axis(Axis::X), Vec3::X * 1.25),
+            (Handle::Axis(Axis::Z), Vec3::Z * -0.6),
+        ] {
+            // The center goes exactly as far as the pointer does...
+            let (at, to) = (px(&obs, &vp, c), px(&obs, &vp, c + by));
+            for h in handles(Tool::Move) {
+                // ...wherever the pointer took hold.
+                let from = px(&obs, &vp, m.grab_point(h, &obs, &vp).unwrap());
+                let to = (from.0 + to.0 - at.0, from.1 + to.1 - at.1);
+                let p = m.drag_locked(lock, &obs, &vp, from, to);
+                assert!(
+                    (p.origin - c - by).length() < 1e-6,
+                    "{h:?} locked to {lock:?}: {:?}",
+                    p.origin - c
+                );
+                assert_eq!((p.rotation, p.size), (m.pose.rotation, m.pose.size));
             }
-            .freedom(Handle::Center),
-            None
+        }
+    }
+
+    #[test]
+    fn a_locked_plane_never_runs_away() {
+        let c = pose().origin;
+        let across = |eye: Vec3, dx: f64, dy: f64| {
+            let (obs, vp) = camera_at(eye);
+            let m = Manipulator::new(Tool::Move, pose(), &obs, &vp);
+            let at = px(&obs, &vp, c);
+            let p = m.drag_locked(
+                Handle::Plane(Axis::Z),
+                &obs,
+                &vp,
+                at,
+                (at.0 + dx, at.1 + dy),
+            );
+            (p.origin - c, m)
+        };
+        // Level with the ground plane, only sideways can be told: up and down do nothing.
+        let level = c + Vec3::new(0.0, -20.0, 0.0);
+        let (side, _) = across(level, 120.0, 0.0);
+        assert!(
+            side.x > 1.0 && side.y.abs() < 1e-6 && side.z == 0.0,
+            "{side:?}"
         );
+        let (up, _) = across(level, 0.0, -120.0);
+        assert!(up.length() < 1e-6, "{up:?}");
+        // Seen from a little above, the pointer can pass the plane's horizon: the element goes
+        // ever farther toward it, then stays there, always in the plane.
+        let low = c + Vec3::new(0.0, -20.0, 5.0);
+        let far: Vec<f64> = (0..=20)
+            .map(|i| {
+                let (d, _) = across(low, 0.0, f64::from(i) * -20.0);
+                assert_eq!(d.z, 0.0, "in the plane");
+                d.y
+            })
+            .collect();
+        assert!(
+            far.windows(2).all(|w| w[1] >= w[0] - 1e-6),
+            "never turns back: {far:?}"
+        );
+        assert!(far[20] > 20.0 && far[20] < 200.0, "{far:?}");
     }
 }

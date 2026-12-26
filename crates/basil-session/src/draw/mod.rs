@@ -2,11 +2,12 @@
 //! click sets a corner on whatever is under the pointer (an element, the terrain or the ground),
 //! the second the opposite corner of the footprint on that level, the third the height.
 //!
-//! Every point snaps: onto other elements' corners, edge midpoints and face centers within
-//! [`SNAP_PX`](basil_core::snap::SNAP_PX), else onto a grid drawn around the pointer. The grid's
-//! cell is the smallest of [`GRID_STEPS`] that is at least [`GRID_PX`] wide on screen there, so
-//! zooming in draws finer; it is fixed for the rest of the draw at the first click, and lines
-//! up with that corner. Alt draws freely. Esc cancels at any step.
+//! Points go where the pointer is. With snapping on
+//! ([`Session::set_snapping`]), they click onto other elements' corners, edge midpoints and face
+//! centers within [`SNAP_PX`](basil_core::snap::SNAP_PX), else onto a grid drawn around the
+//! pointer. The grid's cell is the smallest of [`GRID_STEPS`] that is at least [`GRID_PX`] wide on
+//! screen there, so zooming in draws finer; it is fixed for the rest of the draw at the first
+//! click, and lines up with that corner. Esc cancels at any step.
 //!
 //! A footprint drawn as a line takes the element's minimum width, its thinnest standard side
 //! (a wall's 200 mm, a slab's 250 mm), centered on the line; one drawn as a point takes that
@@ -23,7 +24,7 @@ use crate::{GizmoReadout, Session, signed_length, surface_normal};
 use basil_core::camera::{CameraObservation, Viewport};
 use basil_core::geom::Ray;
 use basil_core::manipulator::MIN_SIZE;
-use basil_core::sketch::{FlatTri, Inked, Sketch, rgba};
+use basil_core::sketch::{FlatTri, Pen, Sketch, rgba};
 use basil_core::snap::{self, Freedom, Snap, SnapKind, SnapPoint};
 use basil_core::{Aabb, EngineError, EntityId, Pose, Vec3};
 
@@ -33,8 +34,15 @@ pub const GRID_STEPS: [f64; 7] = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
 pub const GRID_PX: f64 = 14.0;
 /// A height is one drag along a line, so its steps can be finer: at least this tall (px).
 pub const HEIGHT_PX: f64 = 8.0;
+/// Drawn freely, a side (or height) shorter than this on screen (px) counts as none: nobody
+/// draws a line perfectly straight by hand.
+const FLAT_PX: f64 = 5.0;
 /// How many cells the grid reaches out from the pointer, fading away.
 const GRID_REACH: i32 = 6;
+/// The width of an outline being drawn (px).
+const STROKE: f64 = 1.5;
+/// The radius of a point on it (px).
+const POINT_PX: f64 = 3.0;
 /// sRGB of everything the Draw tool draws.
 const DRAW_COLOR: [f32; 3] = [0.0, 0.50, 0.80];
 
@@ -127,10 +135,10 @@ pub struct DrawState {
     pub kind: DrawKind,
     /// The click it is waiting for.
     pub step: DrawStep,
-    /// The grid cell it snaps to now (meters): across the footprint or outline, then up the
+    /// The grid cell it snaps to now, with snapping on (meters): across the footprint or outline, then up the
     /// height (a pad's level steps by [`PAD_STEP`](terrain::PAD_STEP), or a sheet of card).
     pub grid: f64,
-    /// The snapped point under the pointer: where the next click goes.
+    /// The point under the pointer, snapped if snapping is on: where the next click goes.
     pub point: Option<Vec3>,
     /// The box drawn so far: flat while sizing the footprint, then the element the third
     /// click would make. Terrain: the outline's extent, then up to its level.
@@ -401,17 +409,16 @@ impl Session {
         let Some(mut d) = self.drawing.clone() else {
             return Ok(None);
         };
-        let snapping = !self.pointer.alt;
         let asset = match d.kind {
             DrawKind::Element(a) => a,
             DrawKind::Terrain { color } => {
-                self.terrain_click(d, color, x, y, snapping)?;
+                self.terrain_click(d, color, x, y)?;
                 return Ok(None);
             }
         };
         match d.stage.clone() {
             Stage::Corner { .. } => {
-                let Some((start, _)) = self.draw_start(x, y, snapping) else {
+                let Some((start, _)) = self.draw_start(x, y) else {
                     return Ok(None);
                 };
                 d.stage = Stage::Footprint {
@@ -420,7 +427,7 @@ impl Session {
                 };
             }
             Stage::Footprint { start, .. } => {
-                let Some((corner, _)) = self.draw_corner(&start, x, y, snapping) else {
+                let Some((corner, _)) = self.draw_opposite(&start, x, y) else {
                     return Ok(None);
                 };
                 let (obs, vp) = (self.engine.observe(), self.engine.viewport());
@@ -439,7 +446,7 @@ impl Session {
                 grid,
                 ..
             } => {
-                let (height, _) = self.draw_height(corner, grid, x, y, snapping);
+                let (height, _) = self.draw_height(corner, grid, x, y);
                 let b = extrude(asset, footprint, height);
                 let pose = Pose {
                     origin: b.center(),
@@ -468,20 +475,17 @@ impl Session {
         let Some(mut d) = self.drawing.clone() else {
             return;
         };
-        let snapping = !self.pointer.alt;
         let at = self.pointer.at;
         let snap = match &mut d.stage {
-            stage @ (Stage::Outline { .. } | Stage::Level { .. }) => {
-                self.follow_terrain(stage, at, snapping)
-            }
+            stage @ (Stage::Outline { .. } | Stage::Level { .. }) => self.follow_terrain(stage, at),
             Stage::Corner { at: spot } => {
-                let found = at.and_then(|(x, y)| self.draw_start(x, y, snapping));
+                let found = at.and_then(|(x, y)| self.draw_start(x, y));
                 *spot = found.map(|f| f.0);
                 found.and_then(|f| f.1)
             }
             Stage::Footprint { start, corner } => {
                 // Off the level (looking along it), the corner stays where it was.
-                match at.and_then(|(x, y)| self.draw_corner(start, x, y, snapping)) {
+                match at.and_then(|(x, y)| self.draw_opposite(start, x, y)) {
                     Some((c, snap)) => {
                         *corner = Some(c);
                         snap
@@ -496,7 +500,7 @@ impl Session {
                 ..
             } => match at {
                 Some((x, y)) => {
-                    let (h, snap) = self.draw_height(*corner, *grid, x, y, snapping);
+                    let (h, snap) = self.draw_height(*corner, *grid, x, y);
                     *height = h;
                     snap
                 }
@@ -535,36 +539,48 @@ impl Session {
     /// Where the first corner goes for the pointer at (`x`, `y`): onto a snap point near it,
     /// else onto the grid (across a surface facing up, keeping its level; anywhere else, in
     /// all three directions).
-    fn draw_start(&self, x: f64, y: f64, snapping: bool) -> Option<(Spot, Option<Snap>)> {
+    fn draw_start(&self, x: f64, y: f64) -> Option<(Spot, Option<Snap>)> {
+        Some(self.start_on(self.surface_at(x, y)?, x, y))
+    }
+
+    /// The same for the first point of a pad, which goes on the ground as it is drawn: on card, on
+    /// the sheet under the pointer.
+    fn pad_start(&self, x: f64, y: f64) -> Option<(Spot, Option<Snap>)> {
         let (p, normal, host) = self.surface_at(x, y)?;
+        let ground = host.is_none().then(|| self.ground_point(x, y)).flatten();
+        Some(self.start_on((ground.unwrap_or(p), normal, host), x, y))
+    }
+
+    /// The spot for the surface point, normal and element under the pointer at (`x`, `y`).
+    fn start_on(
+        &self,
+        (p, normal, host): (Vec3, Vec3, Option<EntityId>),
+        x: f64,
+        y: f64,
+    ) -> (Spot, Option<Snap>) {
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let grid = grid_step(obs.pixel_size(p, &vp), GRID_PX);
         let spot = |point: Vec3, host: Option<EntityId>| Spot { point, host, grid };
-        if !snapping {
-            return Some((spot(p, host), None));
+        if !self.snaps() {
+            return (spot(p, host), None);
         }
-        let source = [SnapPoint {
-            point: p,
-            kind: SnapKind::Corner,
-        }];
+        let facing = if normal.dot(obs.screen_ray(x, y, &vp).dir) > 0.0 {
+            -normal
+        } else {
+            normal
+        };
         let targets = self.snap_targets(&[]);
-        if let Some(s) = snap::find(&source, &targets, Freedom::Free, &obs, &vp) {
-            return Some((spot(s.target.point, host.or(Some(s.entity))), Some(s)));
+        if let Some(s) = snap::find_at_pointer(p, facing, &targets, &obs, &vp) {
+            return (spot(s.target.point, host.or(Some(s.entity))), Some(s));
         }
         let r = |v: f64| round_from(v, 0.0, grid);
         let z = if normal.z > 0.7 { p.z } else { r(p.z) };
-        Some((spot(Vec3::new(r(p.x), r(p.y), z), host), None))
+        (spot(Vec3::new(r(p.x), r(p.y), z), host), None)
     }
 
     /// Where the opposite corner goes for the pointer at (`x`, `y`): on the start's level, onto
     /// a snap point lined up with it, else onto the start's grid. `None` looking along the level.
-    fn draw_corner(
-        &self,
-        start: &Spot,
-        x: f64,
-        y: f64,
-        snapping: bool,
-    ) -> Option<(Vec3, Option<Snap>)> {
+    fn draw_corner(&self, start: &Spot, x: f64, y: f64) -> Option<(Vec3, Option<Snap>)> {
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let ray = obs.screen_ray(x, y, &vp);
         let z = start.point.z;
@@ -576,7 +592,7 @@ impl Session {
             return None;
         }
         let q = Vec3::new(ray.at(t).x, ray.at(t).y, z);
-        if !snapping {
+        if !self.snaps() {
             return Some((q, None));
         }
         let source = [SnapPoint {
@@ -595,17 +611,25 @@ impl Session {
         ))
     }
 
+    /// Where a footprint's opposite corner goes: [`draw_corner`](Self::draw_corner), its short side
+    /// left out when it is drawn as a line by hand.
+    fn draw_opposite(&self, start: &Spot, x: f64, y: f64) -> Option<(Vec3, Option<Snap>)> {
+        let (mut p, snap) = self.draw_corner(start, x, y)?;
+        if !self.snaps() {
+            let flat = FLAT_PX * self.engine.observe().pixel_size(p, &self.engine.viewport());
+            for i in 0..2 {
+                if (p[i] - start.point[i]).abs() < flat {
+                    p[i] = start.point[i];
+                }
+            }
+        }
+        Some((p, snap))
+    }
+
     /// The height for the pointer at (`x`, `y`): up the vertical through `corner` to the point
     /// nearest the pointer's ray (looking nearly straight down, as far as the pointer is above
     /// the corner on screen), onto a snap point level with it, else onto the `grid`.
-    fn draw_height(
-        &self,
-        corner: Vec3,
-        grid: f64,
-        x: f64,
-        y: f64,
-        snapping: bool,
-    ) -> (f64, Option<Snap>) {
+    fn draw_height(&self, corner: Vec3, grid: f64, x: f64, y: f64) -> (f64, Option<Snap>) {
         let (obs, vp) = (self.engine.observe(), self.engine.viewport());
         let ray = obs.screen_ray(x, y, &vp);
         let raw = line_param(corner, Vec3::Z, &ray)
@@ -614,8 +638,9 @@ impl Session {
                 Some((cy - y) * obs.pixel_size(corner, &vp))
             })
             .unwrap_or(0.0);
-        if !snapping {
-            return (raw, None);
+        if !self.snaps() {
+            let flat = raw.abs() < FLAT_PX * obs.pixel_size(corner, &vp);
+            return (if flat { 0.0 } else { raw }, None);
         }
         let source = [SnapPoint {
             point: corner + Vec3::Z * raw,
@@ -628,7 +653,7 @@ impl Session {
         (round_from(raw, 0.0, grid), None)
     }
 
-    /// The readout beside the pointer: the grid, then the footprint's sides, then the height.
+    /// The readout beside the pointer: the grid while snapping, then the footprint's sides, then the height.
     pub(crate) fn draw_readout(&self) -> Option<GizmoReadout> {
         let d = self.drawing.as_ref()?;
         let state = self.draw_state()?;
@@ -637,12 +662,15 @@ impl Session {
         let asset = match d.kind {
             DrawKind::Element(a) => a,
             DrawKind::Terrain { .. } => {
-                let (text, axis) = terrain::readout(&d.stage, &state, self.ground_style)?;
+                let (text, axis) =
+                    terrain::readout(&d.stage, &state, self.ground_style, self.snaps())?;
                 return Some(GizmoReadout { text, axis, x, y });
             }
         };
         let (text, axis) = match (&d.stage, state.bounds) {
-            (Stage::Corner { .. }, _) => (format!("{} grid", len(state.grid)), None),
+            (Stage::Corner { .. }, _) if self.snaps() => {
+                (format!("{} grid", len(state.grid)), None)
+            }
             (Stage::Footprint { .. }, Some(b)) => {
                 let s = b.size();
                 (format!("{} \u{d7} {}", len(s.x), len(s.y)), None)
@@ -655,16 +683,28 @@ impl Session {
         Some(GizmoReadout { text, axis, x, y })
     }
 
-    /// The Draw tool's overlay: the grid around the pointer, then the outline so far, then
-    /// markers on top.
-    pub(crate) fn draw_layers(&self, obs: &CameraObservation, vp: &Viewport) -> Vec<Vec<FlatTri>> {
+    /// The Draw tool's overlay: the grid around the pointer while snapping and washes of what is being
+    /// made, and in `pen`, its outline so far with markers on top.
+    pub(crate) fn draw_layers(
+        &self,
+        obs: &CameraObservation,
+        vp: &Viewport,
+        pen: &mut Pen<'_>,
+    ) -> Vec<Vec<FlatTri>> {
         let (Some(d), Some(state)) = (self.drawing.as_ref(), self.draw_state()) else {
             return Vec::new();
         };
         let mut grid = Sketch::new(obs, vp);
         let mut fill = Sketch::new(obs, vp);
-        let mut pen = Inked::on(obs, vp, self.view.palette.paper);
         let color = |a: f32| rgba(DRAW_COLOR, a);
+        // The grid shows only where points would click onto it.
+        let mut patch = |center, step| {
+            if self.snaps() {
+                grid_patch(&mut grid, center, step);
+            }
+        };
+        // Where a point has caught another element's, the snap's box marks it instead.
+        let caught = self.snap.map(|s| s.target.point);
         match d.stage.clone() {
             stage @ (Stage::Outline { .. } | Stage::Level { .. }) => {
                 if let DrawKind::Terrain { color } = d.kind {
@@ -672,46 +712,47 @@ impl Session {
                         terrain: self.engine.scene().terrain(),
                         style: self.ground_style,
                         sides: self.pad_sides,
+                        snapping: self.snaps(),
+                        caught,
                     };
-                    terrain::sketch(&stage, color, &on, &mut grid, &mut fill, &mut pen);
+                    terrain::sketch(&stage, color, &on, &mut grid, &mut fill, pen);
                 }
             }
             Stage::Corner { at } => {
                 if let Some(s) = at {
-                    grid_patch(&mut grid, s.point, s.grid);
-                    marker(&mut pen, s.point);
+                    patch(s.point, s.grid);
+                    marker(pen, s.point, caught);
                 }
             }
             Stage::Footprint { start, corner } => {
                 if let (Some(c), Some(b)) = (corner, state.bounds) {
-                    grid_patch(&mut grid, c, start.grid);
+                    patch(c, start.grid);
                     let q = rect(&b, b.min.z);
                     fill.quad(q, color(0.16));
-                    pen.polyline(&q, true, 2.2, color(1.0));
-                    marker(&mut pen, c);
+                    pen.polyline(&q, true, STROKE, color(1.0));
+                    marker(pen, c, caught);
                 }
-                pen.disc(start.point, 3.5, color(1.0));
+                pen.disc(start.point, POINT_PX, color(1.0));
             }
             Stage::Height {
                 corner, grid: g, ..
             } => {
                 if let (Some(b), Some(top)) = (state.bounds, state.point) {
-                    box_outline(&mut fill, &mut pen, &b);
+                    box_outline(&mut fill, pen, &b);
                     // A ruler up the corner: a tick on every step.
                     let steps = ((top.z - corner.z).abs() / g).round().min(200.0) as i32;
                     let dir = if top.z < corner.z { -1.0 } else { 1.0 };
                     for k in 1..=steps {
                         let p = corner + Vec3::Z * (f64::from(k) * g * dir);
-                        let w = pen.ink.pixel(p) * if k % 5 == 0 { 9.0 } else { 5.0 };
-                        pen.line(p, p + obs.right * w, 1.4, color(0.9));
+                        let w = pen.pixel(p) * if k % 5 == 0 { 9.0 } else { 5.0 };
+                        pen.line(p, p + obs.right * w, 1.0, color(0.9));
                     }
-                    pen.line(corner, top, 1.4, color(0.9));
-                    marker(&mut pen, top);
+                    pen.line(corner, top, 1.0, color(0.9));
+                    marker(pen, top, caught);
                 }
             }
         }
-        let [halo, ink] = pen.layers();
-        [grid.tris, fill.tris, halo, ink]
+        [grid.tris, fill.tris]
             .into_iter()
             .filter(|l| !l.is_empty())
             .collect()
@@ -753,26 +794,28 @@ fn grid_patch(s: &mut Sketch<'_>, center: Vec3, step: f64) {
     }
 }
 
-/// Where the next click goes: a dot in a ring.
-fn marker(pen: &mut Inked<'_>, p: Vec3) {
+/// Where the next click goes: a dot in a ring, except on the point a snap `caught`.
+fn marker(pen: &mut Pen<'_>, p: Vec3, caught: Option<Vec3>) {
+    if caught.is_some_and(|c| c.distance(p) < 1e-6) {
+        return;
+    }
     let color = rgba(DRAW_COLOR, 1.0);
-    let ring = pen.ink.around(p, 8.0, 24, 0.0);
-    pen.polyline(&ring, true, 2.0, color);
-    pen.disc(p, 2.5, color);
+    pen.ring(p, 7.0, STROKE, color);
+    pen.disc(p, 1.5, color);
 }
 
 /// A box about to be made: a tinted wash with crisp edges.
-fn box_outline(fill: &mut Sketch<'_>, pen: &mut Inked<'_>, b: &Aabb) {
+fn box_outline(fill: &mut Sketch<'_>, pen: &mut Pen<'_>, b: &Aabb) {
     let (lo, hi) = (rect(b, b.min.z), rect(b, b.max.z));
     for i in 0..4 {
         let j = (i + 1) % 4;
         fill.quad([lo[i], lo[j], hi[j], hi[i]], rgba(DRAW_COLOR, 0.10));
-        pen.line(lo[i], hi[i], 2.0, rgba(DRAW_COLOR, 1.0));
+        pen.line(lo[i], hi[i], STROKE, rgba(DRAW_COLOR, 1.0));
     }
     fill.quad(lo, rgba(DRAW_COLOR, 0.10));
     fill.quad(hi, rgba(DRAW_COLOR, 0.16));
-    pen.polyline(&lo, true, 2.0, rgba(DRAW_COLOR, 1.0));
-    pen.polyline(&hi, true, 2.0, rgba(DRAW_COLOR, 1.0));
+    pen.polyline(&lo, true, STROKE, rgba(DRAW_COLOR, 1.0));
+    pen.polyline(&hi, true, STROKE, rgba(DRAW_COLOR, 1.0));
 }
 
 #[cfg(test)]

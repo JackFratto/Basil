@@ -6,7 +6,7 @@
 
 use crate::terrain::TerrainMesh;
 use crate::theme::Palette;
-use basil_core::sketch::FlatTri;
+use basil_core::sketch::{FlatTri, Mark, MarkShape};
 use basil_core::{
     CameraModel, CameraObservation, Engine, Entity, EntityId, Geometry, Mesh, Pose, Viewport, props,
 };
@@ -309,6 +309,53 @@ pub struct SketchVertex {
     pub color: [f32; 4],
 }
 
+/// A [`Mark`] of a tool handle (matches `MarkIn` in `shaders.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct MarkInstance {
+    /// Camera-relative ends of a line or arrow; a disc's or square's center, twice.
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    /// sRGB color and opacity.
+    pub color: [f32; 4],
+    /// Which shape (0 line, 1 arrow, 2 disc, 3 square), then its lengths in logical pixels: the
+    /// width of its stroke (0: filled in), then half its head's width or its size from center to
+    /// side, and its head's length.
+    pub shape: [f32; 4],
+    /// Where a line comes from and goes on to (its own ends: nowhere).
+    pub before: [f32; 3],
+    pub after: [f32; 3],
+}
+
+impl MarkInstance {
+    fn new(mark: &Mark, eye: DVec3) -> Self {
+        let (kind, a, b, width, half, length) = match mark.shape {
+            MarkShape::Line { a, b, width, .. } => (0.0, a, b, width, 0.0, 0.0),
+            MarkShape::Arrow {
+                a,
+                b,
+                width,
+                head_length,
+                head_width,
+            } => (1.0, a, b, width, head_width * 0.5, head_length),
+            MarkShape::Disc { c, radius, ring } => (2.0, c, c, ring.unwrap_or(0.0), radius, 0.0),
+            MarkShape::Square { c, half, ring } => (3.0, c, c, ring.unwrap_or(0.0), half, 0.0),
+        };
+        let (before, after) = match mark.shape {
+            MarkShape::Line { before, after, .. } => (before.unwrap_or(a), after.unwrap_or(b)),
+            _ => (a, b),
+        };
+        MarkInstance {
+            a: f32x3(a - eye),
+            b: f32x3(b - eye),
+            color: mark.color,
+            shape: [kind, width as f32, half as f32, length as f32],
+            before: f32x3(before - eye),
+            after: f32x3(after - eye),
+        }
+    }
+}
+
 /// A screen-space ink stroke between two camera-relative points (matches `shaders.wgsl`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -440,9 +487,11 @@ pub struct FrameData {
     pub hull_color: [f32; 4],
     /// The hull's outline edges, on top.
     pub hull_edges: Vec<LineInstance>,
-    /// Flat triangles drawn last, unlit and on top of everything (tool handles, snap markers,
-    /// placement previews): layer by layer, farthest triangle first within each layer.
+    /// Flat triangles, unlit and on top of everything but `marks` (guides, placement
+    /// previews): layer by layer, farthest triangle first within each layer.
     pub sketch: Vec<SketchVertex>,
+    /// Tool handles and the snap box, drawn last, in order.
+    pub marks: Vec<MarkInstance>,
     /// [`ViewMode::Wireframe`] only: fill faces translucently in the box color.
     pub wire_fill: bool,
     pub grid: Option<GridParams>,
@@ -485,6 +534,8 @@ pub struct FrameOptions {
     pub hull: Option<HullOverlay>,
     /// Flat overlay layers, drawn in order on top of everything (see [`basil_core::sketch`]).
     pub sketch: Vec<Vec<FlatTri>>,
+    /// Tool handles, drawn in order over the flat overlay.
+    pub marks: Vec<Mark>,
     /// The terrain's mesh, built once per change ([`TerrainMesh::build`]) and shared between
     /// frames; `None` draws no terrain.
     pub terrain: Option<Arc<TerrainMesh>>,
@@ -512,6 +563,7 @@ impl Default for FrameOptions {
             annotations: Vec::new(),
             hull: None,
             sketch: Vec::new(),
+            marks: Vec::new(),
             terrain: None,
         }
     }
@@ -1053,6 +1105,11 @@ impl FrameData {
             hull_color,
             hull_edges,
             sketch,
+            marks: options
+                .marks
+                .iter()
+                .map(|m| MarkInstance::new(m, eye))
+                .collect(),
             wire_fill: mode == ViewMode::Wireframe && options.color_by.is_some(),
             grid,
             terrain: options.terrain.as_ref().map(|mesh| TerrainDraw {
