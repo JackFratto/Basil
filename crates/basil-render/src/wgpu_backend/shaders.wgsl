@@ -636,6 +636,142 @@ fn fs_sketch(in: SketchOut) -> @location(0) vec4<f32> {
     return emit(srgb_to_linear(in.color.rgb), in.color.a);
 }
 
+// ------------------------------------------------------------------ marks (tool handles)
+//
+// Each mark is one screen-space quad. The fragment shader works out how far a pixel is from the
+// mark's exact outline, so edges are smooth at any size without an outline around them, and an
+// arrow is one shape with no seam between its shaft and its head.
+
+struct MarkIn {
+    // Ends of a line or arrow; the center of a disc or square, twice.
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    // Which shape, width of its stroke (0: filled in), half width of its head or size from center
+    // to side, length of its head (logical px)
+    @location(3) shape: vec4<f32>,
+    // Where a line comes from and goes on to (its own ends: nowhere)
+    @location(4) before: vec3<f32>,
+    @location(5) after: vec3<f32>,
+};
+
+struct MarkOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    // `MarkIn::shape` in physical px
+    @location(1) @interpolate(flat) shape: vec4<f32>,
+    // xy: start or center (framebuffer px); zw: unit direction
+    @location(2) @interpolate(flat) seg: vec4<f32>,
+    // xy: end (framebuffer px)
+    @location(3) @interpolate(flat) end: vec2<f32>,
+    // Directions across which a line is cut at its start (xy) and its end (zw)
+    @location(4) @interpolate(flat) cuts: vec4<f32>,
+};
+
+const MARK_LINE: f32 = 0.0;
+const MARK_ARROW: f32 = 1.0;
+const MARK_DISC: f32 = 2.0;
+const MARK_SQUARE: f32 = 3.0;
+
+/// Which way a line runs where two of its strokes meet: halfway between them. Both strokes work
+/// it out from the same points, so each pixel there belongs to exactly one.
+fn mark_joint(dir: vec2<f32>, p: vec3<f32>, joint: vec2<f32>, side: f32) -> vec2<f32> {
+    let c = g.view_proj * vec4(p, 1.0);
+    let delta = (to_framebuffer(c) - joint) * side;
+    let len = length(delta);
+    if c.z < 0.0 || len < 1e-4 {
+        return dir;
+    }
+    let both = dir + delta / len;
+    return select(dir, both, dot(both, both) > 1e-4);
+}
+
+@vertex
+fn vs_mark(@builtin(vertex_index) vi: u32, in: MarkIn) -> MarkOut {
+    var out: MarkOut;
+    let ca = g.view_proj * vec4(in.a, 1.0);
+    let cb = g.view_proj * vec4(in.b, 1.0);
+    if ca.z < 0.0 || cb.z < 0.0 {
+        out.clip = vec4(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    var fa = to_framebuffer(ca);
+    let fb = to_framebuffer(cb);
+    let delta = fb - fa;
+    let len = length(delta);
+    let dir = select(vec2(1.0, 0.0), delta / max(len, 1e-6), len > 1e-4);
+    var size = in.shape.yzw * g.target_info.w;
+    if in.shape.x == MARK_SQUARE && size.x > 0.0 {
+        // A box drawn as a line: its edges on whole pixels, or a thin one blurs over two.
+        size = vec3(max(round(size.x), 1.0), 0.5 * round(2.0 * size.y), size.z);
+        fa = round(fa - size.y) + size.y;
+    }
+    if in.shape.x == MARK_ARROW {
+        // Seen nearly end-on there isn't room for the whole head.
+        size = vec3(size.x, size.yz * min(1.0, len / (1.5 * size.z)));
+    }
+    // Room for the shape and its smooth edge.
+    let reach = max(0.5 * size.x, size.y) + 1.0;
+    let q = quad_corner(vi);
+    let along = select(-reach, len + reach, q.x > 0.0);
+    let p = fa + dir * along + vec2(-dir.y, dir.x) * q.y * reach;
+    let screen = g.target_info.xy;
+    out.clip = vec4(p.x / screen.x * 2.0 - 1.0, 1.0 - p.y / screen.y * 2.0, 0.0, 1.0);
+    out.color = in.color;
+    out.shape = vec4(in.shape.x, size);
+    out.seg = vec4(fa, dir);
+    out.end = fb;
+    out.cuts = vec4(mark_joint(dir, in.before, fa, -1.0), mark_joint(dir, in.after, fb, 1.0));
+    return out;
+}
+
+fn distance_to_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    return length(p - a - ab * clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0));
+}
+
+/// Signed distance from `q` (along an arrow of length `len`, and across it on either side) to the
+/// arrow: negative inside.
+fn arrow_distance(q: vec2<f32>, len: f32, half_w: f32, head: vec2<f32>) -> f32 {
+    let tip = vec2(len, 0.0);
+    let base = vec2(len - head.y, 0.0);
+    let shoulder = vec2(base.x, head.x);
+    let edge = min(distance_to_segment(q, tip, shoulder), distance_to_segment(q, shoulder, base));
+    let side = normalize(tip - shoulder);
+    let inside = q.x > base.x && dot(q - tip, vec2(-side.y, side.x)) < 0.0;
+    let shaft = distance_to_segment(q, vec2(0.0), base) - half_w;
+    return min(shaft, select(edge, -edge, inside));
+}
+
+@fragment
+fn fs_mark(in: MarkOut) -> @location(0) vec4<f32> {
+    let rel = in.clip.xy - in.seg.xy;
+    let dir = in.seg.zw;
+    let q = vec2(dot(rel, dir), abs(dot(rel, vec2(-dir.y, dir.x))));
+    let half_w = 0.5 * in.shape.y;
+    let kind = in.shape.x;
+    var d: f32;
+    if kind == MARK_LINE {
+        if dot(rel, in.cuts.xy) < 0.0 || dot(in.clip.xy - in.end, in.cuts.zw) >= 0.0 {
+            discard;
+        }
+        d = q.y - half_w;
+    } else if kind == MARK_ARROW {
+        d = arrow_distance(q, distance(in.seg.xy, in.end), half_w, in.shape.zw);
+    } else {
+        // A disc, or a square upright on the screen: all of it, or a rim inside its edge.
+        d = select(max(abs(rel.x), abs(rel.y)), length(rel), kind == MARK_DISC) - in.shape.z;
+        if half_w > 0.0 {
+            d = abs(d + half_w) - half_w;
+        }
+    }
+    let a = in.color.a * clamp(0.5 - d, 0.0, 1.0);
+    if a < 0.004 {
+        discard;
+    }
+    return emit(srgb_to_linear(in.color.rgb), a);
+}
+
 // ------------------------------------------------------------------ ink strokes (instanced)
 //
 // Each stroke is a screen-space quad around the projected segment, extended past both ends by

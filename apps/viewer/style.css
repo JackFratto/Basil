@@ -20,7 +20,7 @@
   --select: #db2499;        /* matches the 3D highlight */
   --annotation: #1a4a9e;    /* dimension ink, matches the 3D dimension lines */
   --danger: #a8322d;
-  --snap: #a8420a;
+  --snap: #c91a1a;
   --axis-x: #c22f2a;
   --axis-y: #3b8a2a;
   --axis-z: #2a5fc4;
@@ -62,7 +62,7 @@
   --select: #ff5ec4;
   --annotation: #7ab3ff;
   --danger: #ff7b72;
-  --snap: #ff9a4d;
+  --snap: #ff6b63;
   --axis-x: #ff6b63;
   --axis-y: #6fd36a;
   --axis-z: #6ea0ff;
@@ -139,7 +139,7 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .chip { font-size: 12px; padding: 4px 9px; }
 .modebar .divider { height: 22px; align-self: center; }
 .tools { display: flex; gap: 4px; }
-.tool { padding: 4px 6px; display: flex; }
+.tool { padding: 4px 5px; display: flex; }
 .tool svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .tool svg .filled { fill: currentColor; }
 
@@ -174,12 +174,12 @@ button.icon { padding: 0 7px; line-height: 20px; }
 .wheel-item[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 2px 10px rgba(var(--ink-rgb), 0.12); }
 .wheel-item.hot { background: var(--field); color: var(--text); box-shadow: 0 0 0 2px var(--select), 0 4px 14px rgba(var(--ink-rgb), 0.18); }
 
-.tool.insert { gap: 5px; align-items: center; font-size: 12px; padding: 4px 9px 4px 6px; margin-left: 4px; }
+.tool.insert { gap: 5px; align-items: center; font-size: 12px; padding: 4px 9px 4px 6px; }
 /* What a move or placement snapped to, beside the marker drawn in 3D. */
 .snap-label {
   position: absolute; left: 0; top: 0; pointer-events: none; z-index: 4; white-space: nowrap;
-  font-size: 11px; font-weight: 600; line-height: 1; color: var(--snap); padding: 3px 6px; border-radius: 3px;
-  background: rgba(var(--surface-rgb), 0.94); border: 1px solid rgba(235, 102, 15, 0.4);
+  font-size: 11px; line-height: 1; color: var(--snap); padding: 3px 5px;
+  background: rgba(var(--surface-rgb), 0.94); border: 1px solid var(--snap);
 }
 /* What a gizmo drag has done so far, beside the pointer, in the held axis's color. */
 .readout {

@@ -9,8 +9,9 @@
 //!   doesn't show in them.
 //!
 //! Where something was drawn on the ground its outline is known ([`basil_core::Outlines`]) and
-//! the mesh is split along it: at a cut both sides run level up to the line and one vertical face
-//! joins them, in either style, with every sheet of a card model flush in it.
+//! the mesh is split along it: at a cut the ground carries on up to the line from both sides, so its
+//! contours meet the line where they should, and one vertical face joins them, in either style, with
+//! every sheet of a card model flush in it.
 //!
 //! Elsewhere materials meet along a line, not at the columns' square sides: a triangle whose corners differ
 //! is split where the balance between the two around each corner tips over, so a curve painted
@@ -25,8 +26,8 @@
 
 use basil_core::Terrain;
 use basil_core::voxels::{
-    Beyond, Corner, Crossing, Outlines, Rim, Split, Voxels, Wall, paint_between, regions,
-    shape_between, spans,
+    Beyond, Corner, Crossing, Outlines, Rim, Voxels, Wall, paint_between, regions, shape_between,
+    spans,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3, Vec4};
@@ -84,6 +85,12 @@ impl GroundStyle {
     pub const DEFAULT_STEP: u32 = 500;
     /// The thinnest and thickest sheet a card model can be cut from (mm).
     pub const RANGE: (u32, u32) = (50, 20_000);
+
+    /// The height that ground at `z` is drawn at: on card, that of its sheet.
+    pub fn drawn_at(self, z: f64) -> f64 {
+        self.interval()
+            .map_or(z, |step| ((z + CUT) / step).floor() * step)
+    }
 
     /// The height of a sheet (meters), if it is card.
     pub fn interval(self) -> Option<f64> {
@@ -395,9 +402,29 @@ impl Nodes {
         };
         let even = |i: i64, j: i64| {
             let p = get(i, j);
-            // (Beside an outline the ground is exactly where it was put.)
-            if !evened || shaped(i, j, 2) {
+            if !evened {
                 return p;
+            }
+            if shaped(i, j, 2) {
+                // Beside an outline, only with those the ground runs evenly to on either side: where
+                // it was put down or cut it stays exactly there.
+                /// What rounding can make of an even slope across three nodes (mm).
+                const EVEN: f64 = 2.0;
+                let at = (j - b0 + 2) as usize * wide_m + (i - a0 + 2) as usize;
+                let own = height[at];
+                let mut sum = 0.0;
+                for (b, along_y) in AROUND.iter().enumerate() {
+                    for (a, along_x) in AROUND.iter().enumerate() {
+                        let other = at + b * wide_m + a - 2 * wide_m - 2;
+                        let bend = height[other] + height[2 * at - other] - 2.0 * own;
+                        if bend.abs() <= EVEN {
+                            // (Each pair is met twice.)
+                            sum += along_x * along_y * bend * 0.5;
+                        }
+                    }
+                }
+                let by = sum / 256.0 / 1000.0;
+                return p.with_z(p.z + by.clamp(-ROUNDING, ROUNDING));
             }
             // (Sums of whole millimetres, so exact.)
             let first = (j - b0) as usize * across + (i - a0) as usize;
@@ -462,6 +489,16 @@ impl Nodes {
                 return near;
             };
             let there = f64::from(v.ground(i + a, j + b)) / 1000.0;
+            // The ground slopes down (or up) toward the outline only as far as that: there is a
+            // step on the way if it is on another sheet there.
+            if let (Some(s), Rim::Slope, false) = (sheets, own.rim, own.distance > 0) {
+                let k = s.of(at.z);
+                if there < at.z && s.of(there) >= k {
+                    near[1] = BESIDE;
+                } else if there > at.z && s.of(there) <= k {
+                    near[0] = BESIDE;
+                }
+            }
             let beyond = match own.rim {
                 Rim::Cut => Beyond::Step(there),
                 _ if own.distance > 0 && there < at.z => Beyond::Falls,
@@ -629,6 +666,35 @@ impl Sheets {
     }
 }
 
+/// How far `at`, on an outline, is from the steps on the slope it shares with its node `own`: from
+/// the one above and the one below.
+fn beside_from(s: Sheets, at: DVec3, own: &Node) -> [f64; 2] {
+    if at.z == own.at.z {
+        // Level with it, as far as whole millimetres tell: as much nearer the step below, and
+        // farther from the one above, as it is down the slope from there.
+        let down = own.normal.truncate().normalize_or_zero();
+        let along = (at - own.at).truncate().dot(down);
+        return [(own.near[0], along), (own.near[1], -along)].map(|(near, more)| {
+            if near < BESIDE {
+                (near + more).clamp(0.0, BESIDE)
+            } else {
+                BESIDE
+            }
+        });
+    }
+    // Up or down from it: beside the steps up to the node and on, by its own height.
+    let (here, there) = (s.of(at.z), s.of(own.at.z));
+    let toward = [own.at.z > at.z, own.at.z < at.z];
+    let beside = s.beside(at.z, own.normal, here);
+    std::array::from_fn(|i| {
+        if toward[i] && (there != here || own.near[i] < BESIDE) {
+            beside[i]
+        } else {
+            BESIDE
+        }
+    })
+}
+
 /// Whether ground at height `z` is at the foot of a step that shows, and at the rim of one, with
 /// this `beyond` it.
 fn steps_at(sheets: Option<Sheets>, z: f64, beyond: Beyond) -> [bool; 2] {
@@ -792,7 +858,7 @@ impl Builder<'_> {
     /// of an outline through it, with the faces between them; false if it is all one piece.
     fn split(&mut self, nodes: [(i64, i64); 3], index: [usize; 3]) -> bool {
         let corners = index.map(|i| self.nodes.list[i]);
-        let splits = Voxels::splits(nodes, corners.map(|n| n.at), |a, b| {
+        let splits = self.v.splits(nodes, corners.map(|n| n.at), |a, b| {
             self.nodes
                 .crossing(self.nodes.index(a), self.nodes.index(b))
         });
@@ -822,16 +888,18 @@ impl Builder<'_> {
             .sum::<DVec3>()
             .normalize_or(DVec3::Z);
         let steps = steps_at(self.sheets, c.at.z, c.beyond);
+        let mut near: [f64; 2] =
+            std::array::from_fn(|i| (0..3).map(|k| nodes[k].near[i] * c.share[k]).sum());
+        if let Some(s) = self.sheets
+            && let Some(own) = (0..3).find(|&k| c.share[k] == 1.0).map(|k| &nodes[k])
+        {
+            near = beside_from(s, c.at, own);
+        }
         Node {
             at: c.at,
             normal,
             color,
-            near: std::array::from_fn(|i| {
-                if steps[i] {
-                    return 0.0;
-                }
-                (0..3).map(|k| nodes[k].near[i] * c.share[k]).sum()
-            }),
+            near: std::array::from_fn(|i| if steps[i] { 0.0 } else { near[i] }),
         }
     }
 
@@ -976,16 +1044,16 @@ impl Builder<'_> {
         for (p, q, out) in edges {
             let (i, j) = self.v.node_column(p.0, p.1);
             let board = color(self.v, self.v.column(i, j).first().map(|r| r.material));
-            let (p, q) = (self.nodes.index(p), self.nodes.index(q));
-            let (from, to) = (self.nodes.list[p], self.nodes.list[q]);
-            let split = if p < q {
+            let (k, n) = (self.nodes.index(p), self.nodes.index(q));
+            let (from, to) = (self.nodes.list[k], self.nodes.list[n]);
+            let split = if k < n {
                 self.nodes
-                    .crossing(p, q)
-                    .map(|c| Split::new(c, from.at, to.at))
+                    .crossing(k, n)
+                    .map(|c| self.v.split(c, [p, q], [from.at, to.at]))
             } else {
                 self.nodes
-                    .crossing(q, p)
-                    .map(|c| Split::new(c, to.at, from.at).turned())
+                    .crossing(n, k)
+                    .map(|c| self.v.split(c, [q, p], [to.at, from.at]).turned())
             };
             if let Some(split) = split {
                 let meet = |side: usize, n: &Node| Node {

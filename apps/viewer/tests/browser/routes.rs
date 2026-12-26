@@ -22,7 +22,6 @@ impl Page {
         self.drag_canvas(
             (bounds[0] - 3.0, bounds[1] - 3.0),
             (bounds[2] + 3.0, bounds[3] + 3.0),
-            false,
         )
         .await;
         self.frames(2).await;

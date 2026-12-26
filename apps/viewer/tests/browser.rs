@@ -624,7 +624,7 @@ async fn cafe_service_links_restore_the_installation_order() {
     let start = async |name: &str| page.start_day(name).await;
     let counter = "Service counter";
     let services = ["Waste run", "Cable tray"];
-    page.press("3").await; // Render shows only installed parts.
+    page.chord(&[SHIFT, "3"]).await; // Render shows only installed parts.
     page.install_counter_early().await;
 
     let scrub = async |day: i64| {
@@ -728,7 +728,8 @@ async fn alt_drag_orbits_about_the_point_pressed() {
     let at = (c.0 as f64 - ox, c.1 as f64 - oy);
     let grabbed = page.pick_point(at).await;
     let before = page.observe().await;
-    page.drag_canvas(at, (at.0 + 150.0, at.1), true).await;
+    page.drag_canvas_with(0, at, (at.0 + 150.0, at.1), Some(ALT))
+        .await;
     let after = page.observe().await;
     assert!(
         (after.eye.z - before.eye.z).abs() < 1e-9,
@@ -1137,7 +1138,8 @@ async fn survey_scale_coordinates_render_identically() {
     let c = page.center().await;
     let (ox, oy) = page.canvas_origin().await;
     let at = (c.0 as f64 - ox, c.1 as f64 - oy);
-    page.drag_canvas(at, (at.0 - 220.0, at.1), true).await;
+    page.drag_canvas_with(0, at, (at.0 - 220.0, at.1), Some(ALT))
+        .await;
     let orbited = page.observe().await;
     assert!(
         dist3(orbited.eye, o.eye) > 1.0,
@@ -1434,15 +1436,16 @@ async fn display_switcher_and_hotkeys_select_modes() {
             "and shows it"
         );
     }
-    for (key, want) in [
-        ("1", "wireframe"),
-        ("3", "render"),
-        ("2", "inspect"),
-        ("v", "render"),
-        ("v", "wireframe"),
+    for (keys, want) in [
+        (&[SHIFT, "1"][..], "wireframe"),
+        (&[SHIFT, "3"], "render"),
+        (&[SHIFT, "2"], "inspect"),
+        (&["v"], "render"),
+        (&["v"], "wireframe"),
+        (&["2"], "wireframe"),
     ] {
-        page.press(key).await;
-        assert_eq!(page.view_mode().await, want, "after pressing {key}");
+        page.chord(keys).await;
+        assert_eq!(page.view_mode().await, want, "after pressing {keys:?}");
     }
     assert_eq!(
         page.js("return document.querySelector('#display [data-mode=wireframe]').getAttribute('aria-pressed')")
@@ -1456,7 +1459,7 @@ async fn display_switcher_and_hotkeys_select_modes() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn wireframe_colors_faces_by_system() {
     let page = open().await;
-    page.press("1").await;
+    page.chord(&[SHIFT, "1"]).await;
     assert_eq!(
         page.js("return document.getElementById('legend').hidden")
             .await,
@@ -1632,7 +1635,7 @@ async fn selection_details_in_every_mode() {
     let (x, y) = (at[0].as_f64().unwrap(), at[1].as_f64().unwrap());
     page.click_canvas(x, y).await;
     for (key, mode) in [("1", "wireframe"), ("3", "render")] {
-        page.press(key).await;
+        page.chord(&[SHIFT, key]).await;
         page.hover(x + 400.0, 8.0).await;
         page.frames(2).await;
         assert_eq!(page.view_mode().await, mode);
@@ -1663,7 +1666,7 @@ async fn selection_details_in_every_mode() {
 async fn render_mode_is_a_shaded_drawing_on_paper() {
     let page = open().await;
     let (w, h, inspect) = page.canvas_rgba().await;
-    page.press("3").await;
+    page.chord(&[SHIFT, "3"]).await;
     page.frames(3).await;
     page.save_screenshot("render.png").await;
     let (_, _, lit) = page.canvas_rgba().await;
@@ -1845,10 +1848,16 @@ impl Page {
     }
 
     /// Drag with the primary button between canvas-relative points, optionally holding Shift.
-    /// Drag on the canvas. `free` holds Alt (no snapping).
-    async fn drag_canvas(&self, from: (f64, f64), to: (f64, f64), free: bool) {
-        self.drag_canvas_with(0, from, to, if free { Some(ALT) } else { None })
-            .await;
+    /// Drag on the canvas, with nothing held.
+    async fn drag_canvas(&self, from: (f64, f64), to: (f64, f64)) {
+        self.drag_canvas_with(0, from, to, None).await;
+    }
+
+    /// Turn snapping on with its button (it starts off).
+    async fn turn_snapping_on(&self) {
+        assert_eq!(self.hook("snapping()").await, json!(false));
+        self.click_css("#snapping").await;
+        assert_eq!(self.hook("snapping()").await, json!(true));
     }
 
     /// Drag with `button` (0 left, 1 middle, 2 right) between canvas points, with a modifier
@@ -2003,6 +2012,12 @@ impl Page {
             .await;
     }
 
+    /// Select an element and take up the Move tool (2).
+    async fn move_by_click(&self, name: &str) {
+        self.select_by_click(name).await;
+        self.press("2").await;
+    }
+
     async fn disabled(&self, id: &str) -> bool {
         self.js(&format!("return document.getElementById('{id}').disabled"))
             .await
@@ -2014,20 +2029,17 @@ impl Page {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn click_selects_in_the_viewport_and_escape_clears() {
     let page = open().await;
-    assert!(page.disabled("tool-move").await, "tools need a selection");
     page.select_by_click("Roof plant").await;
     assert_eq!(
         page.js("return window.__basil.highlight()").await,
         json!(46)
     );
     assert!(page.text("entity-detail").await.contains("Roof plant"));
-    assert!(!page.disabled("tool-move").await);
     page.press(ESCAPE).await;
     assert_eq!(
         page.js("return window.__basil.highlight()").await,
         Value::Null
     );
-    assert!(page.disabled("tool-move").await);
     page.close().await;
 }
 
@@ -2035,11 +2047,11 @@ async fn click_selects_in_the_viewport_and_escape_clears() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn move_tool_drags_along_an_axis_with_undo_and_snapping() {
     let page = open().await;
-    page.select_by_click("Roof plant").await;
+    page.move_by_click("Roof plant").await;
     let before = page.pose("Roof plant").await;
     let from = page.handle_point("x", 0.0).await;
     let to = page.handle_point("x", 3.0).await;
-    page.drag_canvas((from.0, from.1), (to.0, to.1), true).await;
+    page.drag_canvas((from.0, from.1), (to.0, to.1)).await;
     let after = page.pose("Roof plant").await;
     let dx = after.origin.x - before.origin.x;
     assert!((dx - 3.0).abs() < 0.3, "moved {dx} m along X, expected ~3");
@@ -2060,8 +2072,9 @@ async fn move_tool_drags_along_an_axis_with_undo_and_snapping() {
     page.chord(&[CONTROL, SHIFT, "z"]).await;
     assert_eq!(page.pose("Roof plant").await, after, "redo re-applies it");
 
-    // Without Alt, a move snaps: onto another element's snap point if one is in reach, else
-    // to 0.1 m steps.
+    // With snapping on, a move clicks onto another element's snap point if one is in reach,
+    // else goes in 0.1 m steps.
+    page.turn_snapping_on().await;
     let from = page.handle_point("y", 0.0).await;
     let to = page.handle_point("y", 1.87).await;
     page.press_canvas((from.0, from.1)).await;
@@ -2093,21 +2106,131 @@ async fn move_tool_drags_along_an_axis_with_undo_and_snapping() {
         "Y arrow moved off-axis"
     );
 
-    // The XY square drags in two axes at once.
-    let from = page.handle_point("plane-z", 0.0).await;
-    let to = (from.0 + 60.0, from.1 + 25.0);
-    page.drag_canvas((from.0, from.1), to, true).await;
-    let planar = page.pose("Roof plant").await;
+    page.close().await;
+}
+
+/// 1 selects, and shows what an element is; 2, 3 and 4 move, rotate and scale it, without the
+/// details card in the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn number_keys_pick_the_tool_and_only_select_shows_details() {
+    let page = open().await;
+    let pressed = "return [...document.querySelectorAll('.tools [aria-pressed=true]')].map(b => b.dataset.tool)";
+    assert_eq!(page.js(pressed).await, json!(["select"]), "at first");
+    page.select_by_click("Roof plant").await;
+    page.frames(2).await;
+    assert!(!page.hidden("tooltip").await);
+    page.save_screenshot("select-tool.png").await;
+    for (key, tool) in [("2", "move"), ("3", "rotate"), ("4", "scale")] {
+        page.press(key).await;
+        page.frames(2).await;
+        assert_eq!(page.js(pressed).await, json!([tool]));
+        assert!(page.hidden("tooltip").await, "{tool}: no details card");
+        // Still selected, and in the entity window.
+        assert_eq!(page.hook("selectionName()").await, json!("Roof plant"));
+        assert!(page.text("entity-detail").await.contains("Roof plant"));
+    }
+    page.press("1").await;
+    page.frames(2).await;
+    assert_eq!(page.js(pressed).await, json!(["select"]));
+    assert!(!page.hidden("tooltip").await);
+    // Picking a tool puts Insert away.
+    page.click_css("#insert").await;
+    page.click_css("#catalog [data-asset=block]").await;
+    assert_eq!(page.hook("inserting()").await, json!(true));
+    page.click_css("#tool-move").await;
+    assert_eq!(page.hook("inserting()").await, json!(false));
+    assert_eq!(page.js(pressed).await, json!(["move"]));
+    page.close().await;
+}
+
+/// Nothing snaps until it is asked to: the magnet button, M, or Ctrl held for a moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn snapping_is_off_until_it_is_turned_on() {
+    let page = open().await;
+    page.move_by_click("Roof plant").await;
+    let pressed = "return document.getElementById('snapping').getAttribute('aria-pressed')";
+    assert_eq!(page.js(pressed).await, json!("false"));
+    let start = page.pose("Roof plant").await.origin;
+    // Up along Z, clear of everything else, to a height off the grid.
+    let from = page.handle_point("z", 0.0).await;
+    let to = page.handle_point("z", 2.05).await;
+    let stepped = |z: f64| ((z - start.z) * 10.0 - ((z - start.z) * 10.0).round()).abs() < 1e-6;
+    let z = async || page.pose("Roof plant").await.origin.z;
+    page.press_canvas((from.0, from.1)).await;
+    page.move_canvas((to.0, to.1)).await;
+    let free = z().await;
+    assert!(free - start.z > 1.5 && !stepped(free), "{free}");
+    // Ctrl, the pointer still: it steps while the key is down.
+    page.key(CONTROL, true).await;
+    let held = z().await;
+    assert!(stepped(held) && held != free, "{held}");
+    page.key(CONTROL, false).await;
+    assert_eq!(z().await, free);
+    // M turns it on in the middle of the drag, and the button shows it.
+    page.press("m").await;
+    page.frames(2).await;
+    assert_eq!(page.js(pressed).await, json!("true"));
+    assert_eq!(z().await, held);
+    page.save_screenshot("snapping-on.png").await;
+    page.release().await;
+    page.click_css("#snapping").await;
+    page.frames(2).await;
+    assert_eq!(page.js(pressed).await, json!("false"));
+    assert_eq!(z().await, held, "turning it off moves nothing");
+    page.close().await;
+}
+
+/// As in Blender: X, Y or Z locks a move under way to that axis, and with Shift to the plane
+/// across it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with `cargo xtask test --browser`"]
+async fn a_move_locks_to_a_plane_or_axis_with_the_keyboard() {
+    let page = open().await;
+    page.move_by_click("Roof plant").await;
+    let before = page.pose("Roof plant").await.origin;
+    let moved = async || page.pose("Roof plant").await.origin - before;
+
+    // Take the X arrow and go sideways and down: along X only.
+    let from = page.handle_point("x", 0.0).await;
+    page.press_canvas((from.0, from.1)).await;
+    page.move_canvas((from.0 + 70.0, from.1 + 45.0)).await;
+    let along = moved().await;
+    assert!(along.x != 0.0 && along.y == 0.0 && along.z == 0.0);
+
+    // Shift+Z: across the ground, at once and as the pointer goes on.
+    page.chord(&[SHIFT, "z"]).await;
+    let d = moved().await;
+    assert!(d.x != 0.0 && d.y != 0.0 && d.z == 0.0, "{d:?}");
+    page.move_canvas((from.0 + 20.0, from.1 + 60.0)).await;
+    let on = moved().await;
+    assert!(on != d && on.y != 0.0 && on.z == 0.0, "{on:?}");
+    let readout = page.hook("readout()").await;
+    let text = readout.as_str().unwrap();
+    assert!(text.contains('X') && text.contains('Y') && !text.contains('Z'));
+    page.save_screenshot("move-locked.png").await;
+
+    // Z alone: up and down, without opening the display wheel that Z is for otherwise.
+    page.press("z").await;
+    let d = moved().await;
+    assert!(d.x == 0.0 && d.y == 0.0 && d.z != 0.0, "{d:?}");
     assert_eq!(
-        planar.origin.z, snapped.origin.z,
-        "the XY square keeps the height"
+        page.hook("wheelOpen()").await,
+        json!(false),
+        "the wheel stays shut"
     );
-    assert!(
-        (planar.origin.x - snapped.origin.x).abs() > 0.1
-            && (planar.origin.y - snapped.origin.y).abs() > 0.1,
-        "moved in X and Y: {:?}",
-        planar.origin - snapped.origin
-    );
+    // Z again lets go of it: back along the arrow.
+    page.press("z").await;
+    let d = moved().await;
+    assert!(d.x != 0.0 && d.y == 0.0 && d.z == 0.0, "{d:?}");
+    page.release().await;
+
+    // One step to undo, and Z is the wheel's again.
+    page.chord(&[CONTROL, "z"]).await;
+    assert_eq!(moved().await, DVec3::ZERO);
+    page.press("z").await;
+    assert_eq!(page.hook("wheelOpen()").await, json!(true));
     page.close().await;
 }
 
@@ -2115,8 +2238,9 @@ async fn move_tool_drags_along_an_axis_with_undo_and_snapping() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn rotate_and_scale_tools() {
     let page = open().await;
-    page.select_by_click("Roof plant").await;
+    page.move_by_click("Roof plant").await;
     let before = page.pose("Roof plant").await;
+    page.turn_snapping_on().await;
 
     page.press("g").await;
     assert_eq!(
@@ -2131,8 +2255,7 @@ async fn rotate_and_scale_tools() {
     page.save_screenshot("rotate-tool.png").await;
     let from = page.handle_point("ring-z", 0.0).await;
     let to = page.handle_point("ring-z", 0.6).await;
-    page.drag_canvas((from.0, from.1), (to.0, to.1), false)
-        .await;
+    page.drag_canvas((from.0, from.1), (to.0, to.1)).await;
     let turned = page.pose("Roof plant").await;
     let (yaw0, _, _) = before.rotation.to_euler(glam::EulerRot::ZYX);
     let (yaw1, pitch, roll) = turned.rotation.to_euler(glam::EulerRot::ZYX);
@@ -2175,7 +2298,7 @@ async fn rotate_and_scale_tools() {
     let from = page.handle_point("face+x", 0.0).await;
     // A third of an arm (tens of pixels, so whole-pixel pointer positions hardly matter).
     let to = page.handle_point("face+x", 0.3 * arm).await;
-    page.drag_canvas((from.0, from.1), (to.0, to.1), true).await;
+    page.drag_canvas((from.0, from.1), (to.0, to.1)).await;
     let scaled = page.pose("Roof plant").await;
     assert!(
         (scaled.size.x - turned.size.x - 0.3 * arm).abs() < 0.06 * arm,
@@ -2195,7 +2318,7 @@ async fn rotate_and_scale_tools() {
     // And the -X handle the -X face, leaving +X where it is.
     let from = page.handle_point("face-x", 0.0).await;
     let to = page.handle_point("face-x", 0.3 * arm).await;
-    page.drag_canvas((from.0, from.1), (to.0, to.1), true).await;
+    page.drag_canvas((from.0, from.1), (to.0, to.1)).await;
     let both = page.pose("Roof plant").await;
     assert!(
         (both.size.x - scaled.size.x - 0.3 * arm).abs() < 0.06 * arm,
@@ -2990,8 +3113,9 @@ async fn slots_collapse_only_when_let_go_dragged_shut() {
 #[ignore = "browser e2e: run with `cargo xtask test --browser`"]
 async fn moves_snap_onto_other_elements_and_arrow_keys_nudge() {
     let page = open().await;
-    page.select_by_click("Roof plant").await;
+    page.move_by_click("Roof plant").await;
     let before = page.pose("Roof plant").await;
+    page.turn_snapping_on().await;
     let (_, _, arm) = page.handle_point("center", 0.0).await;
     // Slide along X a little at a time until something snaps (hold is taken 0.6 arms out).
     let grab = page.handle_point("x", 0.0).await;
@@ -3120,10 +3244,16 @@ async fn draw_shapes_a_roof_in_three_clicks_and_esc_cancels() {
     );
     let state = page.hook("drawState()").await;
     assert_eq!(state["step"], json!(1));
+    assert!(page.hidden("gizmo-readout").await, "no grid to speak of");
+    assert!(page.text("draw-hint").await.contains("to snap"));
+    page.turn_snapping_on().await;
+    page.move_canvas(a).await;
+    page.frames(2).await;
     assert!(
         page.text("gizmo-readout").await.ends_with("grid"),
         "the grid size beside the pointer"
     );
+    assert!(page.text("draw-hint").await.contains("to draw freely"));
     page.click_canvas(a.0, a.1).await;
     assert_eq!(page.js(now).await, json!("2"));
     // 2. The opposite corner: a flat footprint on that level.
@@ -3868,9 +3998,15 @@ async fn on_card_raise_lays_a_sheet_a_stroke() {
     // Two strokes: two sheets. (The site's own heights are finer than the millimetre that ground
     // is kept to once it is edited.)
     let same = |a: f64, b: f64| (a - b).abs() < 0.001;
+    // The tools go on the sheet under the pointer, which is drawn up to 0.5 m under the ground
+    // (and takes in what lies 0.4 mm short of its level).
+    let on_sheet = async |p: DVec3| {
+        let z = ((ground(p).await + 4e-4) / 0.5).floor() * 0.5;
+        page.screen_of_point(p.with_z(z)).await
+    };
     for sheets in [1.0, 2.0] {
-        let (sa, sb) = (page.screen_of_point(a).await, page.screen_of_point(b).await);
-        page.drag_canvas(sa, sb, false).await;
+        let (sa, sb) = (on_sheet(a).await, on_sheet(b).await);
+        page.drag_canvas(sa, sb).await;
         for (p, was) in [(a, before.0), (b, before.1)] {
             let up = ground(p).await - was;
             assert!(same(up, 0.5 * sheets), "{up} m, {sheets} sheets");
@@ -3918,7 +4054,7 @@ async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
         DVec3::new(cx + 4.0, south - 8.0, 0.0),
     );
     let (sa, sb) = (page.screen_of_point(a).await, page.screen_of_point(b).await);
-    page.drag_canvas(sa, sb, false).await;
+    page.drag_canvas(sa, sb).await;
     let color = |p: DVec3| format!("groundColorAt({}, {})", p.x, p.y);
     assert_eq!(page.hook(&color(a)).await, json!("#e0cf9e"), "sand");
     assert_eq!(page.hook(&color((a + b) * 0.5)).await, json!("#e0cf9e"));
@@ -3943,7 +4079,7 @@ async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
     };
     let before = ground(mid).await;
     let at = page.screen_of_point(mid).await;
-    page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+    page.drag_canvas(at, (at.0 + 30.0, at.1)).await;
     let raised = ground(mid).await - before;
     assert!((0.03..0.5).contains(&raised), "{raised} m");
     assert_eq!(bar("strength").await, "50 mm");
@@ -3961,14 +4097,14 @@ async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
         (&json!(50), &json!(100))
     );
     for _ in 0..3 {
-        page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+        page.drag_canvas(at, (at.0 + 30.0, at.1)).await;
     }
     let mound = ground(mid).await;
     assert!(mound - before > raised + 0.3, "{before} -> {mound}");
     // Smooth over it takes the top off.
     pick("smooth").await;
     let top = page.screen_of_point(DVec3::new(mid.x, mid.y, mound)).await;
-    page.drag_canvas((top.0 - 20.0, top.1), (top.0 + 40.0, top.1), false)
+    page.drag_canvas((top.0 - 20.0, top.1), (top.0 + 40.0, top.1))
         .await;
     assert_eq!(page.js(undo_title).await, json!("Undo Smooth terrain"));
     let smoothed = ground(mid).await;
@@ -3977,12 +4113,12 @@ async fn brushes_paint_raise_smooth_and_flatten_the_ground() {
     page.save_screenshot("brush.png").await;
     // Lower digs, and Flatten from the ground beside it fills it back to there.
     pick("lower").await;
-    page.drag_canvas(at, (at.0 + 30.0, at.1), false).await;
+    page.drag_canvas(at, (at.0 + 30.0, at.1)).await;
     assert!(ground(mid).await < smoothed);
     pick("flatten").await;
     let level = ground(a).await;
     for _ in 0..3 {
-        page.drag_canvas(sa, sb, false).await;
+        page.drag_canvas(sa, sb).await;
     }
     let flat = ground(mid).await;
     assert!(
@@ -4261,6 +4397,7 @@ async fn dragging_a_box_selects_and_shift_adds() {
 /// time is the handler's (session, engine, panels), batched so the timer's 0.1 ms resolution
 /// doesn't hide it. Drawing happens on the next animation frame, as it would anyway.
 async fn drag_cost(page: &Page, moves: u32) -> (f64, u64) {
+    page.press("2").await;
     let p = page.handle_point("x", 0.4).await;
     let r = page
         .js(&format!(

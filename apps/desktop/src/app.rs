@@ -79,6 +79,8 @@ pub struct Workspace {
     shift: bool,
     /// ⌥ (Alt) held: the session shows the dimensions of the element under the pointer.
     alt: bool,
+    /// ⌃ or ⌘ held: the session snaps (or stops snapping) meanwhile.
+    command: bool,
     pointer_inside: bool,
     stats: Stats,
     bench: Option<Bench>,
@@ -194,6 +196,7 @@ impl Workspace {
             last_tick: None,
             shift: false,
             alt: false,
+            command: false,
             pointer_inside: false,
             stats: Stats::default(),
             bench,
@@ -324,8 +327,9 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        // Shift and ⌥ reach the session as key presses: Shift speeds up keyboard moves, ⌥
-        // shows dimensions without the pointer moving.
+        // Modifiers reach the session as key presses: Shift speeds up keyboard moves, and ⌥
+        // (dimensions) and ⌘ or ⌃ (snapping) take effect without the pointer moving.
+        let command = e.modifiers.control || e.modifiers.platform;
         let changed = [
             (
                 self.shift != e.modifiers.shift,
@@ -333,9 +337,11 @@ impl Workspace {
                 "ShiftLeft",
             ),
             (self.alt != e.modifiers.alt, e.modifiers.alt, "AltLeft"),
+            (self.command != command, command, "MetaLeft"),
         ];
         self.shift = e.modifiers.shift;
         self.alt = e.modifiers.alt;
+        self.command = command;
         for (changed, down, code) in changed {
             if !changed {
                 continue;
@@ -481,7 +487,6 @@ impl Workspace {
 
     fn top_bar(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let mode = self.session.view_mode();
-        let has_selection = self.session.selection().is_some();
         let tool = self.session.tool();
         let chip = |label: SharedString, on: bool| {
             div()
@@ -521,9 +526,8 @@ impl Workspace {
             );
         }
         for t in Tool::ALL {
-            let on = has_selection && t == tool;
-            let mut c = chip(t.label().into(), on).id(t.label());
-            if has_selection {
+            let mut c = chip(t.label().into(), t == tool).id(t.label());
+            if self.session.can_use(t) {
                 c = c
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {

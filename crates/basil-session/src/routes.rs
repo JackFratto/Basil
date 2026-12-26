@@ -1,6 +1,6 @@
 //! Route drafts use the selected run's local frame. Only a finished path reaches history.
 use crate::{Kind, Session};
-use basil_core::sketch::{Inked, rgba};
+use basil_core::sketch::{Pen, rgba};
 use basil_core::{
     Aabb, Attachment, BrokenConnection, Command, EngineError, Entity, EntityId, Route, RouteEnd,
     RouteSide, Vec3,
@@ -469,9 +469,9 @@ impl Session {
     }
 
     /// Draw the candidate over the unchanged run until the last click.
-    pub(super) fn sketch_route(&self, pen: &mut Inked<'_>) {
+    pub(super) fn sketch_route(&self, pen: &mut Pen<'_>) {
         let alert = rgba([0.82, 0.22, 0.06], 1.0);
-        let mark = |pen: &mut Inked<'_>, p| {
+        let mark = |pen: &mut Pen<'_>, p| {
             pen.disc(p, 7., alert);
             pen.disc(p, 3., rgba([1., 1., 1.], 1.));
         };

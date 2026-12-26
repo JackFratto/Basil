@@ -112,9 +112,9 @@ fn the_scale_tool_steps_aside_for_a_mesh() {
     assert_eq!(s.gizmo().unwrap().tool, Tool::Move);
     select(&mut s, BOX);
     assert_eq!(s.tool(), Tool::Scale);
-    // G goes from Move to Rotate and back, and asking for Scale does nothing.
+    // G skips Scale, and asking for it does nothing.
     select(&mut s, MESH);
-    for expected in [Tool::Rotate, Tool::Move, Tool::Rotate] {
+    for expected in [Tool::Rotate, Tool::Select, Tool::Move, Tool::Rotate] {
         s.perform(&Action::NextTool).unwrap();
         assert_eq!(s.tool(), expected);
     }
@@ -129,6 +129,8 @@ fn the_scale_tool_steps_aside_for_a_mesh() {
 #[test]
 fn a_dragged_mesh_snaps_by_its_bounds_and_undoes() {
     let mut s = session();
+    s.set_tool(Tool::Move);
+    s.perform(&Action::ToggleSnapping).unwrap();
     select(&mut s, MESH);
     let shape = s.engine().scene().get(MESH).unwrap().geometry.clone();
     let gizmo = s.gizmo().unwrap();
@@ -231,11 +233,6 @@ fn an_element_placed_on_a_slope_rests_on_the_slope() {
     let mut s = session();
     let on_slope = DVec3::new(0.4, 0.0, 0.1);
     let (x, y) = screen(&s, on_slope);
-    // Alt places it exactly here, without snapping.
-    let alt = Modifiers {
-        alt: true,
-        ..Modifiers::default()
-    };
     s.perform(&Action::InsertAsset {
         asset: "column".into(),
     })
@@ -243,7 +240,7 @@ fn an_element_placed_on_a_slope_rests_on_the_slope() {
     s.input(&InputEvent::PointerMove {
         x,
         y,
-        modifiers: alt,
+        modifiers: Modifiers::default(),
     })
     .unwrap();
     let id = s.insert_at(x, y).unwrap().unwrap();

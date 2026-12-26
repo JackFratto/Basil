@@ -7,7 +7,7 @@
 
 use crate::{Session, describe};
 use basil_core::voxels::{self, ColumnEdit, Material, Outlines, Run, Voxels};
-use basil_core::{Command, EngineError, Terrain};
+use basil_core::{Command, EngineError, Terrain, Vec3};
 use basil_render::{GroundStyle, TerrainMesh};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -105,6 +105,56 @@ impl VoxelChange {
 }
 
 impl Session {
+    /// Where the pointer at (`x`, `y`) meets the ground as it is drawn: on card, the sheet it is on,
+    /// which lies under the ground's surface by up to its thickness.
+    pub(crate) fn ground_point(&self, x: f64, y: f64) -> Option<Vec3> {
+        /// How finely the way down to a sheet is followed: so many parts of its thickness, and in
+        /// plan no longer than this (meters).
+        const PARTS: f64 = 8.0;
+        const LONGEST: f64 = 0.1;
+        let (obs, vp) = (self.engine.observe(), self.engine.viewport());
+        let ray = obs.screen_ray(x, y, &vp);
+        let terrain = self.engine.scene().terrain()?;
+        let surface = terrain.raycast_ground(&ray)?;
+        let hit = ray.at(surface);
+        let down = -ray.dir.z;
+        let Some(sheet) = self.ground_style.interval().filter(|_| down > 1e-3) else {
+            return Some(hit);
+        };
+        let drawn = |t: f64| {
+            let p = ray.at(t);
+            let z = terrain.ground_at(p.x, p.y)? - self.stroke_lift(p.x, p.y);
+            Some(self.ground_style.drawn_at(z))
+        };
+        let step = (sheet / PARTS / down).min(LONGEST / ray.dir.truncate().length().max(1e-9));
+        // From where nothing can be in the way yet (a stroke of Lower has taken a sheet from the
+        // surface), to the first sheet, or the edge of one, at or above the ray.
+        let mut above = (surface - sheet / down).max(0.0);
+        let mut on = None;
+        for _ in 0..4000 {
+            let t = above + step;
+            let Some(z) = drawn(t) else {
+                // Past the end of the site.
+                return Some(hit);
+            };
+            if ray.at(t).z <= z {
+                on = Some(t);
+                break;
+            }
+            above = t;
+        }
+        let mut on = on?;
+        for _ in 0..30 {
+            let middle = 0.5 * (above + on);
+            if drawn(middle).is_some_and(|z| ray.at(middle).z <= z) {
+                on = middle;
+            } else {
+                above = middle;
+            }
+        }
+        Some(ray.at(on).with_z(drawn(on)?))
+    }
+
     // ------------------------------------------------------------------ how it is drawn
 
     /// How the ground is drawn: as a card model at first.

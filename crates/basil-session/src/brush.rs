@@ -18,9 +18,9 @@
 use crate::ground::{Earthwork, VoxelChange, format_slope};
 use crate::{GizmoReadout, Session};
 use basil_core::input::PointerButton;
-use basil_core::sketch::{FlatTri, Inked, rgba};
+use basil_core::sketch::{Pen, rgba};
 use basil_core::voxels::{self, ColumnEdit, EDGE_REACH, Edge, Outlines, Rim, Run, Voxels};
-use basil_core::{CameraObservation, EngineError, InputEvent, Vec3, Viewport};
+use basil_core::{EngineError, InputEvent, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use ts_rs::TS;
@@ -352,7 +352,7 @@ impl Session {
                     Ok(c) => c,
                     Err(e) => return Some(Err(e)),
                 };
-                let z = crate::draw::terrain::level_of(p.z, self.ground_style);
+                let z = self.ground_style.drawn_at(p.z);
                 let level = self.voxels().map_or(0.0, |v| (z - v.origin[2]) * 1000.0);
                 if let Some(b) = &mut self.brush {
                     b.stroke = Some(Stroke {
@@ -427,12 +427,25 @@ impl Session {
         self.outbox.changes.tool = true;
     }
 
-    /// Where the pointer at (`x`, `y`) meets the ground.
-    fn ground_point(&self, x: f64, y: f64) -> Option<Vec3> {
-        let (obs, vp) = (self.engine.observe(), self.engine.viewport());
-        let ray = obs.screen_ray(x, y, &vp);
-        let t = self.engine.scene().terrain()?.raycast_ground(&ray)?;
-        Some(ray.at(t))
+    /// How much the stroke under way has raised the ground at (`x`, `y`) by a sheet of card (below
+    /// zero, lowered it). It goes where the pointer is on the ground from before it, or its own
+    /// edge would push it aside.
+    pub(crate) fn stroke_lift(&self, x: f64, y: f64) -> f64 {
+        let (Some(b), Some(sheet)) = (&self.brush, self.ground_style.interval()) else {
+            return 0.0;
+        };
+        let by = match b.kind {
+            BrushKind::Raise => sheet,
+            BrushKind::Lower => -sheet,
+            _ => return 0.0,
+        };
+        let passed = b.stroke.as_ref().is_some_and(|s| {
+            self.voxels()
+                .and_then(|v| Some((v, v.cell_at(x, y)?)))
+                .and_then(|(v, (i, j))| s.inside.get(&(v.index(i, j) as u32)))
+                .is_some_and(|inside| *inside >= 0.0)
+        });
+        if passed { by } else { 0.0 }
     }
 
     /// Follow the pointer with the brush's ring.
@@ -582,31 +595,46 @@ impl Session {
         result
     }
 
-    /// The brush's ring on the ground, and a dot at its middle.
-    pub(crate) fn brush_layers(&self, obs: &CameraObservation, vp: &Viewport) -> Vec<Vec<FlatTri>> {
+    /// The brush's ring on the ground, and a dot at its middle. On card it lies flat on the sheet
+    /// under the pointer. Elsewhere it leans with the ground around it, evenly: it doesn't follow
+    /// every edge it passes over, which would tear it.
+    pub(crate) fn sketch_brush(&self, pen: &mut Pen<'_>) {
+        const POINTS: u32 = 64;
         let (Some(b), Some(t)) = (self.brush.as_ref(), self.engine.scene().terrain()) else {
-            return Vec::new();
+            return;
         };
         let Some(c) = b.at else {
-            return Vec::new();
+            return;
         };
-        let mut pen = Inked::on(obs, vp, self.view.palette.paper);
+        let around: Vec<(f64, f64)> = (0..POINTS)
+            .map(|k| (f64::from(k) * std::f64::consts::TAU / f64::from(POINTS)).sin_cos())
+            .collect();
         let r = self.brush_radius;
-        let ring: Vec<Vec3> = (0..64)
-            .map(|k| {
-                let a = f64::from(k) * std::f64::consts::TAU / 64.0;
-                let (x, y) = (c.x + r * a.cos(), c.y + r * a.sin());
-                let z = t.ground_at(x, y).unwrap_or(c.z) + 0.02;
-                Vec3::new(x, y, z)
+        let (mut middle, mut east, mut north) = (c.z, 0.0, 0.0);
+        if self.sheet().is_none() {
+            // The plane nearest to the heights around the ring.
+            let share = 1.0 / f64::from(POINTS);
+            middle = 0.0;
+            for (sin, cos) in &around {
+                let z = t.ground_at(c.x + r * cos, c.y + r * sin).unwrap_or(c.z);
+                middle += z * share;
+                east += 2.0 * z * cos * share;
+                north += 2.0 * z * sin * share;
+            }
+        }
+        let ring: Vec<Vec3> = around
+            .iter()
+            .map(|(sin, cos)| {
+                let z = middle + east * cos + north * sin;
+                Vec3::new(c.x + r * cos, c.y + r * sin, z)
             })
             .collect();
         let color = match b.kind {
             BrushKind::Paint => self.terrain_color,
             _ => BRUSH_COLOR,
         };
-        pen.polyline(&ring, true, 2.4, rgba(BRUSH_COLOR, 1.0));
-        pen.disc(c, 4.0, rgba(color, 1.0));
-        pen.layers().into_iter().filter(|l| !l.is_empty()).collect()
+        pen.polyline(&ring, true, 1.5, rgba(BRUSH_COLOR, 1.0));
+        pen.disc(c, 2.5, rgba(color, 1.0));
     }
 
     /// Beside the pointer: the brush and its size, and for one that shapes the ground, how steep it

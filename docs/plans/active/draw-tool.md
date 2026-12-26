@@ -20,7 +20,7 @@ what the next click makes. Esc cancels at any step. Done when:
 - `esc_cancels_the_draw_at_any_step` (session): after 0, 1 or 2 clicks, Esc leaves the tool with
   nothing made, no undo step and the selection as it was.
 - `lines_and_points_draw_standard_walls_and_columns` and
-  `draw_corners_snap_to_elements_and_alt_draws_freely` (session).
+  `draw_corners_snap_to_elements_while_snapping` (session).
 - `draw_shapes_a_roof_in_three_clicks_and_esc_cancels` (browser): the same through the viewer's
   Draw button, menu, step bar and readout.
 
@@ -51,8 +51,9 @@ No invariant or fixture changes.
    `Action::DrawAsset`; `Session::draw_state` as the observation. Insert and Draw share
    `add_element`. Test: the session tests above, and unit tests of `grid_step`, `footprint`
    and `extrude`.
-2. A click with Alt held places or draws (freely) instead of orbiting, so "hold Alt to place
-   freely" works for Insert too. Test: `draw_corners_snap_to_elements_and_alt_draws_freely`.
+2. A click with Alt held places or draws instead of orbiting. (Alt drew freely at first. Snapping
+   is now off until it is turned on, and Ctrl or ⌘ switches it for a moment.) Test:
+   `draw_corners_snap_to_elements_while_snapping`.
 3. Viewer: the Draw button and menu (`apps/viewer/src/draw.rs`), the step bar, the readout
    (`gizmo_readout`), and test hooks. Test: the browser test above.
 4. README: the controls table and a Draw paragraph.

@@ -317,8 +317,8 @@ impl WebViewer {
 
     // ------------------------------------------------------------------ selection & edit tools
 
-    /// Select an entity (or clear with `None`): highlighted, with the transform gizmo, and the
-    /// orbit pivot.
+    /// Select an entity (or clear with `None`): highlighted, with the gizmo of the tool in use,
+    /// and the orbit pivot.
     pub fn select(&self, id: Option<EntityId>) {
         self.update(|s| s.select(id));
     }

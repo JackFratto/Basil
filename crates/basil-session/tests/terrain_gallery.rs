@@ -33,11 +33,10 @@ fn screen(s: &Session, p: DVec3) -> (f64, f64) {
     e.observe().project_to_screen(p, &e.viewport()).unwrap()
 }
 
-/// Alt: no snapping; Shift: a sharp corner.
+/// Shift: a sharp corner.
 fn move_to(s: &mut Session, p: DVec3, sharp: bool) {
     let (x, y) = screen(s, p);
     let modifiers = Modifiers {
-        alt: sharp,
         shift: sharp,
         ..Modifiers::default()
     };
@@ -49,7 +48,6 @@ fn press(s: &mut Session, p: DVec3, sharp: bool) {
     move_to(s, p, sharp);
     let (x, y) = screen(s, p);
     let modifiers = Modifiers {
-        alt: sharp,
         shift: sharp,
         ..Modifiers::default()
     };
