@@ -11,8 +11,10 @@ use crate::shapes::{ShapeMismatch, SharedShape, put_shapes, take_shapes};
 use crate::time::{Lifespan, Timestamp};
 use glam::{DMat3, DQuat};
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
@@ -176,6 +178,46 @@ impl PropertyValue {
             PropertyValue::Number { value, .. } => value.is_finite(),
             PropertyValue::Money { amount, .. } => amount.is_finite(),
         }
+    }
+}
+
+/// An entity's properties by key, used as the map it holds. Copies share one allocation until one of
+/// them changes, as those of a mesh do: an imported element has dozens of properties, and each edit
+/// copies every entity a few times, for undo among others.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "BTreeMap<String, PropertyValue>")]
+pub struct Properties(Arc<BTreeMap<String, PropertyValue>>);
+
+impl From<BTreeMap<String, PropertyValue>> for Properties {
+    fn from(properties: BTreeMap<String, PropertyValue>) -> Self {
+        Properties(Arc::new(properties))
+    }
+}
+
+impl Deref for Properties {
+    type Target = BTreeMap<String, PropertyValue>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for Properties {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for Properties {
+    fn eq(&self, other: &Self) -> bool {
+        // Shared, they are equal without a look at each value: a valid one is never NaN.
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Serialize for Properties {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 
@@ -444,7 +486,8 @@ pub struct Entity {
     pub lifespan: Lifespan,
     /// Open-ended typed properties; see [`props`] for conventional keys.
     #[serde(default)]
-    pub properties: BTreeMap<String, PropertyValue>,
+    #[ts(as = "BTreeMap<String, PropertyValue>")]
+    pub properties: Properties,
     /// Render material. Optional: without one, lit rendering uses `color`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -544,7 +587,7 @@ impl Entity {
             geometry: Geometry::Box { size },
             color,
             lifespan: Lifespan::ALWAYS,
-            properties: BTreeMap::new(),
+            properties: Properties::default(),
             appearance: None,
             rotation: DQuat::IDENTITY,
             group: None,
@@ -1346,6 +1389,22 @@ mod tests {
             let error = read(json).unwrap_err().to_string();
             assert!(error.contains(reason), "{json}: {error}");
         }
+    }
+
+    #[test]
+    fn copies_share_properties_until_one_changes() {
+        let mut a = boxed(1, Vec3::ZERO, Lifespan::ALWAYS);
+        a.properties.insert("a".into(), PropertyValue::text("1"));
+        let mut b = a.clone();
+        assert!(Arc::ptr_eq(&a.properties.0, &b.properties.0));
+        assert!(b.property("a").is_some() && a == b);
+        assert!(Arc::ptr_eq(&a.properties.0, &b.properties.0), "reading");
+        b.properties.insert("a".into(), PropertyValue::text("2"));
+        assert_eq!(a.text("a"), Some("1"));
+        assert_eq!(b.text("a"), Some("2"));
+        assert_ne!(a, b);
+        b.properties.insert("a".into(), PropertyValue::text("1"));
+        assert_eq!(a, b, "equal, though no longer shared");
     }
 
     #[test]

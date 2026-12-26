@@ -470,7 +470,7 @@ impl Asset {
             if self.kind != Kind::Generic {
                 p.insert(props::TYPE.into(), PropertyValue::text(self.kind.label()));
             }
-            e.properties = p;
+            e.properties = p.into();
         }
         e
     }

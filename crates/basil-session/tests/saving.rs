@@ -59,7 +59,7 @@ fn everything() -> Session {
     }];
     glazed.lifespan = Lifespan::from(Timestamp(1_750_086_400));
     let mut counter = Entity::boxed(4, "Counter", at(3.0), DVec3::new(2.0, 0.6, 0.9), [0.4; 3]);
-    counter.properties = [
+    counter.properties.extend([
         (props::MATERIAL.into(), PropertyValue::text("Élm \"A\"")),
         (
             props::COST.into(),
@@ -75,8 +75,7 @@ fn everything() -> Session {
                 unit: Some("m³".into()),
             },
         ),
-    ]
-    .into();
+    ]);
     counter.lifespan = Lifespan::between(Timestamp(-5), Timestamp(1_800_000_000));
     let mut pipe = Entity::boxed(5, "Pipe", at(4.0), DVec3::new(2.0, 0.1, 0.1), [0.1; 3]);
     pipe.route = Some(Box::new(Route {
@@ -249,7 +248,7 @@ fn element() -> impl Strategy<Value = (Entity, usize, usize)> {
                 rotation: DQuat::from_axis_angle(axis.normalize_or(DVec3::Z), angle),
                 lifespan: Lifespan { start, end },
                 appearance: glass.map(|(color, opacity)| Appearance::glass(color, opacity)),
-                properties,
+                properties: properties.into(),
                 group,
                 ..Entity::boxed(0, name, origin, size, color)
             }

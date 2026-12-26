@@ -127,7 +127,7 @@ pub fn import_with_progress(
         entity.geometry = Geometry::Mesh(part.mesh);
         entity.rotation = part.rotation;
         entity.lifespan = Lifespan::from(installed);
-        entity.properties = own;
+        entity.properties = own.into();
         entity.group = group.map(group_id);
         if let Some(Color { rgb, opacity }) = part.color {
             entity.color = rgb;
