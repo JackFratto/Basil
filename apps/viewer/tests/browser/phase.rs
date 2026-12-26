@@ -70,18 +70,17 @@ impl Page {
         (at[0].as_f64().unwrap(), at[1].as_f64().unwrap())
     }
 
-    /// The Entities panel has a row at every height it shows, and few besides.
+    /// The Entities panel has a row at every height it shows.
     async fn list_fills_its_view(&self) {
         let at = self
             .js("const l = document.getElementById('entity-list'); \
                  const b = l.getBoundingClientRect(); \
-                 const r = [...l.children].map(e => e.getBoundingClientRect()); \
-                 return [r.length, b.top + 6 - r[0].top, r[r.length - 1].bottom - b.bottom + 6, \
+                 const r = [...l.querySelectorAll('li')].map(e => e.getBoundingClientRect()); \
+                 return [b.top + 6 - r[0].top, r[r.length - 1].bottom - b.bottom + 6, \
                    Math.max(...r.slice(1).map((v, i) => Math.abs(v.top - r[i].bottom)))]")
             .await;
         let at: Vec<f64> = serde_json::from_value(at).unwrap();
-        assert!(at[0] < 150.0, "{at:?} rows");
-        assert!(at[1] >= 0.0 && at[2] >= 0.0 && at[3] < 0.5, "{at:?}");
+        assert!(at[0] >= 0.0 && at[1] >= 0.0 && at[2] < 0.5, "{at:?}");
     }
 
     /// The status the Entities panel gives an element.
@@ -341,7 +340,13 @@ fn tower(storeys: u32, each: u32) -> PathBuf {
         Entity {
             group: Some(GroupId(storey + 2)),
             lifespan: Lifespan::from(Timestamp(1_767_225_600)),
-            ..Entity::boxed(i, "Wall", at, DVec3::new(0.8, 0.2, 2.8), [0.6; 3])
+            ..Entity::boxed(
+                i,
+                format!("Wall {i}"),
+                at,
+                DVec3::new(0.8, 0.2, 2.8),
+                [0.6; 3],
+            )
         }
     });
     let entities = walls.collect();
@@ -453,7 +458,17 @@ async fn a_large_building_is_a_bar_per_storey_and_draws_only_what_is_in_view() {
     page.click_css("li.group[data-group=\"2\"] .caret").await;
     page.click_css("li.group[data-group=\"1\"] .caret").await;
     page.frames(2).await;
-    assert_eq!(page.how_many("#entity-list li").await, 1);
+    let rows = "#entity-list li";
+    assert_eq!(page.how_many(rows).await, 1);
+    // Opening one draws what is in view at once, and leaves the rest for later.
+    let toggle = "document.querySelector('li.group[data-group=\"1\"] .caret').click();";
+    let drawn = page
+        .js(&format!(
+            "{toggle} return document.querySelectorAll('{rows}').length"
+        ))
+        .await;
+    assert!((10..400).contains(&drawn.as_u64().unwrap()), "{drawn} rows");
+    page.js(toggle).await;
     let wall = page
         .js(
             "const s = document.getElementById('seq-scroll').getBoundingClientRect(); \
@@ -473,6 +488,20 @@ async fn a_large_building_is_a_bar_per_storey_and_draws_only_what_is_in_view() {
              }).map(e => e.dataset.id)")
         .await;
     assert_eq!(chosen, json!([wall[2]]));
+    page.list_fills_its_view().await;
+    // In the end every row is in the page, so the browser's own find reaches them all.
+    for _ in 0..200 {
+        if page.how_many(rows).await == 5_006 {
+            break;
+        }
+        page.frames(5).await;
+    }
+    assert_eq!(page.how_many(rows).await, 5_006);
+    let named = page
+        .js("return [...document.querySelectorAll('#entity-list li[data-id]')] \
+               .filter(e => e.querySelector('.name').textContent === `Wall ${e.dataset.id}`).length")
+        .await;
+    assert_eq!(named, json!(5_000));
     page.list_fills_its_view().await;
     // What it can install after is only listed once asked for.
     let menu = "#entity-detail [data-field=add-pred]";

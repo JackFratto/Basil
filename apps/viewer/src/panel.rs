@@ -4,7 +4,7 @@
 
 use crate::ui::{
     append, create, data_u32, date_value, document, el, hex, html, on_click, parse_hex, report,
-    set_pressed, set_text, target_closest, with,
+    set_pressed, set_text, target_closest, window, with,
 };
 use basil_core::props;
 use basil_core::schedule::{DAY, DEFAULT_LAG, dependents, groups_after};
@@ -18,11 +18,12 @@ use basil_web::{Action, Listener, WebViewer};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::rc::Rc;
-use wasm_bindgen::JsCast;
+use std::rc::{Rc, Weak};
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     DragEvent, Element, FocusEvent, HtmlButtonElement, HtmlElement, HtmlInputElement,
-    HtmlSelectElement,
+    HtmlSelectElement, IdleDeadline,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,11 +38,15 @@ type Listed = (OutlineRow, bool);
 struct RowEl {
     from: Listed,
     el: Element,
-    /// An element's status as last shown.
+    /// What it last showed, to leave the page alone when that is still right.
     status: Cell<Option<Status>>,
+    selected: Cell<Option<bool>>,
+    hovered: Cell<bool>,
 }
 
-/// With more rows than this, only those in view (and [`MARGIN`] px around) are drawn.
+/// The rows are drawn in blocks of this many, so that the browser can skip the ones out of view.
+const BLOCK: usize = 100;
+/// With more rows than this, only the blocks in view (and [`MARGIN`] px around) are drawn at once.
 const DRAW_ALL: usize = 400;
 const MARGIN: f64 = 600.0;
 /// Every row's height (px), so what is in view follows from how far the list is scrolled.
@@ -49,14 +54,25 @@ const ROW: f64 = 26.0;
 /// Above the first row and below the last (px).
 const PAD: f64 = 4.0;
 
+/// The place of [`BLOCK`] rows in the list, as high as they are. It has none until it is drawn.
+struct Block {
+    el: Element,
+    rows: Vec<RowEl>,
+}
+
+fn drawn_in(blocks: &[Block]) -> impl Iterator<Item = &RowEl> {
+    blocks.iter().flat_map(|b| &b.rows)
+}
+
 pub struct Panel {
     viewer: WebViewer,
     pub list: Element,
     /// Every row, except in collapsed groups.
     rows: RefCell<Vec<Listed>>,
-    /// Those with an element in the page, and where they are in `rows`.
-    drawn: RefCell<Vec<RowEl>>,
-    span: RefCell<Range<usize>>,
+    blocks: RefCell<Vec<Block>>,
+    /// Draws blocks that are still empty, and whether it is waiting to.
+    fill: Closure<dyn FnMut(JsValue)>,
+    filling: Cell<bool>,
     /// Every group as the list orders them, with its depth.
     groups: RefCell<Vec<(GroupId, String, usize)>>,
     collapsed: RefCell<HashSet<GroupId>>,
@@ -232,18 +248,31 @@ impl RowEl {
             from: from.clone(),
             el,
             status: Cell::new(None),
+            selected: Cell::new(None),
+            hovered: Cell::new(false),
         }
     }
 
-    /// Statuses rarely change: leave the page alone when this one hasn't.
     fn show_status(&self, status: Status) {
         if self.status.replace(Some(status)) != Some(status) {
             self.el.set_class_name(status.id());
         }
     }
 
+    fn show_selected(&self, selected: bool) {
+        if self.selected.replace(Some(selected)) != Some(selected) {
+            let _ = self
+                .el
+                .set_attribute("aria-selected", &selected.to_string());
+        }
+    }
+
     fn show_hovered(&self, hovered: Option<EntityId>) {
-        if hovered.is_some_and(|id| key(&self.from.0) == Row::Entity(id)) {
+        let on = hovered.is_some_and(|id| key(&self.from.0) == Row::Entity(id));
+        if self.hovered.replace(on) == on {
+            return;
+        }
+        if on {
             let _ = self.el.set_attribute("data-hovered", "true");
         } else {
             let _ = self.el.remove_attribute("data-hovered");
@@ -288,12 +317,24 @@ fn value_of(e: &Element) -> String {
 
 impl Panel {
     pub fn new(viewer: WebViewer) -> Rc<Panel> {
-        Rc::new(Panel {
+        let list: Element = el("entity-list");
+        let _ = html(list.clone())
+            .style()
+            .set_property("--row", &format!("{ROW}px"));
+        Rc::new_cyclic(|panel: &Weak<Panel>| Panel {
             viewer,
-            list: el("entity-list"),
+            list,
             rows: RefCell::default(),
-            drawn: RefCell::default(),
-            span: RefCell::default(),
+            blocks: RefCell::default(),
+            fill: Closure::new({
+                let panel = panel.clone();
+                move |time: JsValue| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.fill(time.dyn_ref());
+                    }
+                }
+            }),
+            filling: Cell::new(false),
             groups: RefCell::default(),
             collapsed: RefCell::new(HashSet::new()),
             hovered: Cell::new(None),
@@ -347,110 +388,158 @@ impl Panel {
         *self.groups.borrow_mut() = groups;
         self.draw();
         self.sync_group_by();
-        self.refresh();
+        self.show_statuses(drawn_in(&self.blocks.borrow()));
+        self.show_selection(drawn_in(&self.blocks.borrow()));
+        self.render_detail();
     }
 
-    /// Which of `count` rows are in view, or within `margin` px of it.
-    fn in_view(&self, count: usize, margin: f64) -> Range<usize> {
+    /// The rows in view, or within [`MARGIN`] px of it.
+    fn in_view(&self) -> Range<usize> {
+        let count = self.rows.borrow().len();
         let height = f64::from(self.list.client_height());
         // The list may have become shorter than it was scrolled.
         let last = (2.0 * PAD + count as f64 * ROW - height).max(0.0);
         let top = f64::from(self.list.scroll_top()).min(last) - PAD;
         let at = |y: f64| (y / ROW).max(0.0) as usize;
-        let end = (at(top + height + margin) + 1).min(count);
-        at(top - margin).min(end)..end
+        let end = (at(top + height + MARGIN) + 1).min(count);
+        at(top - MARGIN).min(end)..end
     }
 
-    /// Draw the rows in view: all of them, unless there are many. A row already in the page that
-    /// is still right stays as it is, with the focus if it has it.
+    /// Draw the rows: all of them, or if there are many, those in view for now. A row already in
+    /// the page that is still right stays as it is, with the focus if it has it.
     fn draw(&self) {
         let rows = self.rows.borrow();
-        let span = if rows.len() > DRAW_ALL {
-            self.in_view(rows.len(), MARGIN)
+        let mut old = HashMap::new();
+        {
+            let mut blocks = self.blocks.borrow_mut();
+            let count = rows.len().div_ceil(BLOCK);
+            while blocks.len() < count {
+                let el = with(create("div", "block", ""), &[("role", "none")]);
+                append(&self.list, &[&el]);
+                blocks.push(Block { el, rows: vec![] });
+            }
+            for gone in blocks.drain(count..) {
+                gone.el.remove();
+                old.extend(gone.rows.into_iter().map(|r| (key(&r.from.0), r)));
+            }
+            for (block, now) in blocks.iter_mut().zip(rows.chunks(BLOCK)) {
+                let height = format!("{}px", now.len() as f64 * ROW);
+                let _ = html(block.el.clone())
+                    .style()
+                    .set_property("height", &height);
+                if !block.rows.iter().map(|r| &r.from).eq(now) {
+                    let changed = block.rows.drain(..);
+                    old.extend(changed.map(|r| (key(&r.from.0), r)));
+                }
+            }
+        }
+        let now = if rows.len() > DRAW_ALL {
+            self.in_view()
         } else {
             0..rows.len()
         };
-        // Room for the rest, so the list scrolls as if they were there.
-        let room = |rows: usize| format!("{}px", rows as f64 * ROW);
-        let style = html(self.list.clone()).style();
-        let _ = style.set_property("--row", &format!("{ROW}px"));
-        let _ = style.set_property("--above", &room(span.start));
-        let _ = style.set_property("--below", &room(rows.len() - span.end));
-
-        let old = self.drawn.take().into_iter();
-        let mut old: HashMap<Row, RowEl> = old.map(|r| (key(&r.from.0), r)).collect();
-        let mut drawn = Vec::with_capacity(span.len());
-        for from in &rows[span.clone()] {
-            let row = key(&from.0);
-            let same = old.get(&row).is_some_and(|r| r.from == *from);
-            let same = if same { old.remove(&row) } else { None };
-            drawn.push(same.unwrap_or_else(|| RowEl::new(from)));
-        }
+        self.draw_blocks(now, &mut old);
         for gone in old.into_values() {
             gone.el.remove();
         }
-        let mut next = self.list.first_element_child();
-        for r in &drawn {
-            if next.as_ref() == Some(&r.el) {
-                next = r.el.next_element_sibling();
-            } else {
-                let _ = self.list.insert_before(&r.el, next.as_deref());
+    }
+
+    /// Draw the empty blocks that hold any of the rows `at`, from the `old` rows where those are
+    /// still right.
+    fn draw_blocks(&self, at: Range<usize>, old: &mut HashMap<Row, RowEl>) {
+        let rows = self.rows.borrow();
+        let mut blocks = self.blocks.borrow_mut();
+        let first = at.start / BLOCK;
+        let count = at.end.div_ceil(BLOCK) - first;
+        let places = blocks.iter_mut().zip(rows.chunks(BLOCK));
+        for (block, now) in places.skip(first).take(count) {
+            if !block.rows.is_empty() {
+                continue;
+            }
+            for from in now {
+                let row = key(&from.0);
+                let same = old.get(&row).is_some_and(|r| r.from == *from);
+                let same = if same { old.remove(&row) } else { None };
+                block.rows.push(same.unwrap_or_else(|| RowEl::new(from)));
+            }
+            self.show_statuses(&block.rows);
+            self.show_selection(&block.rows);
+            let mut next = block.el.first_element_child();
+            for r in &block.rows {
+                r.show_hovered(self.hovered.get());
+                if next.as_ref() == Some(&r.el) {
+                    next = r.el.next_element_sibling();
+                } else {
+                    let _ = block.el.insert_before(&r.el, next.as_deref());
+                }
             }
         }
-        *self.drawn.borrow_mut() = drawn;
-        *self.span.borrow_mut() = span;
+        drop(blocks);
+        self.fill_later();
+    }
+
+    /// Draw the empty blocks when the browser has time, until the page has every row: its own find
+    /// (Ctrl+F) and screen readers know only of what is in the page.
+    fn fill_later(&self) {
+        if self.first_empty().is_none() || self.filling.replace(true) {
+            return;
+        }
+        let fill = self.fill.as_ref().unchecked_ref();
+        // Not every browser says when it is idle.
+        if window().request_idle_callback(fill).is_err() {
+            let _ = window().set_timeout_with_callback(fill);
+        }
+    }
+
+    /// The browser has time to draw a block, and more while enough of it is left.
+    fn fill(&self, time: Option<&IdleDeadline>) {
+        while let Some(at) = self.first_empty() {
+            self.draw_blocks(at * BLOCK..at * BLOCK + 1, &mut HashMap::new());
+            if time.is_none_or(|t| t.time_remaining() < 25.0) {
+                break;
+            }
+        }
+        self.filling.set(false);
+        self.fill_later();
+    }
+
+    fn first_empty(&self) -> Option<usize> {
+        self.blocks.borrow().iter().position(|b| b.rows.is_empty())
     }
 
     /// The list was scrolled or resized: draw what came into view.
     pub fn scrolled(&self) {
-        let view = self.in_view(self.rows.borrow().len(), 0.0);
-        let drawn = self.span.borrow().clone();
-        if view.start < drawn.start || view.end > drawn.end {
-            self.draw();
-            self.sync_rows();
+        self.draw_blocks(self.in_view(), &mut HashMap::new());
+    }
+
+    /// How each element stands at the current date.
+    fn show_statuses<'a>(&self, rows: impl IntoIterator<Item = &'a RowEl>) {
+        let engine = self.viewer.engine();
+        let (scene, t) = (engine.scene(), engine.time());
+        for r in rows {
+            if let Row::Entity(id) = key(&r.from.0)
+                && let Some(e) = scene.get(id)
+            {
+                r.show_status(Status::of(e, t));
+            }
         }
     }
 
-    /// Statuses, selection, and the editor.
-    pub fn refresh(&self) {
-        self.sync_rows();
-        self.render_detail();
-    }
-
-    /// What the drawn rows show that isn't in the outline.
-    fn sync_rows(&self) {
-        let engine = self.viewer.engine();
-        let t = engine.time();
-        let selected = self.viewer.selected();
+    fn show_selection<'a>(&self, rows: impl IntoIterator<Item = &'a RowEl>) {
+        let mut selected = self.viewer.selected();
+        selected.sort_unstable();
         let group = self.group().filter(|_| selected.is_empty());
-        for r in self.drawn.borrow().iter() {
-            let on = match key(&r.from.0) {
-                Row::Entity(id) => {
-                    if let Some(e) = engine.scene().get(id) {
-                        r.show_status(Status::of(e, t));
-                    }
-                    selected.contains(&id)
-                }
+        for r in rows {
+            r.show_selected(match key(&r.from.0) {
+                Row::Entity(id) => selected.binary_search(&id).is_ok(),
                 Row::Group(g) => group == Some(g),
-            };
-            let _ = r.el.set_attribute("aria-selected", &on.to_string());
-            r.show_hovered(self.hovered.get());
+            });
         }
     }
 
     /// The date changed, as in every frame of playback: only what depends on it follows.
     pub fn time_changed(&self) {
-        {
-            let engine = self.viewer.engine();
-            let (scene, t) = (engine.scene(), engine.time());
-            for r in self.drawn.borrow().iter() {
-                if let Row::Entity(id) = key(&r.from.0)
-                    && let Some(e) = scene.get(id)
-                {
-                    r.show_status(Status::of(e, t));
-                }
-            }
-        }
+        self.show_statuses(drawn_in(&self.blocks.borrow()));
         // Nothing about a group, or in the summary of several elements, depends on the date.
         if self.viewer.selection().is_some() {
             self.render_detail();
@@ -505,7 +594,7 @@ impl Panel {
         if self.hovered.replace(id) == id {
             return;
         }
-        for r in self.drawn.borrow().iter() {
+        for r in drawn_in(&self.blocks.borrow()) {
             r.show_hovered(id);
         }
     }
@@ -563,7 +652,8 @@ impl Panel {
     pub fn selection_changed(&self) {
         self.new_system.set(false);
         self.pace.take();
-        self.refresh();
+        self.show_selection(drawn_in(&self.blocks.borrow()));
+        self.render_detail();
         self.reveal_selection();
     }
 
