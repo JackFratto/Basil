@@ -52,7 +52,7 @@ enum Status {
 
 impl Status {
     /// From the property the standard has for it (`Status` in `Pset_WallCommon` and the like), or
-    /// else the one an `ArchiCAD` export has.
+    /// else the one an `ArchiCAD` export has, or else Revit's phases.
     fn of(properties: &BTreeMap<String, PropertyValue>) -> Self {
         let named = |found: fn(&str, &str) -> bool| {
             properties.iter().find_map(|(key, value)| {
@@ -65,7 +65,28 @@ impl Status {
         };
         named(|set, name| name == "Status" && set.starts_with("Pset_") && set.ends_with("Common"))
             .or_else(|| named(|_, name| name == "Renovation Status"))
-            .unwrap_or(Status::New)
+            .unwrap_or_else(|| Self::of_phases(properties))
+    }
+
+    /// From the phases a Revit export has an element go in and come out in. A project names its
+    /// own, so one counts as what is there already when its first word is Revit's: "Existing".
+    fn of_phases(properties: &BTreeMap<String, PropertyValue>) -> Self {
+        let phase = |key: &str| match properties.get(key) {
+            Some(PropertyValue::Text { value }) => {
+                Some(value.trim().to_lowercase()).filter(|v| !v.is_empty() && v != "none")
+            }
+            _ => None,
+        };
+        let created = phase("Phasing.Phase Created");
+        let existing = created
+            .as_ref()
+            .map(|name| name.split_whitespace().next() == Some("existing"));
+        match (existing, phase("Phasing.Phase Demolished").is_some()) {
+            (Some(true), false) => Status::Existing,
+            (Some(true) | None, true) => Status::Demolish,
+            (Some(false), true) => Status::Temporary,
+            (Some(false) | None, false) => Status::New,
+        }
     }
 
     fn parse(value: &str) -> Option<Self> {
@@ -93,7 +114,8 @@ impl Status {
 }
 
 /// Reads a file's building parts as elements, all installed at `installed`, with no links between
-/// them. What the file calls existing has no date, and what it calls demolished comes out then. Its sites, buildings and storeys become groups. The same bytes always give the same
+/// them. What the file calls existing has no date, and what it calls demolished comes out then.
+/// Its sites, buildings and storeys become groups. The same bytes always give the same
 /// result.
 ///
 /// # Errors

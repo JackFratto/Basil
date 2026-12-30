@@ -94,8 +94,13 @@ screen.
 - **Demolition isn't in the install logic.** Sequence moves it with its storey, but a link moves
   install dates only, so a later delay leaves it behind. The checks point out new work that goes in
   before what stands in its place comes out.
-- **Which tools write a status is known for one file only**, an ArchiCAD export. What Revit writes
-  for its phases hasn't been checked with a real export (PHASE-12).
+- **Revit's demolition hasn't been tried with a real export.** On 2026-12-30, four public Revit
+  exports with existing elements came in right. Revit writes `Phase Created`, not the standard's
+  `Status`, unless someone maps it
+  ([revit-ifc #250](https://github.com/Autodesk/revit-ifc/issues/250)). None had anything
+  demolished, and [its exporter](https://github.com/Autodesk/revit-ifc/blob/master/Source/Revit.IFC.Export/Utility/ElementFilteringUtil.cs)
+  leaves out what comes out in the exported phase, so a set may need two exports (PHASE-12).
+  Phases with other names, or in other languages, come in as new.
 - **The PDF uses Helvetica**, which has the letters of Western Europe only. The checks say so when
   a name needs others. To reverse the choice, embed a font.
 - The roadmap leaves construction documents out of 1.0. These are phasing diagrams that can go in

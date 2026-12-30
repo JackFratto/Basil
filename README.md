@@ -124,7 +124,10 @@ properties. **Save** then writes a Basil project, not an IFC file.
 
 In a renovation, elements the architect marked as existing have no install date, and those marked
 to be demolished come out on the first day. Basil reads the standard's `Status` (as in
-`Pset_WallCommon`) and ArchiCAD's `Renovation Status`.
+`Pset_WallCommon`), ArchiCAD's `Renovation Status`, and Revit's `Phase Created` and
+`Phase Demolished`, which Revit writes when you export its property sets. A Revit phase counts as
+existing when its name starts with "Existing"; what a file has under another name comes in as new.
+Revit leaves out what is demolished in the phase you export.
 
 **Import…** adds an IFC file to the project you have open, in a group named after the file.
 One undo takes it out again.
