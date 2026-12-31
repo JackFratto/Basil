@@ -33,7 +33,8 @@ impl Server {
         std::fs::write(folder.join("house.ifc"), TWO_STOREYS).unwrap();
         std::fs::write(outer.join("private.ifc"), TWO_STOREYS).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_basil"))
-            .arg("mcp")
+            // Any free port, since tests run together.
+            .args(["mcp", "--port", "0"])
             .arg(&folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -240,7 +241,7 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     let tools = server.ask("tools/list", &now);
     let tools = tools["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["outline", "sequence"]);
+    assert_eq!(names, ["outline", "find", "sequence"]);
 
     // Earlier ones open with a handshake.
     for (asked, given) in [("2025-06-18", "2025-06-18"), ("1999-01-01", "2025-11-25")] {
@@ -253,7 +254,7 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     server.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     server.send("");
     let tools = server.ask("tools/list", &json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3);
 
     let code = |reply: &Value| reply["error"]["code"].as_i64();
     let later = json!({"_meta": {VERSION: "2099-01-01"}});
@@ -269,5 +270,26 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     for (line, expected) in [("{", -32700), ("[]", -32600), (r#"{"id":1}"#, -32600)] {
         server.send(line);
         assert_eq!(code(&server.read()), Some(expected), "{line}");
+    }
+}
+
+#[test]
+fn find_reads_a_file_and_says_how_to_open_a_project() {
+    let mut server = Server::start("find");
+    let outline = server.call("outline", &json!({"file": "house.ifc"}));
+    let upper = outline.unwrap()["groups"][3].take();
+    let asked = json!({"file": "house.ifc", "group": upper["id"]});
+    let found = server.call("find", &asked).unwrap();
+    assert_eq!(found["matches"], upper["elements"]);
+    assert_eq!(found["elements"][0]["group"]["name"], "Upper");
+
+    // Only the open project has a selection.
+    let asked = json!({"file": "house.ifc", "selected": true});
+    let said = server.call("find", &asked).unwrap_err();
+    assert!(said.contains("leave out file"), "{said}");
+    // None is open. A client may send no arguments at all.
+    for asked in [json!({}), json!({"file": null}), Value::Null] {
+        let said = server.call("outline", &asked).unwrap_err();
+        assert!(said.contains("press Connect"), "{asked}: {said}");
     }
 }

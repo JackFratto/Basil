@@ -1,8 +1,12 @@
-//! A tab-local bridge. The adapter receives only the typed request being made.
+//! A tab-local bridge. An adapter receives only the typed request being made. `basil mcp` instead
+//! gets answers to what its agent asks about the open project, which this tab fetches from it.
 use crate::ui::{el, report, set_text, target_closest, window};
 use basil_web::{
     Listener, Session, WebViewer,
-    session::agent::{Ask, OrderReply, RepairReply},
+    session::{
+        agent::{Ask, OrderReply, RepairReply},
+        tools,
+    },
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -93,6 +97,8 @@ struct Bridge {
     /// Why the last ask in words brought nothing.
     note: Cell<&'static str>,
     notice: Cell<&'static str>,
+    /// What `basil mcp` calls this tab, while its agent can read the project.
+    reader: Cell<Option<u64>>,
 }
 
 impl Bridge {
@@ -111,7 +117,8 @@ impl Bridge {
 
     fn sync(&self, v: &WebViewer) {
         let s = v.session();
-        let active = s.agent_connected();
+        let reading = self.reader.get().is_some();
+        let active = s.agent_connected() || reading;
         let pending = self.port.get().is_some() && !active;
         hidden("agent-setup", active || pending);
         hidden("agent-actions", !active && !pending);
@@ -119,7 +126,7 @@ impl Bridge {
         button.set_class_name(if active { "connected" } else { "" });
         crate::design::sync(&s, self.note.get());
         let ask = s.agent_ask();
-        let idle = active && ask.is_none() && s.route_tool().is_none();
+        let idle = s.agent_connected() && ask.is_none() && s.route_tool().is_none();
         hidden("agent-path", !idle || !s.can_ask_path());
         hidden("agent-order", !idle || s.connected_services().is_empty());
         hidden("agent-dismiss", ask.is_none());
@@ -136,7 +143,9 @@ impl Bridge {
         } else if !self.notice.get().is_empty() {
             self.notice.get().into()
         } else if let Some(port) = self.port.get() {
-            if active {
+            if reading {
+                format!("Connected on port {port}. Your agent can read this project.")
+            } else if active {
                 format!("Connected on port {port}.")
             } else {
                 "Connecting…".into()
@@ -145,6 +154,50 @@ impl Bridge {
             String::new()
         };
         set_text("agent-status", &status);
+    }
+
+    /// Fetch what the agent asks about the project and send back the answers, until the person
+    /// disconnects or the agent is gone.
+    async fn read_for_agent(self: Rc<Self>, v: WebViewer, port: u16, reader: u64) {
+        let epoch = self.generation.get();
+        let mut done = Value::Null;
+        let mut failed = false;
+        let why = loop {
+            let request = json!({"type": "next", "viewer": reader, "done": done});
+            let next = post::<Value>(port, &request, TIME_LIMIT_MS).await;
+            if self.generation.get() != epoch {
+                return;
+            }
+            let Ok(call) = next else {
+                // A computer that slept breaks off one request. A second means it is gone.
+                if failed {
+                    break "Your agent has stopped. Press Connect when it runs again.";
+                }
+                failed = true;
+                continue;
+            };
+            failed = false;
+            if call["replaced"] == true {
+                break "Another tab connected, or your agent restarted. Press Connect to use this tab.";
+            }
+            done = match call["tool"].as_str() {
+                Some(tool) => match tools::call(&v.session(), tool, &call["arguments"]) {
+                    Ok(found) => json!({"id": call["id"], "found": found}),
+                    Err(why) => json!({"id": call["id"], "error": why}),
+                },
+                None => Value::Null,
+            };
+        };
+        self.disconnect();
+        self.notice.set(why);
+        self.sync(&v);
+    }
+
+    /// Forget the connection. Replies still on their way are ignored.
+    fn disconnect(&self) {
+        self.generation.set(self.generation.get() + 1);
+        self.port.set(None);
+        self.reader.set(None);
     }
 
     /// Send what the person asked for, and hand the reply to the session if it still wants it.
@@ -216,21 +269,33 @@ impl Bridge {
                     if bridge.generation.get() != epoch {
                         return;
                     }
-                    if hello.ok() == Some(json!({"version":1})) {
+                    let hello = hello.unwrap_or_default();
+                    if let (Some(1), Some(reader)) =
+                        (hello["version"].as_u64(), hello["tools"].as_u64())
+                    {
+                        bridge.reader.set(Some(reader));
+                        spawn_local(bridge.clone().read_for_agent(viewer.clone(), port, reader));
+                    } else if hello == json!({"version":1}) {
                         viewer.update(|s| s.set_agent_connected(true));
                         bridge.request_repairs(&viewer);
                     } else {
                         bridge.port.set(None);
                         bridge
                             .notice
-                            .set("Could not connect. Check the adapter and port.");
+                            .set("Could not connect. Check that your agent runs, and the port.");
                     }
                     bridge.sync(&viewer);
                 });
             }
             "agent-off" => {
-                self.generation.set(self.generation.get() + 1);
-                self.port.set(None);
+                if let (Some(port), Some(reader)) = (self.port.get(), self.reader.get()) {
+                    spawn_local(async move {
+                        let bye = json!({"type": "bye", "viewer": reader});
+                        // Without it the agent only takes longer to notice.
+                        let _ = post::<Value>(port, &bye, TIME_LIMIT_MS).await;
+                    });
+                }
+                self.disconnect();
                 v.update(|s| s.set_agent_connected(false));
                 el::<HtmlInputElement>("agent-port").set_value("");
             }

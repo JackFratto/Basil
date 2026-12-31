@@ -440,6 +440,11 @@ fn test(flags: &[&str]) -> Result {
         tier2?;
         // Tier 3: WebDriver drives the real demo app.
         trunk(&["build"])?;
+        // Some tests connect it to an agent through `basil mcp`.
+        let mut c = cargo();
+        c.args(["build", "-p", "basil-cli"]);
+        run(c)?;
+        let cli = format!("target/debug/basil{}", std::env::consts::EXE_SUFFIX);
         let mut c = cargo();
         c.args([
             "test",
@@ -451,7 +456,8 @@ fn test(flags: &[&str]) -> Result {
             "--ignored",
             "--test-threads=4",
         ])
-        .env("CHROMEDRIVER", &driver);
+        .env("CHROMEDRIVER", &driver)
+        .env("BASIL_CLI", root().join(cli));
         run(c)?;
     }
     Ok(())

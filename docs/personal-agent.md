@@ -131,3 +131,19 @@ no target and needs manual attention. Invalid data, timeout or a failed
 request leaves the model and history intact. **Ask again** then sends a new
 request, with a new ID, for that break alone. A repair reply cannot request
 a move, approve a change or issue arbitrary commands.
+
+## Letting an agent read the open project
+
+`basil mcp` uses the same port and checks for a second purpose, where the agent asks and the
+viewer answers ([README](../README.md#let-your-agent-work-on-a-building)). It isn't an adapter, so
+Basil sends it none of the requests above. It listens on port 4778.
+
+| Viewer sends | Reply |
+|---|---|
+| `{"type":"hello","version":1}` | `{"version":1,"tools":17}`: the number is this tab's |
+| `{"type":"next","viewer":17,"done":null}` | Held up to 20 seconds. Then `{"id":1,"tool":"find","arguments":{"name":"sink"}}`, `{}` if nothing was asked, or `{"replaced":true}` once another tab connected |
+| `{"type":"next","viewer":17,"done":{"id":1,"found":{}}}` | The next call. A call that failed has `error`, in words, in place of `found` |
+| `{"type":"bye","viewer":17}` | `{}` |
+
+The viewer runs only the tools in `crates/basil-session/src/tools.rs`, which can't change the
+project.

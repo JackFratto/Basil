@@ -9,7 +9,7 @@ change or not. Phasing tests promise 5 in the [roadmap](../roadmap.md). The
 route changes and fit review by each trade.
 
 `basil mcp` already lets an agent outline and sequence a file
-([README](../../README.md#let-your-agent-sequence-a-building)). It came with the
+([README](../../README.md#let-your-agent-work-on-a-building)). It came with the
 [phase plan](../plans/done/phase-a-building.md).
 
 ```mermaid
@@ -145,16 +145,16 @@ SAVE-02.
 open project and find elements in it.
 
 **Acceptance criteria**
-- [ ] The tools run on a `Session` in `basil-session`, for files and for the open project alike
-- [ ] `outline` without a file answers from the open project, with its broken connections
-- [ ] `find` returns elements by name, type, group or selection, with their place, size, dates
+- [x] The tools run on a `Session` in `basil-session`, for files and for the open project alike
+- [x] `outline` without a file answers from the open project, with its broken connections
+- [x] `find` returns elements by name, type, group or selection, with their place, size, dates
       and properties, and says when it left some out
-- [ ] A scripted MCP client gets the same outline from the open project in Chrome as from its
+- [x] A scripted MCP client gets the same outline from the open project in Chrome as from its
       saved file
-- [ ] The listener accepts only 127.0.0.1, the expected Host and the viewer's Origin, in a test
-- [ ] With no viewer connected, or one that stops answering, the tool says what the person can do
-- [ ] Shown in the pull request: a viewer tab behind another window for ten minutes still answers
-- [ ] Must not: change the project, add a crate, or break the personal adapter
+- [x] The listener accepts only 127.0.0.1, the expected Host and the viewer's Origin, in a test
+- [x] With no viewer connected, or one that stops answering, the tool says what the person can do
+- [x] Shown in the pull request: a viewer tab behind another window for ten minutes still answers
+- [x] Must not: change the project, add a crate, or break the personal adapter
 
 **Out of scope.** Edits (AGENT-06). Two agents at once.
 

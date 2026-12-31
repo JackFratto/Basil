@@ -430,7 +430,7 @@ fn rounded(v: Vec3) -> Vec3 {
     (v * 1e3).round() / 1e3
 }
 
-fn part(scene: &Scene, e: &Entity, frame: Vec3, change: bool) -> Part {
+pub(crate) fn part(scene: &Scene, e: &Entity, frame: Vec3, change: bool) -> Part {
     let underside = Vec3::new(e.origin.x, e.origin.y, e.world_bounds().min.z);
     let ahead = e.rotation * Vec3::X;
     Part {

@@ -1,7 +1,7 @@
 # Let agents work on the open project
 
 - Status: Approved by Nick on 2026-12-25 (AGENT-01)
-- Owner: unassigned
+- Owner: Nick, with Claude Code
 - Epic: [AGENT](../../backlog/agent.md)
 - Links: [ADR 0007](../../decisions/0007-ai-acts-through-commands.md),
   [vision](../../vision.md)
@@ -95,6 +95,13 @@ agents, the page can offer the same module's tools and the link can go.
    - Test: a scripted MCP client gets the same outline from the open project in Chrome as from
      its saved file. A page from another origin is refused. A viewer tab behind another window
      still answers.
+   - Built as planned. The viewer keeps one request waiting at `basil mcp`, because Chrome slows
+     a hidden tab's timers but not a reply that arrives. The contract is in
+     [personal-agent.md](../../personal-agent.md#letting-an-agent-read-the-open-project).
+   - `find` follows Anthropic's
+     [advice on tools](https://www.anthropic.com/engineering/writing-tools-for-agents): 20
+     elements unless asked for more, properties only on request, at most 40,000 characters, and an
+     answer that left some out says how to get them. An error says what would work.
 2. **An agent can propose a change** (AGENT-06).
    - `sequence` and `change` make proposals, with the setting for direct edits and `undo`.
    - Test: the goal's four checks, the last by comparing scenes.
