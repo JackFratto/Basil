@@ -6,14 +6,20 @@
 //! history until then, and keeping is one undo step. The request and reply are part of the adapter
 //! contract (`docs/personal-agent.md`).
 
+mod propose;
+
+pub(crate) use propose::no_group;
+pub use propose::{Latest, Outcome, Proposed};
+
 use crate::agent::MAX_REACH;
 use crate::catalog::{self, Asset, CATALOG};
-use crate::describe::{cost, money};
+use crate::describe::{cost, date, money, parse_date};
+use crate::phase::{SequenceOrder, sequenced};
 use crate::{Kind, SelectMode, Session, new_element, resized};
 use basil_core::sketch::Sketch;
 use basil_core::{
-    Aabb, Command, Engine, EngineError, Entity, EntityId, GroupId, Pose, Scene, Timestamp, Tool,
-    Vec3,
+    Aabb, Command, Engine, EngineError, Entity, EntityId, GroupId, Lifespan, Pose, Scene,
+    Timestamp, Tool, Vec3,
 };
 use glam::DQuat;
 use serde::{Deserialize, Serialize};
@@ -126,6 +132,12 @@ pub enum Step {
     Remove {
         entities: Vec<EntityId>,
     },
+    /// Install on another day (`YYYY-MM-DD`), and come out as long after as before. Only for an
+    /// agent's tools: a request in words is about the layout.
+    Schedule {
+        entities: Vec<EntityId>,
+        installs: String,
+    },
 }
 
 // ------------------------------------------------------------------------ rounds and options
@@ -136,6 +148,10 @@ pub struct Effects {
     pub changed: usize,
     pub added: usize,
     pub removed: usize,
+    /// Parts that stay where they are and go in or come out on other days.
+    pub rescheduled: usize,
+    /// Groups that install after other groups than they did, or after another wait.
+    pub relinked: usize,
     /// Connections that would break, and broken ones that would meet again.
     pub breaks: usize,
     pub mends: usize,
@@ -165,6 +181,7 @@ impl Effects {
                     price(part, 1.0);
                 }
                 Some(old) if old.pose() != part.pose() => e.changed += 1,
+                Some(old) if old.lifespan != part.lifespan => e.rescheduled += 1,
                 Some(_) => {}
             }
         }
@@ -174,6 +191,11 @@ impl Effects {
                 price(part, -1.0);
             }
         }
+        let was = |id| before.group(id).map(|g| &g.predecessors);
+        let groups = after.groups().iter();
+        e.relinked = groups
+            .filter(|g| was(g.id) != Some(&g.predecessors))
+            .count();
         if let Some((_, currency)) = costs.first().cloned() {
             if costs.iter().all(|(_, c)| *c == currency) {
                 let total = costs.iter().map(|(amount, _)| amount).sum();
@@ -214,6 +236,8 @@ impl Effects {
             ("changes", self.changed, "part"),
             ("adds", self.added, "part"),
             ("removes", self.removed, "part"),
+            ("reschedules", self.rescheduled, "part"),
+            ("changes the order of", self.relinked, "group"),
             ("breaks", self.breaks, "connection"),
             ("mends", self.mends, "connection"),
         ] {
@@ -240,21 +264,46 @@ impl Effects {
     }
 }
 
+/// What an option does, to work it out again when the project changes.
+#[derive(Clone, Debug)]
+enum Work {
+    Steps(Suggestion),
+    /// As [`Session::sequence`].
+    Sequence {
+        title: String,
+        group: Option<GroupId>,
+        lag: i64,
+        order: SequenceOrder,
+    },
+}
+
 /// An option ready to look at.
 #[derive(Clone, Debug)]
 pub struct Design {
-    suggestion: Suggestion,
+    work: Work,
     commands: Vec<Command>,
     /// The parts it changes and adds, as they would be.
     after: Vec<(EntityId, Pose)>,
     /// The parts it changes and removes, as they are.
     before: Vec<Pose>,
     effects: Effects,
+    /// The groups a sequence puts in order, as [`crate::tools::stages`] tells an agent.
+    order: Vec<serde_json::Value>,
+    /// The new dates of groups or parts for the person, since they can't be drawn.
+    detail: String,
 }
 
 impl Design {
     pub fn title(&self) -> &str {
-        &self.suggestion.title
+        match &self.work {
+            Work::Steps(suggestion) => &suggestion.title,
+            Work::Sequence { title, .. } => title,
+        }
+    }
+
+    /// When the groups or parts it reschedules would install. Empty if it sets no dates.
+    pub fn detail(&self) -> &str {
+        &self.detail
     }
 
     pub fn effects(&self) -> &Effects {
@@ -275,11 +324,15 @@ pub struct Round {
     frame: Vec3,
     /// The parts that may change, as they were when asked.
     sent: BTreeMap<EntityId, Pose>,
+    /// The parts that may be rescheduled, with their dates when asked.
+    dated: BTreeMap<EntityId, Lifespan>,
     /// The group new parts join.
     group: Option<GroupId>,
     today: Timestamp,
     options: Option<Vec<Design>>,
     shown: Option<usize>,
+    /// An agent proposed it unasked, through its tools.
+    proposed: bool,
 }
 
 impl Round {
@@ -289,6 +342,11 @@ impl Round {
 
     pub fn words(&self) -> &str {
         &self.words
+    }
+
+    /// Whether an agent proposed this through its tools, rather than answering the person's words.
+    pub fn is_proposal(&self) -> bool {
+        self.proposed
     }
 
     /// `None` while the agent is thinking. Empty once later edits outdated every option.
@@ -305,25 +363,55 @@ impl Round {
         self.options.as_ref()?.get(self.shown?)
     }
 
-    /// Run a suggestion on a copy of `scene`. `None` if it breaks a rule, changes nothing, or
-    /// touches a part that has changed since the agent saw it.
-    fn prepare(&self, scene: &Scene, suggestion: Suggestion) -> Option<Design> {
-        let title = suggestion.title.trim();
-        if title.is_empty()
-            || title.chars().count() > MAX_TITLE
-            || !(1..=MAX_STEPS).contains(&suggestion.steps.len())
-        {
-            return None;
-        }
+    /// Do the work on a copy of `scene`. The error says why it can't be done: it breaks a rule,
+    /// changes nothing, or touches a part that has changed since the agent saw it.
+    fn prepare(&self, scene: &Scene, work: Work) -> Result<Design, String> {
         let mut scratch = Engine::new();
         for command in crate::project::contents(scene) {
-            scratch.dispatch(&command).ok()?;
+            scratch.dispatch(&command).map_err(|e| e.to_string())?;
         }
         let mut commands = Vec::new();
-        for step in &suggestion.steps {
-            let command = self.command(scene, scratch.scene(), step)?;
-            scratch.dispatch(&command).ok()?;
-            commands.push(command);
+        let mut order = Vec::new();
+        let detail;
+        match &work {
+            Work::Steps(suggestion) => {
+                for (i, step) in suggestion.steps.iter().enumerate() {
+                    let done = self.command(scene, scratch.scene(), step).and_then(|c| {
+                        scratch.dispatch(&c).map_err(|e| e.to_string())?;
+                        on_time(scratch.scene(), step)?;
+                        Ok(c)
+                    });
+                    commands.push(done.map_err(|why| format!("step {}: {why}", i + 1))?);
+                }
+                let parts = self.dated.keys();
+                let day = |id: &EntityId| {
+                    let part = scratch.scene().get(*id)?;
+                    Some((part.name.as_str(), part.lifespan.start?))
+                };
+                detail = days(parts.map(day));
+            }
+            Work::Sequence {
+                group,
+                lag,
+                order: by,
+                ..
+            } => {
+                let plan = sequenced(scene, *group, *lag, *by).map_err(|e| e.to_string())?;
+                if plan.commands.is_empty() {
+                    return Err("those groups already install in that order".into());
+                }
+                for command in &plan.commands {
+                    scratch.dispatch(command).map_err(|e| e.to_string())?;
+                }
+                order = crate::tools::stages(scratch.scene(), &plan.groups);
+                let scene = scratch.scene();
+                let day = |id: &GroupId| {
+                    let first = scene.members(*id).filter_map(|e| e.lifespan.start).min()?;
+                    Some((scene.group(*id)?.name.as_str(), first))
+                };
+                detail = days(plan.groups.iter().map(day));
+                commands = plan.commands;
+            }
         }
         let result = scratch.scene();
         let after: Vec<_> = result
@@ -338,49 +426,89 @@ impl Round {
             .filter(|e| result.get(e.id).is_none_or(|new| new.pose() != e.pose()))
             .map(Entity::pose)
             .collect();
-        if after.is_empty() && before.is_empty() {
-            return None;
+        let effects = Effects::between(scene, result);
+        if order.is_empty() && after.is_empty() && before.is_empty() && effects.rescheduled == 0 {
+            return Err("that changes nothing".into());
         }
-        Some(Design {
-            effects: Effects::between(scene, result),
-            suggestion,
+        Ok(Design {
+            work,
             commands,
             after,
             before,
+            effects,
+            order,
+            detail,
         })
     }
 
     /// `ids` once each, if the agent may change them all and they are as it saw them.
-    fn changeable(&self, scene: &Scene, ids: &[EntityId]) -> Option<Vec<EntityId>> {
+    fn changeable(&self, scene: &Scene, ids: &[EntityId]) -> Result<Vec<EntityId>, String> {
         let unique: BTreeSet<_> = ids.iter().copied().collect();
-        let ok = |id: &EntityId| {
-            let part = scene.get(*id);
-            part.is_some_and(|e| self.sent.get(id) == Some(&e.pose()))
-        };
-        (!unique.is_empty() && unique.iter().all(ok)).then(|| unique.into_iter().collect())
+        if unique.is_empty() {
+            return Err("name at least one element".into());
+        }
+        for id in &unique {
+            let part = scene.get(*id).ok_or_else(|| no_element(*id))?;
+            let name = &part.name;
+            match self.sent.get(id) {
+                Some(seen) if *seen == part.pose() => {}
+                Some(_) => return Err(format!("{name:?} has changed since")),
+                None if part.route.is_some() => {
+                    return Err(format!(
+                        "{name:?} is a pipe or tray, and those can't be changed here. Leave it: \
+                         Basil shows the person each end that no longer meets, to repair"
+                    ));
+                }
+                None => return Err(format!("{name:?} may not be changed")),
+            }
+        }
+        Ok(unique.into_iter().collect())
     }
 
     /// The command for `step`, after the steps already applied to `draft`.
-    fn command(&self, scene: &Scene, draft: &Scene, step: &Step) -> Option<Command> {
-        let near = |v: &Vec3| v.is_finite() && v.length() <= MAX_REACH;
-        let fits = |size: &Vec3| near(size) && size.min_element() > 0.0;
-        Some(match step {
-            Step::Move { entities, delta } if near(delta) => Command::MoveEntities {
-                ids: self.changeable(scene, entities)?,
-                delta: *delta,
-            },
-            Step::Turn { entities, degrees } if degrees.is_finite() => {
-                let ids = self.changeable(scene, entities)?;
-                Command::RotateEntities {
-                    pivot: bounds(ids.iter().filter_map(|id| draft.get(*id)))?.center(),
-                    ids,
-                    axis: Vec3::Z,
-                    angle: degrees.to_radians(),
+    fn command(&self, scene: &Scene, draft: &Scene, step: &Step) -> Result<Command, String> {
+        let near = |v: Vec3| {
+            if v.is_finite() && v.length() <= MAX_REACH {
+                return Ok(());
+            }
+            Err(format!("that is more than {MAX_REACH} m away"))
+        };
+        let fits = |size: Vec3| {
+            if size.min_element() > 0.0 && near(size).is_ok() {
+                return Ok(());
+            }
+            Err(format!("a size is more than 0 and at most {MAX_REACH} m"))
+        };
+        let angle = |degrees: f64| {
+            let known = degrees.is_finite().then_some(degrees);
+            known.ok_or_else(|| "a turn is a number of degrees".to_owned())
+        };
+        let gone = || "an earlier step removed it".to_owned();
+        Ok(match step {
+            Step::Move { entities, delta } => {
+                near(*delta)?;
+                Command::MoveEntities {
+                    ids: self.changeable(scene, entities)?,
+                    delta: *delta,
                 }
             }
-            Step::Resize { entity, size } if fits(size) => {
+            Step::Turn { entities, degrees } => {
+                let ids = self.changeable(scene, entities)?;
+                let parts = ids.iter().filter_map(|id| draft.get(*id));
+                Command::RotateEntities {
+                    pivot: bounds(parts).ok_or_else(gone)?.center(),
+                    ids,
+                    axis: Vec3::Z,
+                    angle: angle(*degrees)?.to_radians(),
+                }
+            }
+            Step::Resize { entity, size } => {
+                fits(*size)?;
                 self.changeable(scene, &[*entity])?;
-                let part = draft.get(*entity).filter(|e| e.is_resizable())?;
+                let part = draft.get(*entity).ok_or_else(gone)?;
+                if !part.is_resizable() {
+                    return Err(format!("{:?} has a shape that can't be resized", part.name));
+                }
                 Command::SetPose {
                     id: *entity,
                     pose: resized(part, *size),
@@ -391,23 +519,85 @@ impl Round {
                 at,
                 turn,
                 size,
-            } if near(at) && size.as_ref().is_none_or(fits) => {
-                let asset = catalog::asset_by_id(asset)?;
-                let pose = standing(asset, self.frame + *at, turn.unwrap_or(0.0), *size)?;
+            } => {
+                near(*at)?;
+                size.map_or(Ok(()), fits)?;
+                let asset = catalog::asset_by_id(asset)
+                    .ok_or_else(|| format!("there is no asset {asset:?} in the catalog"))?;
+                let turn = angle(turn.unwrap_or(0.0))?;
+                let pose = standing(asset, self.frame + *at, turn, *size);
+                let part = new_element(draft, asset, pose, self.group, self.today);
                 Command::UpsertEntities {
-                    entities: vec![new_element(draft, asset, pose, self.group, self.today)?],
+                    entities: vec![part.ok_or("the project has no room for another element")?],
                 }
             }
             Step::Remove { entities } => Command::RemoveEntities {
                 ids: self.changeable(scene, entities)?,
             },
-            _ => return None,
+            Step::Schedule { entities, installs } => {
+                let day = parse_date(installs)
+                    .ok_or_else(|| format!("installs is a day as YYYY-MM-DD, not {installs:?}"))?;
+                if entities.is_empty() {
+                    return Err("name at least one element".into());
+                }
+                let mut parts = Vec::new();
+                for id in entities.iter().collect::<BTreeSet<_>>() {
+                    let was = scene.get(*id).ok_or_else(|| no_element(*id))?;
+                    if self.dated.get(id) != Some(&was.lifespan) {
+                        return Err(format!("the dates of {:?} may not be changed", was.name));
+                    }
+                    let mut part = draft.get(*id).ok_or_else(gone)?.clone();
+                    let Lifespan { start, end } = part.lifespan;
+                    let by = start.map_or(0, |start| day.0.saturating_sub(start.0));
+                    part.lifespan = Lifespan {
+                        start: Some(day),
+                        end: end.map(|end| Timestamp(end.0.saturating_add(by))),
+                    };
+                    parts.push(part);
+                }
+                Command::UpsertEntities { entities: parts }
+            }
         })
     }
 }
 
+fn no_element(id: EntityId) -> String {
+    format!("there is no element with id {}. find lists them", id.0)
+}
+
+/// An error if links pushed what `step` rescheduled past the day it asked for.
+fn on_time(scene: &Scene, step: &Step) -> Result<(), String> {
+    let Step::Schedule { entities, installs } = step else {
+        return Ok(());
+    };
+    let mut parts = entities.iter().filter_map(|id| scene.get(*id));
+    let late = parts.find(|e| e.lifespan.start != parse_date(installs));
+    late.map_or(Ok(()), |e| {
+        let earliest = e.lifespan.start.map(date).unwrap_or_default();
+        Err(format!(
+            "{:?} installs after something else, so {earliest} is the earliest it can. Schedule \
+             what comes before it first",
+            e.name
+        ))
+    })
+}
+
+/// The first few names with their days: `"Ground 2027-03-01 · Upper 2027-03-03"`.
+fn days<'a>(rows: impl Iterator<Item = Option<(&'a str, Timestamp)>>) -> String {
+    const LISTED: usize = 6;
+    let rows: Vec<_> = rows.flatten().collect();
+    let listed = rows.iter().take(LISTED);
+    let mut text: Vec<_> = listed
+        .map(|(name, t)| format!("{name} {}", date(*t)))
+        .collect();
+    if rows.len() > LISTED {
+        text.push(format!("{} more", rows.len() - LISTED));
+    }
+    text.join(" · ")
+}
+
 /// `asset` with the center of its underside at `at`, turned `degrees` about the vertical.
-fn standing(asset: &Asset, at: Vec3, degrees: f64, size: Option<Vec3>) -> Option<Pose> {
+fn standing(asset: &Asset, at: Vec3, degrees: f64, size: Option<Vec3>) -> Pose {
     let pose = Pose {
         origin: at,
         rotation: DQuat::from_rotation_z(degrees.to_radians()) * asset.rotation(),
@@ -415,10 +605,10 @@ fn standing(asset: &Asset, at: Vec3, degrees: f64, size: Option<Vec3>) -> Option
     };
     let placed = asset.entity(EntityId(0), "", pose).world_bounds();
     let lift = at.z - placed.min.z;
-    degrees.is_finite().then_some(Pose {
+    Pose {
         origin: at + Vec3::Z * lift,
         ..pose
-    })
+    }
 }
 
 fn bounds<'a>(parts: impl Iterator<Item = &'a Entity>) -> Option<Aabb> {
@@ -430,7 +620,7 @@ fn rounded(v: Vec3) -> Vec3 {
     (v * 1e3).round() / 1e3
 }
 
-fn part(scene: &Scene, e: &Entity, frame: Vec3, change: bool) -> Part {
+pub(crate) fn part(scene: &Scene, e: &Entity, frame: Vec3, change: bool) -> Part {
     let underside = Vec3::new(e.origin.x, e.origin.y, e.world_bounds().min.z);
     let ahead = e.rotation * Vec3::X;
     Part {
@@ -456,6 +646,12 @@ pub(super) struct Board {
     earlier: Vec<Earlier>,
     /// The scene changed since the options were worked out.
     stale: bool,
+    /// The person lets an agent's tools change the project without asking.
+    edits: bool,
+    /// The last thing an agent did through its tools.
+    latest: Option<Latest>,
+    /// Its changes in the project that it hasn't taken back, oldest first.
+    own: Vec<u32>,
 }
 
 impl Board {
@@ -469,12 +665,26 @@ impl Board {
         let Some(round) = self.round.take() else {
             return;
         };
+        if round.proposed {
+            let latest = self.latest.as_mut().filter(|l| l.id == round.id);
+            if let Some(latest) = latest.filter(|l| l.outcome == Outcome::Waiting) {
+                latest.outcome = if kept {
+                    Outcome::Kept
+                } else {
+                    Outcome::Discarded
+                };
+            }
+            return;
+        }
         if round.options.is_none() {
             return; // Cancelled before anything came back.
         }
         self.earlier.push(Earlier {
             round: round.id,
-            option: round.shown_design().map(|d| d.suggestion.clone()),
+            option: round.shown_design().and_then(|d| match &d.work {
+                Work::Steps(suggestion) => Some(suggestion.clone()),
+                Work::Sequence { .. } => None,
+            }),
             words: round.words,
             kept,
         });
@@ -490,6 +700,13 @@ impl Board {
         for e in &mut self.earlier {
             if Some(e.round) == round {
                 e.kept = kept;
+            }
+        }
+        if let Some(latest) = self.latest.as_mut().filter(|l| Some(l.id) == round) {
+            latest.outcome = if kept { Outcome::Kept } else { Outcome::Undone };
+            // Redone by the person after the agent took it back, it is the agent's last again.
+            if kept && !self.own.contains(&latest.id) {
+                self.own.push(latest.id);
             }
         }
     }
@@ -555,10 +772,12 @@ impl Session {
             words: words.clone(),
             frame,
             sent: change().map(|e| (e.id, e.pose())).collect(),
+            dated: BTreeMap::new(),
             group: group.filter(|_| change().all(|e| e.group == group)),
             today: self.engine.time(),
             options: None,
             shown: None,
+            proposed: false,
         };
         let connections = parts
             .iter()
@@ -615,7 +834,15 @@ impl Session {
             .filter(|r| r.id == ticket && r.options.len() <= MAX_OPTIONS)
             .into_iter()
             .flat_map(|r| r.options)
-            .filter_map(|raw| round.prepare(scene, serde_json::from_value(raw).ok()?))
+            .filter_map(|raw| {
+                let suggestion: Suggestion = serde_json::from_value(raw).ok()?;
+                let title = suggestion.title.trim();
+                let usable = !title.is_empty()
+                    && title.chars().count() <= MAX_TITLE
+                    && (1..=MAX_STEPS).contains(&suggestion.steps.len());
+                let work = usable.then_some(Work::Steps(suggestion))?;
+                round.prepare(scene, work).ok()
+            })
             .collect();
         let usable = !options.is_empty();
         if usable {
@@ -650,12 +877,18 @@ impl Session {
         let mut shown = None;
         let mut options = Vec::new();
         for (i, design) in old.into_iter().enumerate() {
-            if let Some(design) = round.prepare(scene, design.suggestion) {
+            if let Ok(design) = round.prepare(scene, design.work) {
                 if round.shown == Some(i) {
                     shown = Some(options.len());
                 }
                 options.push(design);
             }
+        }
+        if round.proposed
+            && options.is_empty()
+            && let Some(latest) = &mut self.board.latest
+        {
+            latest.outcome = Outcome::Outdated;
         }
         round.options = Some(options);
         round.shown = shown;
@@ -704,12 +937,22 @@ impl Session {
         if self.building() || self.is_editing() {
             return Err(crate::routes::invalid("Finish what you're drawing first"));
         }
-        let round = self.designs().map(Round::id);
-        self.edit(design.title(), &design.commands)?;
-        if let Some(change) = self.history.undo.last_mut() {
-            change.design = round;
+        let round = self.designs().map(|r| (r.id, r.proposed));
+        if let Some((id, true)) = round {
+            self.record_for_agent(id, &design)
+                .map_err(|why| crate::routes::invalid(&why))?;
+        } else {
+            self.edit(design.title(), &design.commands)?;
+            if let Some(change) = self.history.undo.last_mut() {
+                change.design = round.map(|(id, _)| id);
+            }
         }
         self.board.close(true);
+        if design.after.is_empty() && !design.detail.is_empty() {
+            // New dates leave nothing to go on moving.
+            self.designs_changed();
+            return Ok(());
+        }
         let ids: Vec<_> = design.after.iter().map(|(id, _)| *id).collect();
         self.select_many(&ids, SelectMode::Replace);
         self.set_tool(Tool::Move);

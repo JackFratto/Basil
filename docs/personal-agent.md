@@ -131,3 +131,24 @@ no target and needs manual attention. Invalid data, timeout or a failed
 request leaves the model and history intact. **Ask again** then sends a new
 request, with a new ID, for that break alone. A repair reply cannot request
 a move, approve a change or issue arbitrary commands.
+
+## Letting an agent work on the open project
+
+`basil mcp` uses the same port and checks for a second purpose, where the agent asks and the
+viewer answers ([README](../README.md#let-your-agent-work-on-a-building)). It isn't an adapter, so
+Basil sends it none of the requests above. It listens on port 4778.
+
+| Viewer sends | Reply |
+|---|---|
+| `{"type":"hello","version":1}` | `{"version":1,"tools":17}`: the number is this tab's |
+| `{"type":"next","viewer":17,"done":null}` | Held up to 20 seconds. Then `{"id":1,"tool":"find","arguments":{"name":"sink"}}`, `{}` if nothing was asked, or `{"replaced":true}` once another tab connected |
+| `{"type":"next","viewer":17,"done":{"id":1,"found":{}}}` | The next call. A call that failed has `error`, in words, in place of `found` |
+| `{"type":"bye","viewer":17}` | `{}` |
+
+The viewer runs only the tools in `crates/basil-session/src/tools.rs`. `outline` and `find` read.
+`change` and `sequence` propose, and the person keeps the proposal or not. With **Let it edit
+without asking** ticked they edit at once, and `undo` takes back the agent's own last change. No
+tool can tick it. Once an agent has proposed something, each answer has `yourLastChange`, whose
+`outcome` is `waiting`, `kept`, `discarded`, `outdated` (what it touches changed first), `undone` or
+`withdrawn`. A proposal stays for the person to choose after its agent stops. One that
+replaces another they hadn't decided on has to be opened before it can be kept.

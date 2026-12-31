@@ -9,7 +9,7 @@ change or not. Phasing tests promise 5 in the [roadmap](../roadmap.md). The
 route changes and fit review by each trade.
 
 `basil mcp` already lets an agent outline and sequence a file
-([README](../../README.md#let-your-agent-sequence-a-building)). It came with the
+([README](../../README.md#let-your-agent-work-on-a-building)). It came with the
 [phase plan](../plans/done/phase-a-building.md).
 
 ```mermaid
@@ -145,16 +145,16 @@ SAVE-02.
 open project and find elements in it.
 
 **Acceptance criteria**
-- [ ] The tools run on a `Session` in `basil-session`, for files and for the open project alike
-- [ ] `outline` without a file answers from the open project, with its broken connections
-- [ ] `find` returns elements by name, type, group or selection, with their place, size, dates
+- [x] The tools run on a `Session` in `basil-session`, for files and for the open project alike
+- [x] `outline` without a file answers from the open project, with its broken connections
+- [x] `find` returns elements by name, type, group or selection, with their place, size, dates
       and properties, and says when it left some out
-- [ ] A scripted MCP client gets the same outline from the open project in Chrome as from its
+- [x] A scripted MCP client gets the same outline from the open project in Chrome as from its
       saved file
-- [ ] The listener accepts only 127.0.0.1, the expected Host and the viewer's Origin, in a test
-- [ ] With no viewer connected, or one that stops answering, the tool says what the person can do
-- [ ] Shown in the pull request: a viewer tab behind another window for ten minutes still answers
-- [ ] Must not: change the project, add a crate, or break the personal adapter
+- [x] The listener accepts only 127.0.0.1, the expected Host and the viewer's Origin, in a test
+- [x] With no viewer connected, or one that stops answering, the tool says what the person can do
+- [x] Shown in the pull request: a viewer tab behind another window for ten minutes still answers
+- [x] Must not: change the project, add a crate, or break the personal adapter
 
 **Out of scope.** Edits (AGENT-06). Two agents at once.
 
@@ -176,22 +176,22 @@ MCP client.
 discards it, or lets the agent edit directly.
 
 **Acceptance criteria**
-- [ ] Nothing in the project or its undo history changes until the person keeps a proposal.
+- [x] Nothing in the project or its undo history changes until the person keeps a proposal.
       Then it is one undo step, named as the agent's
-- [ ] The agent's next answer says whether its proposal was kept, discarded or is still waiting
-- [ ] Direct edits are off at each connection, and no tool can turn them on
-- [ ] `undo` takes back only the agent's own last change, and refuses if something changed since
-- [ ] In a test, sequencing and moving through the tools give the same scene as by hand, and
+- [x] The agent's next answer says whether its proposal was kept, discarded or is still waiting
+- [x] Direct edits are off at each connection, and no tool can turn them on
+- [x] `undo` takes back only the agent's own last change, and refuses if something changed since
+- [x] In a test, sequencing and moving through the tools give the same scene as by hand, and
       undo restores the one before
-- [ ] A refused change (for example a link that would close a cycle, SCH-002) returns the
+- [x] A refused change (for example a link that would close a cycle, SCH-002) returns the
       reason to the agent and changes nothing
-- [ ] Must not: skip the session, or save the open project
+- [x] Must not: skip the session, or save the open project
 
 **Out of scope.** Recording the author in the project file (AGENT-07). Replacing the viewer's
 bar for asking in words.
 
 **Pointers.** [Plan](../plans/active/agent-command-surface.md);
-`crates/basil-session/src/design.rs` (`Step`, `Round`, `keep_option`); `Session::edit` in
+`crates/basil-session/src/design/mod.rs` (`Step`, `Round`, `keep_option`); `Session::edit` in
 `crates/basil-session/src/lib.rs`.
 
 **Done when.** `cargo xtask ci` passes, and the pull request shows an agent phasing a real

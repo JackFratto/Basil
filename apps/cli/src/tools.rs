@@ -1,18 +1,29 @@
-//! What an agent can call. Each tool opens the file it is given, so nothing is kept between calls,
-//! and changes the project only through the session's actions, as a person does (ADR 0007).
+//! What an agent can call. Tools for files open the one they are given each time, and change the
+//! project only through the session's actions, as a person does (ADR 0007). Without a file they
+//! run on the project open in the viewer, over there ([`crate::link`]).
 
+use crate::link::Link;
 use basil_core::schedule::DAY;
-use basil_core::{Entity, GroupId, Scene, Timestamp};
+use basil_core::{GroupId, Timestamp};
+use basil_session::catalog::CATALOG;
 use basil_session::describe::{date, parse_date};
 use basil_session::drawings::{Drawings, Options, Paper, Split};
-use basil_session::phase::{SequenceOrder, lag_text, sequenced};
-use basil_session::{Action, Session, import, project};
+use basil_session::phase::{SequenceOrder, sequenced};
+use basil_session::tools::{self, FIND_LIMIT, FIND_MOST};
+use basil_session::{Action, Kind, Session, import, project};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// What the tools can reach.
+pub struct Reach {
+    pub folder: Folder,
+    pub link: Arc<Link>,
+}
 
 /// Where the tools may read and write.
 pub struct Folder(PathBuf);
@@ -42,23 +53,68 @@ impl Folder {
 
 /// The tools, as MCP describes them.
 pub fn list() -> Value {
-    let file = json!({
+    let or_open = json!({
         "type": "string",
-        "description": "A building model (.ifc) or Basil project (.json), relative to the folder.",
+        "description": "A building model (.ifc) or Basil project (.json), relative to the folder. \
+            Leave it out for the project the person has open in Basil.",
     });
+    let types: Vec<&str> = Kind::ALL.iter().map(|k| k.label()).collect();
+    // A change can move and remove things. The person can undo it, but it isn't only additions.
+    let writes = json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false});
     json!([
         {
             "name": "outline",
             "title": "Outline a building",
             "description": "List the groups in a model, such as its site, buildings and storeys: \
                 what each is inside, how many elements it holds at any depth, when the first and \
-                last of them install, and which groups it installs after. Elements with no install \
+                last of them install, and which groups it installs after. It also lists the pipes and \
+                trays whose ends no longer meet what they connect to. Elements with no install \
                 date are already there. An .ifc has no dates, so all of it shows as installed \
                 today until it is sequenced.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"file": file},
-                "required": ["file"],
+                "properties": {"file": or_open},
+                "additionalProperties": false,
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        },
+        {
+            "name": "find",
+            "title": "Find elements",
+            "description": "Look up elements such as walls, doors and pipes, by name, type, group \
+                or what the person has selected. Every condition you give has to hold. Returns how \
+                many match, and for each: its id, name, type and group, at (the center of its \
+                underside, in meters, Z up), size (width, depth and height along its own axes), \
+                turn (degrees counterclockwise seen from above), and the days it installs and \
+                comes out. No install day means it is already there. hidden marks what the person \
+                doesn't see. Ask for \"this\" or \"these\" with selected.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": or_open,
+                    "name": {"type": "string", "description": "Part of the name, in any case."},
+                    "type": {"type": "string", "enum": types},
+                    "group": {
+                        "type": "integer",
+                        "description": "The id of a group, from outline. Groups inside it count.",
+                    },
+                    "selected": {
+                        "type": "boolean", "default": false,
+                        "description": "Only what the person has selected in Basil. Not for a file.",
+                    },
+                    "properties": {
+                        "type": "boolean", "default": false,
+                        "description": "Add each element's own properties, such as material, fire \
+                            rating and cost. They can be long, so find the right elements first.",
+                    },
+                    "limit": {
+                        "type": "integer", "minimum": 1, "maximum": FIND_MOST, "default": FIND_LIMIT,
+                    },
+                    "skip": {
+                        "type": "integer", "minimum": 0, "default": 0,
+                        "description": "How many matches to pass over, for the rest of a long list.",
+                    },
+                },
                 "additionalProperties": false,
             },
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
@@ -69,13 +125,13 @@ pub fn list() -> Value {
             "description": "Install the groups inside a group one after another, such as a \
                 building's storeys from the lowest up: each starts the given days after the last \
                 install in the one before. Its elements keep their spacing. What is already \
-                there stays, or comes out with the work around it. Returns the order and dates. Without saveAs nothing is written, so \
-                try it first. With saveAs the result becomes a new project; the file it came from \
-                never changes.",
+                there stays, or comes out with the work around it. Returns the order and dates. On the open project it is proposed, as \
+                by change, which can also date single elements. On a file, without saveAs nothing is written, so try it first. With \
+                saveAs the result becomes a new project; the file it came from never changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": file,
+                    "file": or_open,
                     "group": {
                         "type": "integer",
                         "description": "The id, from outline, of the group whose own groups to \
@@ -83,7 +139,7 @@ pub fn list() -> Value {
                     },
                     "startDate": {
                         "type": "string",
-                        "description": "The day an .ifc's first group installs, as YYYY-MM-DD. \
+                        "description": "The day an .ifc file's first group installs, as YYYY-MM-DD. \
                             Give it: the default is today in UTC, which can be a day off where \
                             the person is. A project already has its dates, so leave it out.",
                     },
@@ -100,15 +156,12 @@ pub fn list() -> Value {
                     "saveAs": {
                         "type": "string",
                         "description": "The name of a new .json file, put beside the one it came \
-                            from.",
+                            from. Only with file.",
                     },
                 },
-                "required": ["file"],
                 "additionalProperties": false,
             },
-            "annotations": {
-                "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false,
-            },
+            "annotations": writes,
         },
         {
             "name": "drawings",
@@ -122,7 +175,12 @@ pub fn list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": file,
+                    "file": {
+                        "type": "string",
+                        "description": "A building model (.ifc) or Basil project (.json), \
+                            relative to the folder. It can't be the open project: the person \
+                            draws that with Drawings in Basil.",
+                    },
                     "sheetPer": {
                         "type": "string",
                         "enum": [Split::Phases, Split::Months, Split::Weeks],
@@ -193,16 +251,134 @@ pub fn list() -> Value {
                 "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false,
             },
         },
+        {
+            "name": "change",
+            "title": "Change the open project",
+            "description": "Move, turn, resize, add, remove or reschedule elements in the project the person \
+                has open. It is all or nothing, and one undo step. Basil shows it to the person as \
+                a proposal, and nothing changes until they keep it. If they let you edit directly \
+                it is made at once. The answer says which, and what it would do: connections it \
+                breaks or mends, cost and finish date. Get ids and places from find first. What \
+                stands on an element doesn't follow it, so move that too. Pipes and trays can \
+                only be rescheduled. To try something else, call it again: that replaces a proposal that \
+                still waits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string", "maxLength": 40,
+                        "description": "What it does, for the person and their undo history, such \
+                            as \"Move counter\".",
+                    },
+                    "steps": {
+                        "type": "array", "minItems": 1, "maxItems": 40,
+                        "description": "Done in order.",
+                        "items": {"oneOf": steps()},
+                    },
+                },
+                "required": ["title", "steps"],
+                "additionalProperties": false,
+            },
+            "annotations": writes,
+        },
+        {
+            "name": "undo",
+            "title": "Take back your last change",
+            "description": "Take back your own last change to the open project: withdraw a \
+                proposal that still waits, or undo an edit if the person lets you edit directly. \
+                It never undoes what the person did, and refuses if anything changed since.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": writes,
+        },
+    ])
+}
+
+/// The steps of a change, as JSON Schema.
+fn steps() -> Value {
+    let point = |what: &str| {
+        json!({
+            "type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+            "description": what,
+        })
+    };
+    let entities = json!({
+        "type": "array", "items": {"type": "integer"}, "minItems": 1,
+        "description": "Ids, from find.",
+    });
+    let assets: Vec<&str> = CATALOG.iter().map(|a| a.id).collect();
+    let step = |kind: &str, optional: &[&str], mut fields: Value| {
+        let names = fields.as_object().into_iter().flat_map(|f| f.keys());
+        let needed = names.filter(|name| !optional.contains(&name.as_str()));
+        let needed: Vec<String> = needed.cloned().chain(["type".into()]).collect();
+        fields["type"] = json!({"const": kind});
+        json!({
+            "type": "object", "properties": fields, "required": needed,
+            "additionalProperties": false,
+        })
+    };
+    json!([
+        step(
+            "move",
+            &[],
+            json!({
+                "entities": entities,
+                "delta": point("How far, in meters: east, north, up."),
+            })
+        ),
+        step(
+            "turn",
+            &[],
+            json!({
+                "entities": entities,
+                "degrees": {
+                    "type": "number",
+                    "description": "Counterclockwise seen from above, about the middle of them all.",
+                },
+            })
+        ),
+        step(
+            "resize",
+            &[],
+            json!({
+                "entity": {"type": "integer"},
+                "size": point("Width, depth and height along its own axes, in meters. The center of \
+                    its underside stays."),
+            })
+        ),
+        step(
+            "add",
+            &["turn", "size"],
+            json!({
+                "asset": {"type": "string", "enum": assets, "description": "From Basil's catalog."},
+                "at": point("The center of its underside, in meters, as find gives it."),
+                "turn": {"type": "number", "description": "Degrees counterclockwise from above."},
+                "size": point("Leave it out for the asset's usual size."),
+            })
+        ),
+        step("remove", &[], json!({"entities": entities})),
+        step(
+            "schedule",
+            &[],
+            json!({
+                "entities": entities,
+                "installs": {
+                    "type": "string",
+                    "description": "The day they install, as YYYY-MM-DD. What installs after them is \
+                        pushed later if it must be. Pipes and trays can be scheduled too.",
+                },
+            })
+        ),
     ])
 }
 
 /// Run a tool: what it found or what went wrong, both for the agent to read. `None` if there is no
 /// tool with that name.
-pub fn call(folder: &Folder, name: &str, arguments: &Value) -> Option<Result<Value, String>> {
+pub fn call(reach: &Reach, name: &str, arguments: &Value) -> Option<Result<Value, String>> {
     match name {
-        "outline" => Some(parse(arguments).and_then(|asked| outline(folder, &asked))),
-        "sequence" => Some(parse(arguments).and_then(|asked| sequence(folder, &asked))),
-        "drawings" => Some(parse(arguments).and_then(|asked| drawings(folder, &asked))),
+        "outline" | "find" => Some(look(reach, name, arguments)),
+        "sequence" => Some(sequence_either(reach, arguments)),
+        "change" | "undo" => Some(reach.link.call(name, &given(arguments))),
+        "drawings" => Some(parse(arguments).and_then(|asked| drawings(&reach.folder, &asked))),
         _ => None,
     }
 }
@@ -211,34 +387,47 @@ fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, String> {
     T::deserialize(arguments).map_err(|e| e.to_string())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Outline {
-    file: String,
+/// Some clients send nothing for a tool that needs nothing.
+fn given(arguments: &Value) -> Value {
+    match arguments {
+        Value::Null => json!({}),
+        given => given.clone(),
+    }
 }
 
-fn outline(folder: &Folder, asked: &Outline) -> Result<Value, String> {
-    let (session, notes) = open(&folder.find(&asked.file)?, None)?;
-    let scene = session.engine().scene();
-    let groups: Vec<Value> = scene
-        .groups()
-        .iter()
-        .map(|g| {
-            let after = g.predecessors.iter();
-            let mut row = holding(scene.members(g.id));
-            row["id"] = json!(g.id);
-            row["name"] = json!(g.name);
-            row["inside"] = json!(g.parent);
-            row["elevation"] = json!(g.elevation);
-            row["after"] = after
-                .map(|p| json!({"group": p.id, "wait": lag_text(p.lag)}))
-                .collect();
-            row
-        })
-        .collect();
-    let mut found = holding(scene.entities().iter());
-    found["groups"] = json!(groups);
-    if let Some(notes) = notes {
+/// Sequence the file it names, or else propose it for the open project.
+fn sequence_either(reach: &Reach, arguments: &Value) -> Result<Value, String> {
+    let mut arguments = given(arguments);
+    if !arguments["file"].is_null() {
+        return sequence(&reach.folder, &parse(&arguments)?);
+    }
+    if let Some(fields) = arguments.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+        for only in ["startDate", "saveAs"] {
+            if fields.contains_key(only) {
+                return Err(format!(
+                    "{only} is for a file: name one, or leave out {only} for the open project"
+                ));
+            }
+        }
+    }
+    reach.link.call("sequence", &arguments)
+}
+
+/// Run a tool that only reads, on the file it names or else on the open project.
+fn look(reach: &Reach, name: &str, arguments: &Value) -> Result<Value, String> {
+    let mut arguments = given(arguments);
+    let file = arguments.as_object_mut().and_then(|a| a.remove("file"));
+    let Some(file) = file.filter(|f| !f.is_null()) else {
+        return reach.link.call(name, &arguments);
+    };
+    let file = file.as_str().ok_or("file is the name of a file")?;
+    if arguments["selected"] == true {
+        return Err("selected is for the open project: leave out file".into());
+    }
+    let (mut session, notes) = open(&reach.folder.find(file)?, None)?;
+    let mut found = tools::call(&mut session, name, &arguments)?;
+    if let Some(notes) = notes.filter(|_| name == "outline") {
         found["import"] = json!(notes);
     }
     Ok(found)
@@ -283,14 +472,7 @@ fn sequence(folder: &Folder, asked: &Sequence) -> Result<Value, String> {
     };
     session.perform(&action).map_err(|e| e.to_string())?;
 
-    let row = |scene: &Scene, id: &GroupId| {
-        let mut row = holding(scene.members(*id));
-        row["id"] = json!(id);
-        row["name"] = json!(scene.group(*id).map(|g| &g.name));
-        row
-    };
-    let scene = session.engine().scene();
-    let order: Vec<Value> = plan.groups.iter().map(|id| row(scene, id)).collect();
+    let order = tools::stages(session.engine().scene(), &plan.groups);
     if let Some(to) = &to {
         let bytes = project::save(&session).map_err(|e| e.to_string())?;
         create(to, &bytes)?;
@@ -418,19 +600,6 @@ fn sheet(set: &Drawings, index: usize) -> Value {
         row["floorsWithoutPlan"] = json!(left_out);
     }
     row
-}
-
-/// How many elements there are, how many of them are already there, and when the first and last
-/// of the rest install.
-fn holding<'a>(elements: impl Iterator<Item = &'a Entity>) -> Value {
-    let starts: Vec<Option<Timestamp>> = elements.map(|e| e.lifespan.start).collect();
-    let dated = || starts.iter().flatten().copied();
-    json!({
-        "elements": starts.len(),
-        "alreadyThere": starts.len() - dated().count(),
-        "first": dated().min().map(date),
-        "last": dated().max().map(date),
-    })
 }
 
 /// The project in a file, and what became of the parts in it if another tool wrote it. Those

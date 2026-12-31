@@ -47,6 +47,7 @@ pub mod project;
 pub mod routes;
 pub mod select;
 pub mod sequence;
+pub mod tools;
 
 pub use action::{
     Action, AxonometricPreset, Coloring, KeyBinding, KeyChord, Keymap, NudgeDirection,
