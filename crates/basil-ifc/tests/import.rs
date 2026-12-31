@@ -4,7 +4,7 @@
 #![expect(clippy::panic, reason = "a panic is a failed test")]
 
 use basil_core::{
-    Entity, Geometry, ImportedModel, Mesh, PropertyValue, Ray, Timestamp, Vec3, props,
+    Entity, Geometry, ImportedModel, Lifespan, Mesh, PropertyValue, Ray, Timestamp, Vec3, props,
 };
 use basil_ifc::{IfcError, import, import_with_progress};
 use glam::DQuat;
@@ -638,4 +638,131 @@ fn every_group_has_something_in_it() {
     let model = read(file.replace("#42,#46,", "#42,$,").as_bytes());
     assert_eq!(names(&model), ["Courtyard", "Studio", "Ground"]);
     assert_eq!(path(&model, &model.entities[0]), names(&model));
+}
+
+/// The standard's words for what a renovation does with an element, and those of `ArchiCAD`.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_renovation_says_what_is_there_and_what_comes_out() {
+    let (new, existing, removed) = (
+        Lifespan::from(INSTALLED),
+        Lifespan::default(),
+        Lifespan {
+            start: None,
+            end: Some(INSTALLED),
+        },
+    );
+    let standard = |value: &str| {
+        (
+            "Pset_WallCommon",
+            format!("IFCPROPERTYENUMERATEDVALUE('Status',$,(IFCLABEL('{value}')),$)"),
+        )
+    };
+    let archicad = |value: &str| {
+        (
+            "AC_Pset_RenovationAndPhasing",
+            format!("IFCPROPERTYSINGLEVALUE('Renovation Status',$,IFCLABEL('{value}'),$)"),
+        )
+    };
+    let other = (
+        "Approvals",
+        "IFCPROPERTYSINGLEVALUE('Status',$,IFCLABEL('Existing'),$)".to_string(),
+    );
+    let cases = [
+        (standard("EXISTING"), existing),
+        (standard("DEMOLISH"), removed),
+        (standard("NEW"), new),
+        (standard("TEMPORARY"), new),
+        (standard("NOTKNOWN"), new),
+        (archicad("Existing"), existing),
+        (archicad("To Be Demolished"), removed),
+        (archicad("New"), new),
+        // Someone's own property of that name can mean anything.
+        (other, new),
+    ];
+    let mut more = String::new();
+    for (i, ((set, property), _)) in cases.iter().enumerate() {
+        let n = i + 1;
+        let _ = write!(
+            more,
+            "#{n}60={property};\n\
+             #{n}61=IFCPROPERTYSET('0Walls{n:013}400',$,'{set}',$,(#{n}60));\n\
+             #{n}62=IFCRELDEFINESBYPROPERTIES('0Walls{n:013}500',$,$,$,(#{n}28),#{n}61);\n",
+        );
+    }
+    let walls = repeated(cases.len() as u32);
+    let model = read(file_of(&walls, Placed::InTheWall, &more).as_bytes());
+    for (i, ((_, property), lifespan)) in cases.iter().enumerate() {
+        let wall = element(&model, &format!("Wall {}", i + 1));
+        assert_eq!(wall.lifespan, *lifespan, "{property}");
+        let temporary = text(wall, props::SYSTEM) == Some(props::systems::TEMPORARY);
+        assert_eq!(temporary, property.contains("TEMPORARY"), "{property}");
+    }
+}
+
+/// Revit writes the phases an element goes in and comes out in, not what that makes it.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn revit_phases_say_what_is_there_and_what_comes_out() {
+    let new = Lifespan::from(INSTALLED);
+    let existing = Lifespan::default();
+    let removed = Lifespan {
+        start: None,
+        end: Some(INSTALLED),
+    };
+    let created = |phase| ("Phasing", "Phase Created", phase);
+    let demolished = |phase| ("Phasing", "Phase Demolished", phase);
+    let standard = |status| ("Pset_WallCommon", "Status", status);
+    // Each property is in a set of its own. Then the dates they give, and whether it is temporary.
+    let cases = [
+        (vec![created("New Construction")], new, false),
+        (vec![created("Existing")], existing, false),
+        (vec![created(" EXISTING conditions")], existing, false),
+        (vec![created("Existingness")], new, false),
+        (
+            vec![created("Existing"), demolished("New Construction")],
+            removed,
+            false,
+        ),
+        (vec![demolished("New Construction")], removed, false),
+        // What goes in and comes out again is only there for the work.
+        (vec![created("Phase 1"), demolished("Phase 1")], new, true),
+        (vec![created("Phase 1"), demolished("Phase 2")], new, true),
+        // Never demolished.
+        (
+            vec![created("Existing"), demolished("None")],
+            existing,
+            false,
+        ),
+        (vec![created("Existing"), demolished("")], existing, false),
+        // The standard's own word decides, where it is one.
+        (vec![standard("NEW"), created("Existing")], new, false),
+        (
+            vec![standard("New Construction"), created("Existing")],
+            existing,
+            false,
+        ),
+        // Someone's own property of that name can mean anything.
+        (vec![("Approvals", "Phase Created", "Existing")], new, false),
+    ];
+    let mut more = String::new();
+    for (i, (properties, ..)) in cases.iter().enumerate() {
+        let n = i + 1;
+        for (j, (set, name, value)) in properties.iter().enumerate() {
+            let _ = write!(
+                more,
+                "#{n}6{j}=IFCPROPERTYSINGLEVALUE('{name}',$,IFCLABEL('{value}'),$);\n\
+                 #{n}7{j}=IFCPROPERTYSET('0Walls{n:013}40{j}',$,'{set}',$,(#{n}6{j}));\n\
+                 #{n}8{j}=IFCRELDEFINESBYPROPERTIES('0Walls{n:013}50{j}',$,$,$,(#{n}28),#{n}7{j});\n",
+            );
+        }
+    }
+    let walls = repeated(cases.len() as u32);
+    let model = read(file_of(&walls, Placed::InTheWall, &more).as_bytes());
+    for (i, (properties, lifespan, temporary)) in cases.iter().enumerate() {
+        let wall = element(&model, &format!("Wall {}", i + 1));
+        assert_eq!(wall.lifespan, *lifespan, "{properties:?}");
+        let system = text(wall, props::SYSTEM) == Some(props::systems::TEMPORARY);
+        assert_eq!(system, *temporary, "{properties:?}");
+    }
 }

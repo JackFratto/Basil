@@ -6,7 +6,8 @@ use crate::link::Link;
 use basil_core::schedule::DAY;
 use basil_core::{GroupId, Timestamp};
 use basil_session::catalog::CATALOG;
-use basil_session::describe::parse_date;
+use basil_session::describe::{date, parse_date};
+use basil_session::drawings::{Drawings, Options, Paper, Split};
 use basil_session::phase::{SequenceOrder, sequenced};
 use basil_session::tools::{self, FIND_LIMIT, FIND_MOST};
 use basil_session::{Action, Kind, Session, import, project};
@@ -123,8 +124,8 @@ pub fn list() -> Value {
             "title": "Sequence a building",
             "description": "Install the groups inside a group one after another, such as a \
                 building's storeys from the lowest up: each starts the given days after the last \
-                install in the one before. Its elements keep their spacing, and what is already \
-                there stays. Returns the order and dates. On the open project it is proposed, as \
+                install in the one before. Its elements keep their spacing. What is already \
+                there stays, or comes out with the work around it. Returns the order and dates. On the open project it is proposed, as \
                 by change, which can also date single elements. On a file, without saveAs nothing is written, so try it first. With \
                 saveAs the result becomes a new project; the file it came from never changes.",
             "inputSchema": {
@@ -161,6 +162,94 @@ pub fn list() -> Value {
                 "additionalProperties": false,
             },
             "annotations": writes,
+        },
+        {
+            "name": "drawings",
+            "title": "Draw the phases of a building",
+            "description": "Make phase drawings: a cover with the program, a storyboard, and a \
+                sheet for each phase with its plans to scale, what goes in and comes out, \
+                quantities, cost and notes. Returns every sheet with its dates and quantities, \
+                and checks: what the person should look at before the drawings go out. Tell them \
+                the checks. Phases need dates, so sequence the model first. Without saveAs \
+                nothing is written. With saveAs the set becomes a new PDF.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "A building model (.ifc) or Basil project (.json), \
+                            relative to the folder. It can't be the open project: the person \
+                            draws that with Drawings in Basil.",
+                    },
+                    "sheetPer": {
+                        "type": "string",
+                        "enum": [Split::Phases, Split::Months, Split::Weeks],
+                        "default": Split::Phases,
+                        "description": "What each sheet covers. Months or weeks suit phases that \
+                            overlap.",
+                    },
+                    "paper": {
+                        "type": "string",
+                        "enum": Paper::ALL,
+                        "default": Paper::default(),
+                        "description": "tabloid is 11 x 17 in and archD is 24 x 36 in, both in \
+                            feet and inches.",
+                    },
+                    "blackAndWhite": {"type": "boolean", "default": false},
+                    "removalApart": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Draw what comes out and what goes in on separate sheets, \
+                            in phases that have both. Common for renovations.",
+                    },
+                    "issueDate": {
+                        "type": "string",
+                        "description": "The date in the title block, as YYYY-MM-DD. The default is \
+                            today in UTC.",
+                    },
+                    "titleBlock": {
+                        "type": "object",
+                        "description": "What the title block says where the project doesn't. Only \
+                            in this PDF. Leave out what you don't know; don't make it up.",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "address": {"type": "string"},
+                            "client": {"type": "string"},
+                            "architect": {"type": "string"},
+                            "number": {"type": "string"},
+                            "status": {"type": "string", "description": "Such as For review."},
+                            "revision": {"type": "string"},
+                        },
+                        "additionalProperties": false,
+                    },
+                    "notes": {
+                        "type": "array",
+                        "description": "What the sheet of a phase says, instead of the note the \
+                            project has for it. Only in this PDF.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "group": {
+                                    "type": "integer",
+                                    "description": "The phase's id, from outline.",
+                                },
+                                "text": {"type": "string"},
+                            },
+                            "required": ["group", "text"],
+                            "additionalProperties": false,
+                        },
+                    },
+                    "saveAs": {
+                        "type": "string",
+                        "description": "The name of a new .pdf file, put beside the model.",
+                    },
+                },
+                "required": ["file"],
+                "additionalProperties": false,
+            },
+            "annotations": {
+                "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false,
+            },
         },
         {
             "name": "change",
@@ -289,6 +378,7 @@ pub fn call(reach: &Reach, name: &str, arguments: &Value) -> Option<Result<Value
         "outline" | "find" => Some(look(reach, name, arguments)),
         "sequence" => Some(sequence_either(reach, arguments)),
         "change" | "undo" => Some(reach.link.call(name, &given(arguments))),
+        "drawings" => Some(parse(arguments).and_then(|asked| drawings(&reach.folder, &asked))),
         _ => None,
     }
 }
@@ -362,7 +452,8 @@ fn one() -> u16 {
 
 fn sequence(folder: &Folder, asked: &Sequence) -> Result<Value, String> {
     let from = folder.find(&asked.file)?;
-    let to = asked.save_as.as_deref().map(|name| beside(&from, name));
+    let to = asked.save_as.as_deref();
+    let to = to.map(|name| beside(&from, name, "json"));
     let to = to.transpose()?;
     let start = asked.start_date.as_deref().map(|day| {
         parse_date(day).ok_or_else(|| format!("startDate is a day as YYYY-MM-DD, not {day:?}"))
@@ -387,6 +478,128 @@ fn sequence(folder: &Folder, asked: &Sequence) -> Result<Value, String> {
         create(to, &bytes)?;
     }
     Ok(json!({"order": order, "saved": asked.save_as}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Draw {
+    file: String,
+    #[serde(default)]
+    sheet_per: Split,
+    #[serde(default)]
+    paper: Paper,
+    #[serde(default)]
+    black_and_white: bool,
+    #[serde(default)]
+    removal_apart: bool,
+    issue_date: Option<String>,
+    #[serde(default)]
+    title_block: TitleBlock,
+    #[serde(default)]
+    notes: Vec<Note>,
+    save_as: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct TitleBlock {
+    name: Option<String>,
+    address: Option<String>,
+    client: Option<String>,
+    architect: Option<String>,
+    number: Option<String>,
+    status: Option<String>,
+    revision: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    group: GroupId,
+    text: String,
+}
+
+fn drawings(folder: &Folder, asked: &Draw) -> Result<Value, String> {
+    let from = folder.find(&asked.file)?;
+    let to = asked.save_as.as_deref();
+    let to = to.map(|name| beside(&from, name, "pdf")).transpose()?;
+    let issued = asked.issue_date.as_deref().map(|day| {
+        parse_date(day).ok_or_else(|| format!("issueDate is a day as YYYY-MM-DD, not {day:?}"))
+    });
+    let issued = issued.transpose()?.unwrap_or_else(today);
+    let (mut session, _) = open(&from, None)?;
+
+    let mut info = session.engine().scene().info().clone();
+    let block = &asked.title_block;
+    for (own, given) in [
+        (&mut info.name, &block.name),
+        (&mut info.address, &block.address),
+        (&mut info.client, &block.client),
+        (&mut info.architect, &block.architect),
+        (&mut info.number, &block.number),
+        (&mut info.status, &block.status),
+        (&mut info.revision, &block.revision),
+    ] {
+        if let Some(given) = given {
+            own.clone_from(given);
+        }
+    }
+    let changed = session.set_project_info(info);
+    changed.map_err(|e| e.to_string())?;
+    for Note { group, text } in &asked.notes {
+        if session.engine().scene().group(*group).is_none() {
+            return Err(format!("there is no group with id {}", group.0));
+        }
+        let noted = session.set_group_note(*group, text);
+        noted.map_err(|e| e.to_string())?;
+    }
+
+    let set = session.drawings(Options {
+        paper: asked.paper,
+        split: asked.sheet_per,
+        removal_apart: asked.removal_apart,
+        mono: asked.black_and_white,
+        issued: Some(issued),
+    });
+    if set.sheets().is_empty() {
+        return Err(set.checks().join(" "));
+    }
+    if let Some(to) = &to {
+        create(to, &set.pdf())?;
+    }
+    let sheets: Vec<Value> = (0..set.sheets().len()).map(|i| sheet(&set, i)).collect();
+    Ok(json!({"sheets": sheets, "checks": set.checks(), "saved": asked.save_as}))
+}
+
+/// What a sheet says, for an agent that can't see it.
+fn sheet(set: &Drawings, index: usize) -> Value {
+    let sheet = &set.sheets()[index];
+    let mut row = json!({"number": sheet.number, "title": sheet.title});
+    let Some(i) = sheet.step() else { return row };
+    let step = &set.steps()[i];
+    row["group"] = json!(step.group);
+    row["first"] = json!(date(step.from));
+    row["last"] = json!(date(step.to));
+    let money = |(amount, currency): (f64, String)| json!({"amount": amount, "currency": currency});
+    row["cost"] = set.cost_on(index).map_or(Value::Null, money);
+    let changes = set.work_on(index).into_iter().map(|r| {
+        let quantity = r
+            .quantity
+            .map(|(n, unit)| json!({"amount": n, "unit": unit}));
+        json!({
+            "change": r.part.label(),
+            "type": r.kind.label(),
+            "material": r.material,
+            "count": r.count,
+            "quantity": quantity,
+        })
+    });
+    row["changes"] = changes.collect();
+    let left_out = set.left_out(index);
+    if !left_out.is_empty() {
+        row["floorsWithoutPlan"] = json!(left_out);
+    }
+    row
 }
 
 /// The project in a file, and what became of the parts in it if another tool wrote it. Those
@@ -420,8 +633,8 @@ fn today() -> Timestamp {
     Timestamp(now - now % DAY)
 }
 
-/// The file `name` in the same folder as `from`.
-fn beside(from: &Path, name: &str) -> Result<PathBuf, String> {
+/// The file `name` in the same folder as `from`, if it ends in `kind`.
+fn beside(from: &Path, name: &str, kind: &str) -> Result<PathBuf, String> {
     let mut parts = Path::new(name).components();
     // A colon would write into another file on Windows.
     let plain = matches!(
@@ -429,8 +642,10 @@ fn beside(from: &Path, name: &str) -> Result<PathBuf, String> {
         (Some(Component::Normal(_)), None)
     ) && !name.contains([':', '/', '\\']);
     let to = from.with_file_name(name);
-    if !plain || to.extension().is_none_or(|e| e != "json") {
-        return Err("saveAs is the name of a .json file, with no folder".into());
+    if !plain || to.extension().is_none_or(|e| e != kind) {
+        return Err(format!(
+            "saveAs is the name of a .{kind} file, with no folder"
+        ));
     }
     Ok(to)
 }
@@ -444,7 +659,7 @@ fn create(path: &Path, bytes: &[u8]) -> Result<(), String> {
         _ => format!("can't save it: {e}"),
     })?;
     file.write_all(bytes).map_err(|e| {
-        // Half a project is no use to anyone.
+        // Half a file is no use to anyone.
         let _ = std::fs::remove_file(path);
         format!("can't save it: {e}")
     })

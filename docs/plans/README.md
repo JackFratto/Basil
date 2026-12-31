@@ -29,6 +29,8 @@ that gets an answer. `cargo xtask docs-check` checks that every plan has a statu
   building in its context (approved; implemented, awaiting review)
 - [Agent command surface](active/agent-command-surface.md): an agent works on the project you have
   open, over MCP (approved)
+- [Phase drawings](active/phase-drawings.md): a set of sheets made from the model and its dates, as
+  PDF, DXF and quantities, in the viewer and for agents (approved; implemented, awaiting review)
 - [Dynamic panels](active/dynamic-panels.md): windows as slots that can show any panel, swapped
   from the header's icon, with sticky collapse and expand buttons (approved; implemented,
   awaiting review)

@@ -125,7 +125,7 @@ index: number, runs: Array<Run>,
  */
 edges?: Outlines, };
 
-export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "restoreEntities", entities: Array<Entity>, missing: Array<EntityId>, groups?: Array<Group>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "setRoute", id: EntityId, route: Route | null, } | { "type": "setConnectionTolerance", metres: number, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "linkGroups", from: GroupId, to: GroupId, lag?: number, } | { "type": "unlinkGroups", from: GroupId, to: GroupId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
+export type Command = { "type": "camera", command: CameraCommand, } | { "type": "setTime", time: Timestamp, } | { "type": "setViewport", width: number, height: number, } | { "type": "frameAll" } | { "type": "frameBounds", bounds: Aabb, } | { "type": "setInsets", insets: Insets, } | { "type": "setTerrain", terrain: Terrain | null, } | { "type": "editVoxels", columns: Array<ColumnEdit>, materials?: Array<Material>, } | { "type": "upsertEntities", entities: Array<Entity>, } | { "type": "restoreEntities", entities: Array<Entity>, missing: Array<EntityId>, groups?: Array<Group>, } | { "type": "removeEntities", ids: Array<EntityId>, } | { "type": "clearScene" } | { "type": "updateEntity", id: EntityId, patch: EntityPatch, } | { "type": "setRoute", id: EntityId, route: Route | null, } | { "type": "setConnectionTolerance", metres: number, } | { "type": "setProjectInfo", info: ProjectInfo, } | { "type": "link", from: EntityId, to: EntityId, lag?: number, } | { "type": "unlink", from: EntityId, to: EntityId, } | { "type": "linkGroups", from: GroupId, to: GroupId, lag?: number, } | { "type": "unlinkGroups", from: GroupId, to: GroupId, } | { "type": "upsertGroups", groups: Array<Group>, } | { "type": "setGroups", groups: Array<Group>, } | { "type": "upsertSystems", systems: Array<System>, } | { "type": "setSystems", systems: Array<System>, } | { "type": "removeGroups", ids: Array<GroupId>, } | { "type": "setHidden", ids: Array<EntityId>, hidden: boolean, } | { "type": "showAll" } | { "type": "setGroup", ids: Array<EntityId>, group?: GroupId, } | { "type": "setPose", id: EntityId, pose: Pose, } | { "type": "setPoses", poses: Array<EntityPose>, } | { "type": "moveEntities", ids: Array<EntityId>, delta: [number, number, number], } | { "type": "rotateEntities", ids: Array<EntityId>, axis: [number, number, number], angle: number, pivot: [number, number, number], } | { "type": "scaleEntities", ids: Array<EntityId>, factors: [number, number, number], };
 
 export type DragMode = "look" | "orbit" | "pan";
 
@@ -184,7 +184,7 @@ properties?: { [key in string]: PropertyValue | null }, };
 
 export type EntityPose = { id: EntityId, pose: Pose, };
 
-export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "entitiesMoved", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, } | { "type": "terrainChanged", present: boolean, } | { "type": "voxelsChanged", region: [number, number, number, number], } | { "type": "connectionToleranceChanged", metres: number, };
+export type Event = { "type": "cameraChanged", observation: CameraObservation, } | { "type": "timeChanged", time: Timestamp, } | { "type": "viewportChanged", viewport: Viewport, } | { "type": "sceneChanged", count: number, } | { "type": "entitiesChanged", ids: Array<EntityId>, } | { "type": "entitiesMoved", ids: Array<EntityId>, } | { "type": "systemsChanged", count: number, } | { "type": "groupsChanged", count: number, } | { "type": "visibilityChanged", hidden: Array<EntityId>, } | { "type": "terrainChanged", present: boolean, } | { "type": "voxelsChanged", region: [number, number, number, number], } | { "type": "connectionToleranceChanged", metres: number, } | { "type": "projectInfoChanged" };
 
 export type Geometry = { "type": "box", size: [number, number, number], } | { "type": "mesh" } & Mesh;
 
@@ -199,7 +199,11 @@ elevation?: number,
 /**
  * Install logic: the groups this one installs after.
  */
-predecessors?: Array<GroupLink>, };
+predecessors?: Array<GroupLink>, 
+/**
+ * What to say about it on its phase drawing, such as what stays open meanwhile.
+ */
+note?: string, };
 
 export type GroupId = number;
 
@@ -345,6 +349,20 @@ export type GroupLink = { id: GroupId,
  * Seconds, ≥ 0.
  */
 lag: number, };
+
+export type ProjectInfo = { name: string, address: string, client: string, 
+/**
+ * The practice the drawings are from.
+ */
+architect: string, 
+/**
+ * The practice's own number for the project.
+ */
+number: string, 
+/**
+ * What the drawings are for (`"For planning"`).
+ */
+status: string, revision: string, };
 
 export type Projection = { "type": "perspective" } | { "type": "parallel", height: number, };
 

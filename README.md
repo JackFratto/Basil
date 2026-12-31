@@ -122,6 +122,13 @@ most other tools can export. The building becomes a project of its own: walls, d
 and the rest as elements, grouped by site, building and storey, with their materials and
 properties. **Save** then writes a Basil project, not an IFC file.
 
+In a renovation, elements the architect marked as existing have no install date, and those marked
+to be demolished come out on the first day. Basil reads the standard's `Status` (as in
+`Pset_WallCommon`), ArchiCAD's `Renovation Status`, and Revit's `Phase Created` and
+`Phase Demolished`, which Revit writes when you export its property sets. A Revit phase counts as
+existing when its name starts with "Existing"; what a file has under another name comes in as new.
+Revit leaves out what is demolished in the phase you export.
+
 **Import…** adds an IFC file to the project you have open, in a group named after the file.
 One undo takes it out again.
 
@@ -196,6 +203,30 @@ move a bend and accept once. **Back** leaves the original suggestion available.
 arrives, **Ask again** requests another for that break. Undo restores the previous
 route. Disconnect before handing the viewer to another person.
 
+### Make phase drawings
+
+**Drawings** in the toolbar turns the project and its dates into a set of sheets: a cover with the
+program, a storyboard with every phase in 3D, and a sheet for each phase with its plans to scale.
+Nothing has to be drawn. Try it on **File › New from sample › Clinic renovation in phases**, or open
+[`?sample=clinic`](http://localhost:5173/?sample=clinic).
+
+- **What is what** follows from the dates. An element with no start date is existing. One that goes
+  in and stays is new. One that comes out is removed, or temporary if it also went in. Each has its
+  own line and hatch as well as a color, so a black and white print still reads.
+- **A sheet for each** phase, month or week. Months and weeks suit phases that overlap.
+- **Removal** can have sheets of its own, as demolition plans usually do. A phase that takes out and
+  puts in then has two: P-102A for what comes out and P-102B for the new work.
+- **Notes** on a phase are written on its sheet. An element's **Note**, in **Properties**, becomes a
+  numbered keynote on the plan. Both are part of the project, with undo, and so is the title block.
+- **Before you send them** lists what to look at: phases that overlap, new work that goes in before
+  what stands in its place comes out, temporary work that never does, work with no price.
+- **Paper** is A3, A2, A1, 11 × 17 or 24 × 36 in. The US sizes are in feet and inches.
+- **Download PDF** has the whole set. **DXF** has one sheet's plans at the model's coordinates in
+  meters, a layer for each type and status, to lay under your own drawing. **Quantities** is a
+  table of what goes in and comes out in each phase.
+
+The drawings show what the model has. They don't check a building code or an escape route.
+
 ### Let your agent work on a building
 
 Claude Code, Codex and other agents that speak [MCP](https://modelcontextprotocol.io) can read the
@@ -225,6 +256,10 @@ at `http://localhost:5173`, say where it is with `--origin`.
 read an IFC file or a saved project, try a sequence, and save it as a new project beside the
 original. It can't change a file that exists or reach outside the folder. Open the new project
 with **File** to check it.
+
+It can make the phase drawings too: "Draw the phases of plan.json on 11 × 17 as a PDF". It gets back
+what is on each sheet and what to check, so it can answer "what goes in during phase 2, and what does
+it cost?" without a file.
 
 **Names in a model are someone else's text**, and could hold instructions meant for your agent.
 Basil tells it to treat them as data, but its own permissions are what protect your computer. Don't
@@ -464,7 +499,7 @@ invariants), so imports, scripts and plugins can't break it either.
 press **Sequence**: its groups install one after another, lowest first, a day apart unless you
 type another number. That is one link per pair of neighboring groups, whatever they hold
 ([ADR 0015](docs/decisions/0015-link-groups.md)), and one undo takes it back. Elements with no
-install date are already there, and stay so. A group's
+install date are already there, and stay so or come out with the work around them. A group's
 **After** list shows its links, with a lag you can edit. In the sequence editor a linked group
 has a bar, from its first install to its last: drag its ● onto another bar to link them, and
 click its arrow to close it or show what is in it. Projects of more than 200 elements open
@@ -673,7 +708,7 @@ crates/basil-sample          the demo project: nested groups, install logic, sch
 crates/basil-web             WebViewer: a Session on a canvas + DOM input + resize + on-demand rAF loop (web-sys)
 crates/basil-wasm            generated JS bindings (BasilEngine, Viewer) + types.d.ts + in-browser tests
 apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline, IFC worker + WebDriver tests
-apps/cli                     `basil mcp`: read the open project, read and sequence model files, for coding agents
+apps/cli                     `basil mcp`: read and change the open project; read, sequence and draw model files, for coding agents
 apps/desktop                 native demo (gpui, macOS; spike): the same Session with the viewport embedded
 xtask                        cargo xtask: setup, hooks, lint, docs-check, precommit, agent-hook, dev, desktop,
                              build, package, test, ci, bless

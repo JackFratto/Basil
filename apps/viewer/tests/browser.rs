@@ -24,6 +24,8 @@ use thirtyfour::common::command::{Actions, Command};
 use thirtyfour::manager::{BrowserKind, WebDriverManager};
 use thirtyfour::prelude::*;
 
+#[path = "browser/drawings.rs"]
+mod drawings;
 #[path = "browser/files.rs"]
 mod files;
 #[path = "browser/import.rs"]

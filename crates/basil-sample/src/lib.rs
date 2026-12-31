@@ -1,13 +1,18 @@
-//! Two 4D samples on a gently rolling site: the default three-storey frame
-//! ([`reference_project`]) and a counter with two service connections ([`cafe_project`]).
+//! Three 4D samples on a gently rolling site: the default three-storey frame
+//! ([`reference_project`]), a counter with two service connections ([`cafe_project`]) and a
+//! renovation in phases ([`clinic_project`]).
+
+mod clinic;
+
+pub use clinic::clinic_project;
 
 use basil_core::props::systems::{
     ARCHITECTURAL, COLD_WATER, ELECTRICAL, HOT_WATER, HVAC, STRUCTURAL, TEMPORARY, WASTE,
 };
 use basil_core::props::types;
 use basil_core::{
-    Appearance, Attachment, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, PropertyValue,
-    Route, RouteEnd, Terrain, Timestamp, props,
+    Appearance, Attachment, Entity, EntityId, Group, GroupId, Lifespan, Predecessor, ProjectInfo,
+    PropertyValue, Route, RouteEnd, Terrain, Timestamp, props,
 };
 use glam::DVec3;
 use std::collections::BTreeMap;
@@ -113,6 +118,8 @@ impl Spec {
 
 /// The sample project: groups, then entities that reference them, and the site they stand on.
 pub struct Project {
+    /// What goes in the title block of its drawings.
+    pub info: ProjectInfo,
     pub groups: Vec<Group>,
     pub entities: Vec<Entity>,
     pub terrain: Terrain,
@@ -138,6 +145,7 @@ impl Builder {
             parent,
             elevation: None,
             predecessors: vec![],
+            note: String::new(),
         });
         id
     }
@@ -185,6 +193,13 @@ impl Builder {
                 id: *p,
                 lag: NEXT_DAY,
             }));
+    }
+}
+
+fn named(name: &str) -> ProjectInfo {
+    ProjectInfo {
+        name: name.into(),
+        ..ProjectInfo::default()
     }
 }
 
@@ -626,6 +641,7 @@ pub fn reference_project(offset: DVec3) -> Project {
     b.after(lobby, &[first_office_partition]);
     let terrain = site_around(&b.out).translated(offset);
     Project {
+        info: named("Three-storey building"),
         groups: b.groups,
         entities: b.out,
         terrain,
@@ -836,6 +852,7 @@ pub fn cafe_project(offset: DVec3) -> Project {
     }
 
     Project {
+        info: named("Café"),
         groups: b.groups,
         entities: b.out,
         terrain: reference_terrain(offset),

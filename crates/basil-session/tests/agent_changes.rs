@@ -37,6 +37,7 @@ fn house() -> Session {
         parent: None,
         elevation: Some(elevation),
         predecessors: vec![],
+        note: String::new(),
     };
     let wall = |id, group, z| Entity {
         group: Some(GroupId(group)),

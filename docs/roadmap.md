@@ -30,7 +30,8 @@ Demonstrate each of these on a real project:
 3. **Place.** The model sits on terrain from survey data, at its true coordinates, with the
    precision CAM-017 and REN-003 already guarantee, lit by the sun for that place and date.
 4. **Phase.** A team member groups the model by storey, type or system and sequences it, in
-   minutes and with undo, and the schedule logic holds (SCH-001 to SCH-005).
+   minutes and with undo, and the schedule logic holds (SCH-001 to SCH-005). The phases print as
+   drawings to scale (DRW-001 to DRW-003).
 5. **Delegate.** An MCP client does step 4 through the same commands, and undo reverts what it
    did.
 6. **Revise.** A revised IFC re-imports. For elements whose GlobalId is unchanged, groups and
@@ -43,7 +44,8 @@ collaborator brings their own optional agent. A shared agent is outside the MVP.
 
 Checking whether a known connection has broken is separate from finding arbitrary
 collisions between solids. The team can inspect fit visually.
-1.0 excludes automated clash detection, engineering calculations, construction documents, full CPM
+1.0 excludes automated clash detection, engineering calculations, construction documents (phase
+drawings can go in them, but details and door schedules stay in the architect's own tool), full CPM
 (start-to-start links, calendars, resources), P6 or MS Project import, permit and code checks,
 real-time co-editing, and point clouds.
 
@@ -78,7 +80,7 @@ the task-level path to 1.0, are in the [backlog](backlog/README.md#the-path-to-1
 | [SAVE](backlog/save.md) Projects that persist | Work that survives a reload | 2 | Autosave to browser storage |
 | [IFC](backlog/ifc.md) Open the project model | Their own building | 1, 6 | A file's building parts become elements, with their shapes, storeys and properties. The viewer opens or imports one. Next, keep where it is on the map, and take in a revision |
 | [SITE](backlog/site.md) Put it on its site | The building on its land | 3 | Store the project's location, then light it with the real sun. Terrain waits on the first input (the [terrain plan](plans/active/terrain-and-survey.md)) |
-| [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Groups are sequenced lowest first, regrouped by type, system or storey, and colored by phase. Next, watch architects do it on their own models (USR-04) |
+| [PHASE](backlog/phase.md) Phase it | A sequence in minutes | 4 | Groups are sequenced lowest first, regrouped by type, system or storey, colored by phase, and issued as phase drawings. Next, show the drawings to architects (PHASE-13) and watch architects do it on their own models (USR-04) |
 | [AGENT](backlog/agent.md) Let a model do the work | Describe it; a model does it | 5 | An agent can look at the open project and propose changes to it. Next, plan how to measure it on real buildings (AGENT-08), the last step of the [approved plan](plans/active/agent-command-surface.md) |
 | [SHARE](backlog/share.md) Share a live link | A link instead of a video | 7 | Read-only mode, and touch input |
 

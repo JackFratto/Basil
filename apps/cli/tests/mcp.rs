@@ -174,6 +174,59 @@ fn an_agent_sequences_a_building_as_a_person_would() {
 }
 
 #[test]
+fn an_agent_draws_the_phases_of_a_building() {
+    let mut server = Server::start("drawings");
+    let sequenced = json!({"file": "house.ifc", "startDate": "2027-03-01", "saveAs": "plan.json"});
+    server.call("sequence", &sequenced).unwrap();
+    let outline = server
+        .call("outline", &json!({"file": "plan.json"}))
+        .unwrap();
+    let groups = outline["groups"].as_array().unwrap();
+    let upper = groups.iter().find(|g| g["name"] == "Upper").unwrap();
+
+    let mut asked = json!({
+        "file": "plan.json", "paper": "tabloid", "issueDate": "2027-02-01",
+        "titleBlock": {"name": "Two storeys"},
+        "notes": [{"group": upper["id"], "text": "Lift the wall in from the north."}],
+    });
+    let tried = server.call("drawings", &asked).unwrap();
+    assert_eq!(
+        server.files(),
+        ["house.ifc", "plan.json"],
+        "nothing is written"
+    );
+    let titles = tried["sheets"].as_array().unwrap().iter();
+    let titles: Vec<_> = titles.map(|s| s["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Program", "Storyboard", "Ground", "Upper"]);
+    let last = &tried["sheets"][3];
+    assert_eq!(
+        (&last["first"], &last["group"]),
+        (&json!("2027-03-02"), &upper["id"])
+    );
+    assert_eq!(last["changes"][0]["type"], "Wall");
+    assert_eq!(last["changes"][0]["count"], 1);
+    assert_eq!(tried["checks"], json!([]));
+
+    asked["saveAs"] = json!("phases.pdf");
+    server.call("drawings", &asked).unwrap();
+    let pdf = std::fs::read(server.folder.join("phases.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    let again = server.call("drawings", &asked).unwrap_err();
+    assert!(again.contains("exists"), "{again}");
+    for name in ["phases.json", "../phases2.pdf", "phases2.pdf:x.pdf"] {
+        asked["saveAs"] = json!(name);
+        assert!(server.call("drawings", &asked).is_err(), "{name}");
+    }
+    let plan = std::fs::read(server.folder.join("plan.json")).unwrap();
+    let kept = project::load(&plan).unwrap();
+    assert_eq!(
+        kept.engine().scene().info().name,
+        "",
+        "the project stays as it was"
+    );
+}
+
+#[test]
 fn what_an_agent_may_not_do_changes_nothing() {
     let mut server = Server::start("refused");
     let mut refused = |arguments: Value, why: &str| {
@@ -243,7 +296,10 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     let tools = server.ask("tools/list", &now);
     let tools = tools["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["outline", "find", "sequence", "change", "undo"]);
+    assert_eq!(
+        names,
+        ["outline", "find", "sequence", "drawings", "change", "undo"]
+    );
 
     // Earlier ones open with a handshake.
     for (asked, given) in [("2025-06-18", "2025-06-18"), ("1999-01-01", "2025-11-25")] {
@@ -256,7 +312,7 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     server.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     server.send("");
     let tools = server.ask("tools/list", &json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
 
     let code = |reply: &Value| reply["error"]["code"].as_i64();
     let later = json!({"_meta": {VERSION: "2099-01-01"}});

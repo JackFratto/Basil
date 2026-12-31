@@ -558,6 +558,7 @@ mod tests {
             parent: parent.map(GroupId),
             elevation: None,
             predecessors: vec![],
+            note: String::new(),
         };
         let e = |id, name: &str, day: i64, group: Option<u32>| Entity {
             lifespan: Lifespan::from(Timestamp(day * 86_400)),

@@ -561,6 +561,27 @@ pub const INVARIANTS: &[Invariant] = &[
         "Saving a project and opening the file gives back every element, group, system, date and link, the terrain and the connection tolerance, exactly.",
         "A file is the only copy of someone's work. Anything it drops or rounds is lost for good."
     ),
+    inv!(
+        "DRW-001",
+        Session,
+        "drw_001_every_change_is_on_its_sheet_once",
+        "In a set of phase drawings, every element that goes in or comes out does so on exactly one sheet, whether the sheets follow phases, months or weeks. That sheet counts it in its quantities and shows it on a plan, unless the element is hidden or the sheet names the floors it had no room for.",
+        "A builder prices and plans from the sheet of a phase. Work that is missing from it, or on two of them, is found on site."
+    ),
+    inv!(
+        "DRW-002",
+        Session,
+        "drw_002_plans_are_to_scale_and_dxf_keeps_the_model_coordinates",
+        "A plan measures what the model measures at the scale written on its sheet, on every paper size, and its DXF has every point at the model's own coordinates in meters, at survey offsets too.",
+        "People put a scale ruler on a plan and lay a DXF over their own. Both must agree with the model to be worth anything."
+    ),
+    inv!(
+        "DRW-003",
+        Session,
+        "drw_003_drawing_changes_nothing",
+        "Making the drawings, in any format, changes nothing in the project: not its elements, dates, links or notes, nor what is hidden, selected or undoable. The same project gives the same files.",
+        "Drawings are a view of the model. If making them could change it, nobody could trust the next set."
+    ),
 ];
 
 /// Render the registry as the Markdown document checked in at `docs/invariants.md`.

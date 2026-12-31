@@ -14,7 +14,7 @@ use glam::{DMat3, DMat4, DQuat};
 use ifc_lite_core::{DecodedEntity, EntityDecoder, is_subtype_of_for_schema};
 use ifc_lite_geometry::placement::{chain, resolve_chain_relative};
 use ifc_lite_geometry::{BoolFailureReason, GeometryRouter, SubMesh, void_index_from_content};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Vertices are rounded to this many per meter (0.01 mm). It takes out the rounding that comes
@@ -41,8 +41,81 @@ const NOT_PARTS: &[&str] = &[
     "IfcStructuralItem",
 ];
 
+/// What a renovation does with an element, where its file says so.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    New,
+    Existing,
+    Demolish,
+    Temporary,
+}
+
+impl Status {
+    /// From the property the standard has for it (`Status` in `Pset_WallCommon` and the like), or
+    /// else the one an `ArchiCAD` export has, or else Revit's phases.
+    fn of(properties: &BTreeMap<String, PropertyValue>) -> Self {
+        let named = |found: fn(&str, &str) -> bool| {
+            properties.iter().find_map(|(key, value)| {
+                let (set, name) = key.split_once('.')?;
+                match value {
+                    PropertyValue::Text { value } if found(set, name) => Self::parse(value),
+                    _ => None,
+                }
+            })
+        };
+        named(|set, name| name == "Status" && set.starts_with("Pset_") && set.ends_with("Common"))
+            .or_else(|| named(|_, name| name == "Renovation Status"))
+            .unwrap_or_else(|| Self::of_phases(properties))
+    }
+
+    /// From the phases a Revit export has an element go in and come out in. A project names its
+    /// own, so one counts as what is there already when its first word is Revit's: "Existing".
+    fn of_phases(properties: &BTreeMap<String, PropertyValue>) -> Self {
+        let phase = |key: &str| match properties.get(key) {
+            Some(PropertyValue::Text { value }) => {
+                Some(value.trim().to_lowercase()).filter(|v| !v.is_empty() && v != "none")
+            }
+            _ => None,
+        };
+        let created = phase("Phasing.Phase Created");
+        let existing = created
+            .as_ref()
+            .map(|name| name.split_whitespace().next() == Some("existing"));
+        match (existing, phase("Phasing.Phase Demolished").is_some()) {
+            (Some(true), false) => Status::Existing,
+            (Some(true) | None, true) => Status::Demolish,
+            (Some(false), true) => Status::Temporary,
+            (Some(false) | None, false) => Status::New,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_lowercase();
+        Some(match value.as_str() {
+            "new" => Status::New,
+            "existing" => Status::Existing,
+            "temporary" => Status::Temporary,
+            "demolish" | "demolished" | "to be demolished" => Status::Demolish,
+            _ => return None,
+        })
+    }
+
+    /// Its dates, when the work is on `day`.
+    fn lifespan(self, day: Timestamp) -> Lifespan {
+        match self {
+            Status::New | Status::Temporary => Lifespan::from(day),
+            Status::Existing => Lifespan::default(),
+            Status::Demolish => Lifespan {
+                start: None,
+                end: Some(day),
+            },
+        }
+    }
+}
+
 /// Reads a file's building parts as elements, all installed at `installed`, with no links between
-/// them. Its sites, buildings and storeys become groups. The same bytes always give the same
+/// them. What the file calls existing has no date, and what it calls demolished comes out then.
+/// Its sites, buildings and storeys become groups. The same bytes always give the same
 /// result.
 ///
 /// # Errors
@@ -123,10 +196,17 @@ pub fn import_with_progress(
         if let Some(storey) = group.and_then(|g| storey(&tree, g)) {
             own.insert(props::STOREY.into(), PropertyValue::text(storey));
         }
+        let status = Status::of(&own);
+        if status == Status::Temporary {
+            own.insert(
+                props::SYSTEM.into(),
+                PropertyValue::text(props::systems::TEMPORARY),
+            );
+        }
         let mut entity = Entity::boxed(id.0, name, part.origin, part.mesh.size(), NO_COLOR);
         entity.geometry = Geometry::Mesh(part.mesh);
         entity.rotation = part.rotation;
-        entity.lifespan = Lifespan::from(installed);
+        entity.lifespan = status.lifespan(installed);
         entity.properties = own.into();
         entity.group = group.map(group_id);
         if let Some(Color { rgb, opacity }) = part.color {
@@ -178,6 +258,7 @@ fn groups(tree: &SpatialStructure) -> Vec<Group> {
             parent: group.parent.map(group_id),
             elevation: group.elevation_m,
             predecessors: vec![],
+            note: String::new(),
         })
         .collect()
 }

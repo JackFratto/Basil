@@ -23,7 +23,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
     DragEvent, Element, FocusEvent, HtmlButtonElement, HtmlElement, HtmlInputElement,
-    HtmlSelectElement, IdleDeadline,
+    HtmlSelectElement, HtmlTextAreaElement, IdleDeadline,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -310,6 +310,8 @@ fn value_of(e: &Element) -> String {
         i.value()
     } else if let Some(s) = e.dyn_ref::<HtmlSelectElement>() {
         s.value()
+    } else if let Some(t) = e.dyn_ref::<HtmlTextAreaElement>() {
+        t.value()
     } else {
         String::new()
     }
@@ -897,7 +899,8 @@ impl Panel {
         let typed = kind != Kind::Generic;
         for key in keys
             .into_iter()
-            .filter(|k| *k != props::SYSTEM && !(typed && *k == props::TYPE))
+            .filter(|k| *k != props::SYSTEM && *k != props::NOTE)
+            .filter(|k| !(typed && *k == props::TYPE))
         {
             let value = &e.properties[key];
             let remove = with(
@@ -949,6 +952,17 @@ impl Panel {
             refs.push(&remove);
             let _ = body.append_child(&field(&describe::label(key), &refs));
         }
+        let note = with(
+            create("input", "", ""),
+            &[
+                ("data-field", "note"),
+                ("type", "text"),
+                ("maxlength", "500"),
+                ("value", e.text(props::NOTE).unwrap_or_default()),
+                ("placeholder", "Numbered on the phase drawings"),
+            ],
+        );
+        let _ = body.append_child(&field("Note", &[&note]));
         let new_key = with(
             create("input", "", ""),
             &[
@@ -1076,6 +1090,15 @@ impl Panel {
             }
         }
         let _ = preds.append_child(&add);
+        let note = with(
+            create("textarea", "", &group.note),
+            &[
+                ("data-field", "group-note"),
+                ("rows", "2"),
+                ("maxlength", "2000"),
+                ("placeholder", "On its sheet in the phase drawings"),
+            ],
+        );
 
         append(
             body,
@@ -1094,6 +1117,7 @@ impl Panel {
                     )],
                 ),
                 &field("After", &[&preds]),
+                &field("Note", &[&note]),
             ],
         );
         if let Some((lag, plan)) = self.plan(g) {
@@ -1376,6 +1400,14 @@ impl Panel {
                 Ok(from) => v.update(|s| s.link(EntityId(from), id)),
                 Err(_) => Ok(()),
             },
+            ("note", Some(id), _) => {
+                let note = value.trim();
+                let note = (!note.is_empty()).then(|| PropertyValue::text(note));
+                patch(EntityPatch {
+                    properties: [(props::NOTE.into(), note)].into(),
+                    ..EntityPatch::default()
+                })(id)
+            }
             ("prop" | "prop-unit", Some(id), _) => match self.property_value(&key) {
                 Some(p) => patch(EntityPatch {
                     properties: [(key, Some(p))].into(),
@@ -1431,6 +1463,7 @@ impl Panel {
             ("group-name", None, Some(g)) if !value.trim().is_empty() => {
                 v.update(|s| s.rename_group(g, value.trim()))
             }
+            ("group-note", None, Some(g)) => v.update(|s| s.set_group_note(g, &value)),
             ("group-parent", None, Some(g)) => {
                 let parent = value.parse().ok().map(GroupId);
                 self.regroup(|s| s.move_group(g, parent))
