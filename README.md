@@ -210,9 +210,15 @@ claude mcp add basil -- /path/to/Basil/target/release/basil mcp /path/to/models
 **The open project.** With the viewer running (`cargo xtask dev`), open **Agent**, enter port 4778
 and press **Connect**. Select something and ask: "What is this, and when does it go in?" or
 "Which pipes lost their connection?" The agent can outline the project and find elements by name,
-type, group or what you selected, with their place, size, dates and properties. It can't change the
-project. It can read all of it until you press **Disconnect**, and what it reads goes to the model
-it uses. A second agent needs a port of its own: add `--port 4779` after `mcp`. If the viewer isn't
+type, group or what you selected, with their place, size, dates and properties. It can read all of
+the project until you press **Disconnect**, and what it reads goes to the model it uses.
+
+Then ask for a change: "Move the counter a metre east" or "Sequence the storeys two days apart".
+The agent can move, turn, resize, add, remove and reschedule elements, and put groups in order. You see what it
+proposes in the view, with what it would break, cost and delay, and press **Keep** or **Discard**.
+Nothing changes until you keep it, and then it is one undo step, named as the agent's. Tick **Let
+it edit without asking** and its changes go straight in. It can then undo its own last change too,
+but never yours. That permission ends when you disconnect or open another project. A second agent needs a port of its own: add `--port 4779` after `mcp`. If the viewer isn't
 at `http://localhost:5173`, say where it is with `--origin`.
 
 **A file.** Ask: "Sequence house.ifc storey by storey from March 1, two days apart". The agent can

@@ -146,7 +146,8 @@ impl Link {
         }
         Err(if state.viewer == viewer {
             format!(
-                "Basil didn't answer within {} seconds. Ask the person to bring its tab to the \
+                "Basil didn't answer within {} seconds. A change may still have been made: outline \
+                 says so in yourLastChange. Ask the person to bring its tab to the \
                  front, then try again. If that doesn't help, they can press Agent, Disconnect \
                  and Connect, with port {port}",
                 self.patience.answer.as_secs()

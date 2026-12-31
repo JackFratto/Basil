@@ -1,4 +1,4 @@
-//! An agent reads the open project through the real `basil mcp`.
+//! An agent reads and changes the open project through the real `basil mcp`.
 use super::*;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -135,4 +135,74 @@ async fn an_agent_reads_the_open_project_as_it_would_its_file() {
     other
         .await_text("agent-status", "Your agent has stopped")
         .await;
+}
+
+fn slide(x: f64) -> Value {
+    json!({
+        "title": "Move counter",
+        "steps": [{"type": "move", "entities": [7, 8, 9], "delta": [x, 0, 0]}],
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "browser e2e: run with cargo xtask test --browser"]
+async fn an_agent_proposes_a_change_and_edits_once_it_may() {
+    let page = open_at("?sample=cafe", "1560,1100").await;
+    let folder = page.save_file().await;
+    let mut mcp = Mcp::start(folder.parent().unwrap());
+    page.click_css("#agent-toggle").await;
+    page.connect_tools(&mcp).await;
+    let before = page.pose("Sink").await.origin.x;
+    let moved = async || page.pose("Sink").await.origin.x - before;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+
+    // A proposal is drawn, and is the person's to keep.
+    let said = mcp.call("change", &slide(1.0)).unwrap();
+    assert_eq!(said["yourLastChange"]["outcome"], "waiting");
+    page.await_text("design-facts", "breaks 2 connections")
+        .await;
+    page.await_text("design-words-asked", "Your agent proposes")
+        .await;
+    assert!(page.hidden("design-form").await);
+    page.click_css("#agent-toggle").await;
+    page.save_screenshot("agent-proposes.png").await;
+    assert!(near(moved().await, 0.0) && page.disabled("undo").await);
+    page.click_css("#design-keep").await;
+    assert!(near(moved().await, 1.0));
+    let found = mcp.call("outline", &json!({})).unwrap();
+    assert_eq!(found["yourLastChange"]["outcome"], "kept");
+    let said = mcp.call("undo", &json!({})).unwrap_err();
+    assert!(said.contains("press Undo"), "{said}");
+    page.click_css("#undo").await;
+    assert!(near(moved().await, 0.0));
+
+    // Allowed to, it edits and takes its edit back.
+    page.click_css("#agent-toggle").await;
+    page.click_css("#agent-edits").await;
+    page.await_text("agent-status", "read and change this project")
+        .await;
+    let said = mcp.call("change", &slide(1.0)).unwrap();
+    assert_eq!(said["yourLastChange"]["outcome"], "kept");
+    assert!(near(moved().await, 1.0) && page.hidden("design").await);
+    mcp.call("undo", &json!({})).unwrap();
+    assert!(near(moved().await, 0.0));
+
+    // Off again for the next connection. A proposal outlasts the agent that made it.
+    page.click_css("#agent-edits").await;
+    mcp.call("change", &slide(1.0)).unwrap();
+    page.click_css("#agent-edits").await;
+    drop(mcp);
+    page.await_text("agent-status", "Your agent has stopped")
+        .await;
+    assert_eq!(
+        page.js("return document.getElementById('agent-edits').checked")
+            .await,
+        json!(false)
+    );
+    assert!(!page.hidden("design").await);
+    page.focus_canvas().await;
+    page.press("k").await;
+    assert!(near(moved().await, 1.0));
+    page.frames(2).await;
+    assert!(page.hidden("design").await);
 }

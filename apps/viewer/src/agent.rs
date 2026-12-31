@@ -1,5 +1,6 @@
 //! A tab-local bridge. An adapter receives only the typed request being made. `basil mcp` instead
-//! gets answers to what its agent asks about the open project, which this tab fetches from it.
+//! gets answers to what its agent asks about the open project, which this tab fetches from it. A
+//! change that agent asks for is a proposal, unless the person lets it edit.
 use crate::ui::{el, report, set_text, target_closest, window};
 use basil_web::{
     Listener, Session, WebViewer,
@@ -122,6 +123,8 @@ impl Bridge {
         let pending = self.port.get().is_some() && !active;
         hidden("agent-setup", active || pending);
         hidden("agent-actions", !active && !pending);
+        hidden("agent-direct", !reading);
+        el::<HtmlInputElement>("agent-edits").set_checked(s.agent_edits());
         let button = el::<HtmlElement>("agent-toggle");
         button.set_class_name(if active { "connected" } else { "" });
         crate::design::sync(&s, self.note.get());
@@ -144,7 +147,12 @@ impl Bridge {
             self.notice.get().into()
         } else if let Some(port) = self.port.get() {
             if reading {
-                format!("Connected on port {port}. Your agent can read this project.")
+                let may = if s.agent_edits() {
+                    "read and change this project. Undo takes its changes back"
+                } else {
+                    "read this project and propose changes to it"
+                };
+                format!("Connected on port {port}. Your agent can {may}.")
             } else if active {
                 format!("Connected on port {port}.")
             } else {
@@ -181,7 +189,7 @@ impl Bridge {
                 break "Another tab connected, or your agent restarted. Press Connect to use this tab.";
             }
             done = match call["tool"].as_str() {
-                Some(tool) => match tools::call(&v.session(), tool, &call["arguments"]) {
+                Some(tool) => match v.update(|s| tools::call(s, tool, &call["arguments"])) {
                     Ok(found) => json!({"id": call["id"], "found": found}),
                     Err(why) => json!({"id": call["id"], "error": why}),
                 },
@@ -189,6 +197,8 @@ impl Bridge {
             };
         };
         self.disconnect();
+        // What it proposed stays for the person to choose, but not what they allowed it.
+        v.update(|s| s.set_agent_edits(false));
         self.notice.set(why);
         self.sync(&v);
     }
@@ -274,6 +284,7 @@ impl Bridge {
                         (hello["version"].as_u64(), hello["tools"].as_u64())
                     {
                         bridge.reader.set(Some(reader));
+                        viewer.update(|s| s.set_agent_edits(false));
                         spawn_local(bridge.clone().read_for_agent(viewer.clone(), port, reader));
                     } else if hello == json!({"version":1}) {
                         viewer.update(|s| s.set_agent_connected(true));
@@ -323,7 +334,7 @@ impl Bridge {
     }
 }
 
-pub fn install(viewer: &WebViewer) -> [Listener; 3] {
+pub fn install(viewer: &WebViewer) -> [Listener; 4] {
     let bridge = Rc::new(Bridge::default());
     let dirty = Rc::new(Cell::new(false));
     // A route tool opening or closing, or asking again. Keep it apart from `dirty`, which clears
@@ -364,7 +375,10 @@ pub fn install(viewer: &WebViewer) -> [Listener; 3] {
         if day.replace(false) && v.session().agent_connected() {
             crate::design::sync(&v.session(), frame.note.get());
         }
-        if !(dirty || retry) || !v.session().agent_connected() {
+        let asked = v.session().agent_connected();
+        // A proposal can outlast its agent.
+        let shown = frame.reader.get().is_some() || !el::<HtmlElement>("design").hidden();
+        if !(dirty || retry) || !(asked || shown) {
             return;
         }
         if dirty {
@@ -372,8 +386,21 @@ pub fn install(viewer: &WebViewer) -> [Listener; 3] {
             frame.note.set("");
         }
         frame.sync(&v);
-        frame.request_repairs(&v);
+        if asked {
+            frame.request_repairs(&v);
+        }
     });
+    let (allow, v) = (bridge.clone(), viewer.clone());
+    let edits = Listener::new(
+        el::<HtmlElement>("agent-edits").as_ref(),
+        "change",
+        None,
+        move |_| {
+            let allowed = el::<HtmlInputElement>("agent-edits").checked();
+            v.update(|s| s.set_agent_edits(allowed));
+            allow.sync(&v);
+        },
+    );
     let (form, v) = (bridge.clone(), viewer.clone());
     let submit = Listener::new(
         el::<HtmlElement>("design-form").as_ref(),
@@ -392,5 +419,5 @@ pub fn install(viewer: &WebViewer) -> [Listener; 3] {
             }
         })
     });
-    [submit, card, bar]
+    [submit, card, bar, edits]
 }

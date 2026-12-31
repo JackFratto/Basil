@@ -1,5 +1,5 @@
-//! Asking the connected agent in words, and choosing between the options it sends back. The
-//! session draws the option on screen in the scene. This card says what each one would do.
+//! Asking the connected agent in words, and choosing between the options it sends back, or keeping
+//! what an agent proposes through its tools. The session draws the option on screen in the scene. This card says what each one would do.
 use crate::ui::{append, create, data_u32, el, html, report, set_pressed, set_text, with};
 use basil_web::{
     Action, Session, WebViewer,
@@ -15,10 +15,11 @@ pub fn sync(s: &Session, note: &str) {
     let round = s.designs();
     let options = round.and_then(Round::options);
     let thinking = round.is_some() && options.is_none();
+    let proposal = round.is_some_and(Round::is_proposal);
     let show = |id: &str, on: bool| el::<HtmlElement>(id).set_hidden(!on);
-    show("design", s.agent_connected());
-    show("design-form", !thinking);
-    show("design-scope", !thinking);
+    show("design", s.agent_connected() || proposal);
+    show("design-form", !thinking && !proposal);
+    show("design-scope", !thinking && !proposal);
     let again = if options.is_some() {
         "Ask again"
     } else {
@@ -27,17 +28,24 @@ pub fn sync(s: &Session, note: &str) {
     set_text("design-ask", again);
     show("design-round", round.is_some());
     set_text("design-note", note);
-    let (change, seen) = s.design_scope();
-    let plural = if change == 1 { "" } else { "s" };
-    set_text(
-        "design-scope",
-        &format!(
-            "{change} part{plural} may change. Asking shares {seen} parts of any date: names, \
-             sizes, positions and dates."
-        ),
-    );
+    if s.agent_connected() {
+        let (change, seen) = s.design_scope();
+        let plural = if change == 1 { "" } else { "s" };
+        set_text(
+            "design-scope",
+            &format!(
+                "{change} part{plural} may change. Asking shares {seen} parts of any date: names, \
+                 sizes, positions and dates."
+            ),
+        );
+    }
     let Some(round) = round else { return };
-    set_text("design-words-asked", &format!("“{}”", round.words()));
+    let asked = if proposal {
+        "Your agent proposes a change. Nothing changes until you keep it.".into()
+    } else {
+        format!("“{}”", round.words())
+    };
+    set_text("design-words-asked", &asked);
     show("design-thinking", thinking);
     let any = options.is_some_and(|o| !o.is_empty());
     show("design-options", any);
@@ -48,11 +56,18 @@ pub fn sync(s: &Session, note: &str) {
     );
     let facts = match (options, round.shown()) {
         (None, _) => String::new(),
+        (Some([]), _) if proposal => {
+            "It no longer fits: something it changes is different now. Ask your agent again.".into()
+        }
         (Some([]), _) => "Those parts have changed since. Ask again for new options.".into(),
         (Some(_), None) => "The layout as it is now.".into(),
-        (Some(options), Some(i)) => options
-            .get(i)
-            .map_or(String::new(), |o| o.effects().describe()),
+        (Some(options), Some(i)) => options.get(i).map_or(String::new(), |o| {
+            let effects = o.effects().describe();
+            match o.detail() {
+                "" => effects,
+                detail => format!("{effects}. {detail}"),
+            }
+        }),
     };
     set_text("design-facts", &facts);
 

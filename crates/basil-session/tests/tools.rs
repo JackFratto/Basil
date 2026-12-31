@@ -23,7 +23,7 @@ fn id_of(s: &Session, name: &str) -> EntityId {
     all.find(|e| e.name == name).unwrap().id
 }
 
-fn find(s: &Session, asked: &Value) -> Value {
+fn find(s: &mut Session, asked: &Value) -> Value {
     tools::call(s, "find", asked).unwrap()
 }
 
@@ -35,7 +35,7 @@ fn names(found: &Value) -> Vec<&str> {
 #[test]
 fn an_outline_says_which_connections_are_broken() {
     let mut s = cafe();
-    let whole = tools::call(&s, "outline", &json!({})).unwrap();
+    let whole = tools::call(&mut s, "outline", &json!({})).unwrap();
     assert_eq!(whole["brokenConnections"], json!([]));
     let sink = s.engine().scene().get(id_of(&s, "Sink")).unwrap().pose();
     let moved = basil_core::Pose {
@@ -44,7 +44,7 @@ fn an_outline_says_which_connections_are_broken() {
     };
     let id = id_of(&s, "Sink");
     s.dispatch(&Command::SetPose { id, pose: moved }).unwrap();
-    let broken = tools::call(&s, "outline", &json!({})).unwrap();
+    let broken = tools::call(&mut s, "outline", &json!({})).unwrap();
     let row = &broken["brokenConnections"][0];
     assert_eq!(row["component"], json!({"id": id, "name": "Sink"}));
     assert!(
@@ -53,9 +53,9 @@ fn an_outline_says_which_connections_are_broken() {
     );
 
     // A saved project says the same.
-    let reopened = project::load(&project::save(&s).unwrap()).unwrap();
+    let mut reopened = project::load(&project::save(&s).unwrap()).unwrap();
     assert_eq!(
-        tools::call(&reopened, "outline", &json!({})).unwrap(),
+        tools::call(&mut reopened, "outline", &json!({})).unwrap(),
         broken
     );
 }
@@ -64,28 +64,31 @@ fn an_outline_says_which_connections_are_broken() {
 fn find_takes_a_name_a_type_a_group_or_the_selection() {
     let mut s = cafe();
     let all = s.engine().scene().entities().len();
-    assert_eq!(find(&s, &json!({}))["matches"], all);
-    assert_eq!(names(&find(&s, &json!({"name": "SINK"}))), ["Sink"]);
+    assert_eq!(find(&mut s, &json!({}))["matches"], all);
+    assert_eq!(names(&find(&mut s, &json!({"name": "SINK"}))), ["Sink"]);
     let sink = id_of(&s, "Sink");
     let group = s.engine().scene().get(sink).unwrap().group.unwrap();
-    let grouped = find(&s, &json!({"group": group}));
+    let grouped = find(&mut s, &json!({"group": group}));
     let members = s.engine().scene().members(group).count();
     assert_eq!(grouped["matches"], members);
     // Every condition has to hold.
-    let both = find(&s, &json!({"group": group, "name": "sink"}));
+    let both = find(&mut s, &json!({"group": group, "name": "sink"}));
     assert_eq!(names(&both), ["Sink"]);
     let kind = both["elements"][0]["type"].clone();
-    let typed = find(&s, &json!({"type": kind.as_str().unwrap().to_lowercase()}));
+    let typed = find(
+        &mut s,
+        &json!({"type": kind.as_str().unwrap().to_lowercase()}),
+    );
     assert!(names(&typed).contains(&"Sink"));
     let rows = typed["elements"].as_array().unwrap();
     assert!(rows.iter().all(|e| e["type"] == kind));
 
-    assert_eq!(find(&s, &json!({"selected": true}))["matches"], 0);
+    assert_eq!(find(&mut s, &json!({"selected": true}))["matches"], 0);
     s.select_many(&[sink], SelectMode::Replace);
-    assert_eq!(names(&find(&s, &json!({"selected": true}))), ["Sink"]);
+    assert_eq!(names(&find(&mut s, &json!({"selected": true}))), ["Sink"]);
     // A selected group is everything in it.
     s.select_group(Some(group));
-    assert_eq!(find(&s, &json!({"selected": true}))["matches"], members);
+    assert_eq!(find(&mut s, &json!({"selected": true}))["matches"], members);
 }
 
 #[test]
@@ -94,7 +97,7 @@ fn an_element_has_its_place_size_dates_and_properties() {
     let id = id_of(&s, "Sink");
     let sink = s.engine().scene().get(id).unwrap().clone();
     let asked = json!({"name": "sink", "properties": true});
-    let found = find(&s, &asked)["elements"][0].take();
+    let found = find(&mut s, &asked)["elements"][0].take();
     assert_eq!(found["id"], json!(id));
     let near = |key: &str, i: usize, want: f64| {
         let got = found[key][i].as_f64().unwrap();
@@ -114,23 +117,23 @@ fn an_element_has_its_place_size_dates_and_properties() {
     );
     // They are long in a real model, so only when asked for.
     assert!(
-        find(&s, &json!({"name": "sink"}))["elements"][0]
+        find(&mut s, &json!({"name": "sink"}))["elements"][0]
             .get("properties")
             .is_none()
     );
     assert!(found.get("hidden").is_none());
     s.set_hidden(&[id], true).unwrap();
-    assert_eq!(find(&s, &asked)["elements"][0]["hidden"], true);
+    assert_eq!(find(&mut s, &asked)["elements"][0]["hidden"], true);
 }
 
 #[test]
 fn find_says_what_it_left_out_and_how_to_get_it() {
-    let s = cafe();
+    let mut s = cafe();
     let all = s.engine().scene().entities().len();
     let mut seen = Vec::new();
     let mut asked = json!({"limit": 3});
     loop {
-        let found = find(&s, &asked);
+        let found = find(&mut s, &asked);
         seen.extend(names(&found).into_iter().map(String::from));
         let Some(more) = found["more"].as_str() else {
             break;
@@ -146,14 +149,14 @@ fn find_says_what_it_left_out_and_how_to_get_it() {
         .map(|e| e.name.clone())
         .collect();
     assert_eq!(seen, every);
-    assert_eq!(names(&find(&s, &json!({"skip": all}))), [""; 0]);
+    assert_eq!(names(&find(&mut s, &json!({"skip": all}))), [""; 0]);
 }
 
 #[test]
 fn a_call_that_cant_work_says_what_would() {
-    let s = cafe();
-    let refused = |tool: &str, asked: &Value, why: &str| {
-        let said = tools::call(&s, tool, asked).unwrap_err();
+    let mut s = cafe();
+    let mut refused = |tool: &str, asked: &Value, why: &str| {
+        let said = tools::call(&mut s, tool, asked).unwrap_err();
         assert!(said.contains(why), "{asked}: {said}");
     };
     // It names the types there are.
@@ -179,7 +182,7 @@ fn long_properties_come_a_part_at_a_time() {
     s.dispatch(&Command::UpsertEntities { entities }).unwrap();
     let mut seen = 0;
     while seen < all {
-        let found = find(&s, &json!({"properties": true, "skip": seen}));
+        let found = find(&mut s, &json!({"properties": true, "skip": seen}));
         assert!(found.to_string().len() < 45_000);
         let got = names(&found).len();
         assert!(got > 0);

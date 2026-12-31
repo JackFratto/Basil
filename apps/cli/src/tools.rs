@@ -1,13 +1,14 @@
 //! What an agent can call. Tools for files open the one they are given each time, and change the
-//! project only through the session's actions, as a person does (ADR 0007). The ones that read
-//! run on the project open in the viewer too, over there ([`crate::link`]).
+//! project only through the session's actions, as a person does (ADR 0007). Without a file they
+//! run on the project open in the viewer, over there ([`crate::link`]).
 
 use crate::link::Link;
 use basil_core::schedule::DAY;
-use basil_core::{GroupId, Scene, Timestamp};
+use basil_core::{GroupId, Timestamp};
+use basil_session::catalog::CATALOG;
 use basil_session::describe::parse_date;
 use basil_session::phase::{SequenceOrder, sequenced};
-use basil_session::tools::{self, FIND_LIMIT, FIND_MOST, holding};
+use basil_session::tools::{self, FIND_LIMIT, FIND_MOST};
 use basil_session::{Action, Kind, Session, import, project};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -51,16 +52,14 @@ impl Folder {
 
 /// The tools, as MCP describes them.
 pub fn list() -> Value {
-    let file = json!({
-        "type": "string",
-        "description": "A building model (.ifc) or Basil project (.json), relative to the folder.",
-    });
     let or_open = json!({
         "type": "string",
         "description": "A building model (.ifc) or Basil project (.json), relative to the folder. \
             Leave it out for the project the person has open in Basil.",
     });
     let types: Vec<&str> = Kind::ALL.iter().map(|k| k.label()).collect();
+    // A change can move and remove things. The person can undo it, but it isn't only additions.
+    let writes = json!({"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false});
     json!([
         {
             "name": "outline",
@@ -125,13 +124,13 @@ pub fn list() -> Value {
             "description": "Install the groups inside a group one after another, such as a \
                 building's storeys from the lowest up: each starts the given days after the last \
                 install in the one before. Its elements keep their spacing, and what is already \
-                there stays. Returns the order and dates. Without saveAs nothing is written, so \
-                try it first. With saveAs the result becomes a new project; the file it came from \
-                never changes.",
+                there stays. Returns the order and dates. On the open project it is proposed, as \
+                by change, which can also date single elements. On a file, without saveAs nothing is written, so try it first. With \
+                saveAs the result becomes a new project; the file it came from never changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "file": file,
+                    "file": or_open,
                     "group": {
                         "type": "integer",
                         "description": "The id, from outline, of the group whose own groups to \
@@ -139,7 +138,7 @@ pub fn list() -> Value {
                     },
                     "startDate": {
                         "type": "string",
-                        "description": "The day an .ifc's first group installs, as YYYY-MM-DD. \
+                        "description": "The day an .ifc file's first group installs, as YYYY-MM-DD. \
                             Give it: the default is today in UTC, which can be a day off where \
                             the person is. A project already has its dates, so leave it out.",
                     },
@@ -156,16 +155,130 @@ pub fn list() -> Value {
                     "saveAs": {
                         "type": "string",
                         "description": "The name of a new .json file, put beside the one it came \
-                            from.",
+                            from. Only with file.",
                     },
                 },
-                "required": ["file"],
                 "additionalProperties": false,
             },
-            "annotations": {
-                "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false,
-            },
+            "annotations": writes,
         },
+        {
+            "name": "change",
+            "title": "Change the open project",
+            "description": "Move, turn, resize, add, remove or reschedule elements in the project the person \
+                has open. It is all or nothing, and one undo step. Basil shows it to the person as \
+                a proposal, and nothing changes until they keep it. If they let you edit directly \
+                it is made at once. The answer says which, and what it would do: connections it \
+                breaks or mends, cost and finish date. Get ids and places from find first. What \
+                stands on an element doesn't follow it, so move that too. Pipes and trays can \
+                only be rescheduled. To try something else, call it again: that replaces a proposal that \
+                still waits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string", "maxLength": 40,
+                        "description": "What it does, for the person and their undo history, such \
+                            as \"Move counter\".",
+                    },
+                    "steps": {
+                        "type": "array", "minItems": 1, "maxItems": 40,
+                        "description": "Done in order.",
+                        "items": {"oneOf": steps()},
+                    },
+                },
+                "required": ["title", "steps"],
+                "additionalProperties": false,
+            },
+            "annotations": writes,
+        },
+        {
+            "name": "undo",
+            "title": "Take back your last change",
+            "description": "Take back your own last change to the open project: withdraw a \
+                proposal that still waits, or undo an edit if the person lets you edit directly. \
+                It never undoes what the person did, and refuses if anything changed since.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": writes,
+        },
+    ])
+}
+
+/// The steps of a change, as JSON Schema.
+fn steps() -> Value {
+    let point = |what: &str| {
+        json!({
+            "type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+            "description": what,
+        })
+    };
+    let entities = json!({
+        "type": "array", "items": {"type": "integer"}, "minItems": 1,
+        "description": "Ids, from find.",
+    });
+    let assets: Vec<&str> = CATALOG.iter().map(|a| a.id).collect();
+    let step = |kind: &str, optional: &[&str], mut fields: Value| {
+        let names = fields.as_object().into_iter().flat_map(|f| f.keys());
+        let needed = names.filter(|name| !optional.contains(&name.as_str()));
+        let needed: Vec<String> = needed.cloned().chain(["type".into()]).collect();
+        fields["type"] = json!({"const": kind});
+        json!({
+            "type": "object", "properties": fields, "required": needed,
+            "additionalProperties": false,
+        })
+    };
+    json!([
+        step(
+            "move",
+            &[],
+            json!({
+                "entities": entities,
+                "delta": point("How far, in meters: east, north, up."),
+            })
+        ),
+        step(
+            "turn",
+            &[],
+            json!({
+                "entities": entities,
+                "degrees": {
+                    "type": "number",
+                    "description": "Counterclockwise seen from above, about the middle of them all.",
+                },
+            })
+        ),
+        step(
+            "resize",
+            &[],
+            json!({
+                "entity": {"type": "integer"},
+                "size": point("Width, depth and height along its own axes, in meters. The center of \
+                    its underside stays."),
+            })
+        ),
+        step(
+            "add",
+            &["turn", "size"],
+            json!({
+                "asset": {"type": "string", "enum": assets, "description": "From Basil's catalog."},
+                "at": point("The center of its underside, in meters, as find gives it."),
+                "turn": {"type": "number", "description": "Degrees counterclockwise from above."},
+                "size": point("Leave it out for the asset's usual size."),
+            })
+        ),
+        step("remove", &[], json!({"entities": entities})),
+        step(
+            "schedule",
+            &[],
+            json!({
+                "entities": entities,
+                "installs": {
+                    "type": "string",
+                    "description": "The day they install, as YYYY-MM-DD. What installs after them is \
+                        pushed later if it must be. Pipes and trays can be scheduled too.",
+                },
+            })
+        ),
     ])
 }
 
@@ -174,7 +287,8 @@ pub fn list() -> Value {
 pub fn call(reach: &Reach, name: &str, arguments: &Value) -> Option<Result<Value, String>> {
     match name {
         "outline" | "find" => Some(look(reach, name, arguments)),
-        "sequence" => Some(parse(arguments).and_then(|asked| sequence(&reach.folder, &asked))),
+        "sequence" => Some(sequence_either(reach, arguments)),
+        "change" | "undo" => Some(reach.link.call(name, &given(arguments))),
         _ => None,
     }
 }
@@ -183,13 +297,36 @@ fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, String> {
     T::deserialize(arguments).map_err(|e| e.to_string())
 }
 
-/// Run a tool that only reads, on the file it names or else on the open project.
-fn look(reach: &Reach, name: &str, arguments: &Value) -> Result<Value, String> {
-    // Some clients send nothing for a tool that needs nothing.
-    let mut arguments = match arguments {
+/// Some clients send nothing for a tool that needs nothing.
+fn given(arguments: &Value) -> Value {
+    match arguments {
         Value::Null => json!({}),
         given => given.clone(),
-    };
+    }
+}
+
+/// Sequence the file it names, or else propose it for the open project.
+fn sequence_either(reach: &Reach, arguments: &Value) -> Result<Value, String> {
+    let mut arguments = given(arguments);
+    if !arguments["file"].is_null() {
+        return sequence(&reach.folder, &parse(&arguments)?);
+    }
+    if let Some(fields) = arguments.as_object_mut() {
+        fields.retain(|_, value| !value.is_null());
+        for only in ["startDate", "saveAs"] {
+            if fields.contains_key(only) {
+                return Err(format!(
+                    "{only} is for a file: name one, or leave out {only} for the open project"
+                ));
+            }
+        }
+    }
+    reach.link.call("sequence", &arguments)
+}
+
+/// Run a tool that only reads, on the file it names or else on the open project.
+fn look(reach: &Reach, name: &str, arguments: &Value) -> Result<Value, String> {
+    let mut arguments = given(arguments);
     let file = arguments.as_object_mut().and_then(|a| a.remove("file"));
     let Some(file) = file.filter(|f| !f.is_null()) else {
         return reach.link.call(name, &arguments);
@@ -198,8 +335,8 @@ fn look(reach: &Reach, name: &str, arguments: &Value) -> Result<Value, String> {
     if arguments["selected"] == true {
         return Err("selected is for the open project: leave out file".into());
     }
-    let (session, notes) = open(&reach.folder.find(file)?, None)?;
-    let mut found = tools::call(&session, name, &arguments)?;
+    let (mut session, notes) = open(&reach.folder.find(file)?, None)?;
+    let mut found = tools::call(&mut session, name, &arguments)?;
     if let Some(notes) = notes.filter(|_| name == "outline") {
         found["import"] = json!(notes);
     }
@@ -244,14 +381,7 @@ fn sequence(folder: &Folder, asked: &Sequence) -> Result<Value, String> {
     };
     session.perform(&action).map_err(|e| e.to_string())?;
 
-    let row = |scene: &Scene, id: &GroupId| {
-        let mut row = holding(scene.members(*id));
-        row["id"] = json!(id);
-        row["name"] = json!(scene.group(*id).map(|g| &g.name));
-        row
-    };
-    let scene = session.engine().scene();
-    let order: Vec<Value> = plan.groups.iter().map(|id| row(scene, id)).collect();
+    let order = tools::stages(session.engine().scene(), &plan.groups);
     if let Some(to) = &to {
         let bytes = project::save(&session).map_err(|e| e.to_string())?;
         create(to, &bytes)?;

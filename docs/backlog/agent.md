@@ -176,22 +176,22 @@ MCP client.
 discards it, or lets the agent edit directly.
 
 **Acceptance criteria**
-- [ ] Nothing in the project or its undo history changes until the person keeps a proposal.
+- [x] Nothing in the project or its undo history changes until the person keeps a proposal.
       Then it is one undo step, named as the agent's
-- [ ] The agent's next answer says whether its proposal was kept, discarded or is still waiting
-- [ ] Direct edits are off at each connection, and no tool can turn them on
-- [ ] `undo` takes back only the agent's own last change, and refuses if something changed since
-- [ ] In a test, sequencing and moving through the tools give the same scene as by hand, and
+- [x] The agent's next answer says whether its proposal was kept, discarded or is still waiting
+- [x] Direct edits are off at each connection, and no tool can turn them on
+- [x] `undo` takes back only the agent's own last change, and refuses if something changed since
+- [x] In a test, sequencing and moving through the tools give the same scene as by hand, and
       undo restores the one before
-- [ ] A refused change (for example a link that would close a cycle, SCH-002) returns the
+- [x] A refused change (for example a link that would close a cycle, SCH-002) returns the
       reason to the agent and changes nothing
-- [ ] Must not: skip the session, or save the open project
+- [x] Must not: skip the session, or save the open project
 
 **Out of scope.** Recording the author in the project file (AGENT-07). Replacing the viewer's
 bar for asking in words.
 
 **Pointers.** [Plan](../plans/active/agent-command-surface.md);
-`crates/basil-session/src/design.rs` (`Step`, `Round`, `keep_option`); `Session::edit` in
+`crates/basil-session/src/design/mod.rs` (`Step`, `Round`, `keep_option`); `Session::edit` in
 `crates/basil-session/src/lib.rs`.
 
 **Done when.** `cargo xtask ci` passes, and the pull request shows an agent phasing a real

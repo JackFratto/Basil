@@ -1,10 +1,12 @@
-//! What an agent can ask about a project. A host calls these on the session a person has open, or
-//! on one it opened from a file, so both give the same answers (ADR 0007).
+//! What an agent can ask about a project, and do to the one that is open. A host calls these on
+//! the session a person has open, or to read, on one it opened from a file, so both give the same
+//! answers (ADR 0007).
 
 use crate::describe::{date, property};
-use crate::design::part;
-use crate::phase::lag_text;
+use crate::design::{Outcome, Proposed, Step, no_group, part};
+use crate::phase::{SequenceOrder, lag_text};
 use crate::{Kind, Session};
+use basil_core::schedule::DAY;
 use basil_core::{Entity, EntityId, GroupId, Scene, Timestamp, Vec3};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -19,18 +21,77 @@ pub const FIND_MOST: usize = 100;
 /// Claude Code at 25,000 tokens, about twice this.
 const FIND_TEXT: usize = 40_000;
 
-/// Run the tool called `name`: what it found or what went wrong, both for the agent to read.
+/// Run the tool called `name`: what it found or what went wrong, both for the agent to read. One
+/// that changes the project only proposes it, unless the person lets the agent edit
+/// ([`Session::set_agent_edits`]). Once an agent has proposed or changed something, each answer
+/// says what became of it.
 ///
 /// # Errors
 ///
 /// When there is no such tool, or the arguments ask for something the project doesn't have. The
 /// text says what would work.
-pub fn call(session: &Session, name: &str, arguments: &Value) -> Result<Value, String> {
-    match name {
-        "outline" => parse(arguments).map(|Outline {}| outline(session)),
-        "find" => find(session, &parse(arguments)?),
-        _ => Err(format!("there is no tool {name:?} for the open project")),
+pub fn call(session: &mut Session, name: &str, arguments: &Value) -> Result<Value, String> {
+    let mut answer = match name {
+        "outline" => {
+            let Nothing {} = parse(arguments)?;
+            outline(session)
+        }
+        "find" => find(session, &parse(arguments)?)?,
+        "sequence" => {
+            let asked: Sequence = parse(arguments)?;
+            let lag = i64::from(asked.days_between) * DAY;
+            let done = session.agent_sequence(asked.group, lag, asked.order)?;
+            told(session, &done)
+        }
+        "change" => {
+            let Change { title, steps } = parse(arguments)?;
+            let done = session.agent_change(&title, steps)?;
+            told(session, &done)
+        }
+        "undo" => {
+            let Nothing {} = parse(arguments)?;
+            json!({"projectChanged": session.agent_undo()?})
+        }
+        _ => return Err(format!("there is no tool {name:?} for the open project")),
+    };
+    if let Some(latest) = session.agent_latest() {
+        answer["yourLastChange"] = json!(latest);
     }
+    Ok(answer)
+}
+
+/// What a change does and what comes next, for the agent that made it.
+fn told(session: &mut Session, done: &Proposed) -> Value {
+    let latest = session.agent_latest();
+    let waits = latest.is_some_and(|l| l.outcome == Outcome::Waiting);
+    let mut answer = json!({
+        "effects": done.effects.describe(),
+        "next": if waits {
+            "Nothing has changed yet. The person sees this in Basil and keeps or discards it there, \
+             so tell them. yourLastChange in your next answer says what they chose. Another \
+             proposal replaces this one."
+        } else {
+            "It is in the project, as one undo step. undo takes it back."
+        },
+    });
+    if !done.added.is_empty() && !waits {
+        answer["added"] = json!(done.added);
+    }
+    if !done.order.is_empty() {
+        answer["order"] = json!(done.order);
+    }
+    answer
+}
+
+/// Each of `groups` with what it holds and when that installs.
+pub fn stages(scene: &Scene, groups: &[GroupId]) -> Vec<Value> {
+    let row = |id: &GroupId| {
+        let mut row = holding(scene.members(*id));
+        row["id"] = json!(id);
+        row["name"] = json!(scene.group(*id).map(|g| &g.name));
+        row
+    };
+    groups.iter().map(row).collect()
 }
 
 fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, String> {
@@ -39,7 +100,28 @@ fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Outline {}
+struct Nothing {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Sequence {
+    group: Option<GroupId>,
+    #[serde(default = "one")]
+    days_between: u16,
+    #[serde(default)]
+    order: SequenceOrder,
+}
+
+fn one() -> u16 {
+    1
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    title: String,
+    steps: Vec<Step>,
+}
 
 fn outline(session: &Session) -> Value {
     let scene = session.engine().scene();
@@ -118,10 +200,7 @@ fn find(session: &Session, asked: &Find) -> Result<Value, String> {
         return Err(format!("limit is 1 to {FIND_MOST}"));
     }
     if let Some(id) = asked.group.filter(|id| scene.group(*id).is_none()) {
-        return Err(format!(
-            "there is no group with id {}. outline lists them",
-            id.0
-        ));
+        return Err(no_group(id));
     }
     let kind = asked.kind.as_deref().map(|label| kind(scene, label));
     let kind = kind.transpose()?;

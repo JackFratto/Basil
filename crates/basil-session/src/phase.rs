@@ -33,7 +33,7 @@ pub struct Sequenced {
     pub groups: Vec<GroupId>,
     /// When the first element in them installs, and the last.
     pub dates: Option<(Timestamp, Timestamp)>,
-    commands: Vec<Command>,
+    pub(crate) commands: Vec<Command>,
 }
 
 fn invalid(reason: &str) -> EngineError {

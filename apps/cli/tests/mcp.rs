@@ -215,7 +215,9 @@ fn what_an_agent_may_not_do_changes_nothing() {
         "startDate is a day",
     );
     refused(json!({"file": "house.ifc", "days": 1}), "unknown field");
-    refused(Value::Null, "invalid type");
+    // Without a file it is for the open project, which no viewer has connected.
+    refused(Value::Null, "no project is open to you");
+    refused(json!({"saveAs": "out.json"}), "saveAs is for a file");
     // The storey has no groups of its own.
     refused(json!({"file": "house.ifc", "group": 4}), "two groups");
     assert_eq!(server.files(), ["house.ifc"]);
@@ -241,7 +243,7 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     let tools = server.ask("tools/list", &now);
     let tools = tools["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["outline", "find", "sequence"]);
+    assert_eq!(names, ["outline", "find", "sequence", "change", "undo"]);
 
     // Earlier ones open with a handshake.
     for (asked, given) in [("2025-06-18", "2025-06-18"), ("1999-01-01", "2025-11-25")] {
@@ -254,7 +256,7 @@ fn clients_of_this_version_and_earlier_ones_get_the_tools() {
     server.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
     server.send("");
     let tools = server.ask("tools/list", &json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 5);
 
     let code = |reply: &Value| reply["error"]["code"].as_i64();
     let later = json!({"_meta": {VERSION: "2099-01-01"}});
