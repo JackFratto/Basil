@@ -170,6 +170,23 @@ fn a_proposal_can_be_discarded_replaced_or_outdated() {
 }
 
 #[test]
+fn a_proposal_that_replaces_options_asked_for_in_words_is_looked_at_first() {
+    let mut s = cafe();
+    let last = s.engine().scene().entities().iter();
+    let time = last.filter_map(|e| e.lifespan.start).max().unwrap();
+    s.dispatch(&Command::SetTime { time }).unwrap();
+    s.set_agent_connected(true);
+    let before = s.engine().scene().clone();
+    let id = s.request_designs("make room").unwrap().id;
+    let reply = json!({"id": id, "options": [slide(1.0)]});
+    let reply = serde_json::from_value(reply).unwrap();
+    assert!(s.receive_designs(id, Some(reply)));
+    call(&mut s, "change", &slide(3.0));
+    s.perform(&Action::KeepOption).unwrap();
+    assert_eq!(s.engine().scene(), &before);
+}
+
+#[test]
 fn a_sequence_is_proposed_with_its_dates() {
     let mut s = house();
     let before = s.engine().scene().clone();
