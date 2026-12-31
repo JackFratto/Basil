@@ -15,6 +15,8 @@
 #agent-card strong { font-size: 14px; }
 #agent-card p { margin: 6px 0 10px; line-height: 1.45; color: #42535a; overflow-wrap: anywhere; }
 #agent-card p:empty { display: none; }
+#agent-direct:not([hidden]) { display: block; margin: 0 0 10px; }
+#agent-card #agent-edits { width: auto; margin: 0 4px 0 0; vertical-align: -2px; }
 #agent-card input { width: 65px; margin: 0 4px; padding: 5px; }
 #agent-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
 #agent-card [hidden] { display: none; }

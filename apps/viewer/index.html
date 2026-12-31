@@ -69,11 +69,12 @@
             <section id="agent-card" aria-label="Personal agent" hidden>
               <strong>Personal agent</strong>
               <div id="agent-setup">
-                <p>Connect a trusted local adapter for this tab. Broken routes are shared automatically. Everything else is shared only when you ask.</p>
+                <p>Connect this tab to an agent on your computer. Through <code>basil mcp</code> it can read the whole open project and propose changes until you disconnect. A personal adapter gets broken routes, and the rest only when you ask.</p>
                 <label>Local port <input id="agent-port" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="Port"></label>
                 <button type="button" id="agent-connect">Connect</button>
               </div>
               <p role="status" id="agent-status"></p>
+              <label id="agent-direct" title="Its changes go straight in, each as one undo step. Off again when you disconnect or open another project" hidden><input type="checkbox" id="agent-edits"> Let it edit without asking</label>
               <div id="agent-actions" hidden>
                 <button type="button" id="agent-path" title="Suggest a new path for the selected run. Both ends stay." hidden>Ask for path</button>
                 <button type="button" id="agent-order" title="Suggest which connected services go in before the selected part" hidden>Ask for order</button>

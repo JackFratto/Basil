@@ -170,7 +170,7 @@ impl Adapter {
 }
 
 impl Page {
-    pub(super) async fn await_text(&self, id: &str, needle: &str) {
+    pub(crate) async fn await_text(&self, id: &str, needle: &str) {
         for _ in 0..100 {
             if self.text(id).await.contains(needle) {
                 return;

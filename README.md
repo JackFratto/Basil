@@ -196,20 +196,39 @@ move a bend and accept once. **Back** leaves the original suggestion available.
 arrives, **Ask again** requests another for that break. Undo restores the previous
 route. Disconnect before handing the viewer to another person.
 
-### Let your agent sequence a building
+### Let your agent work on a building
 
-Claude Code, Codex and other agents that speak [MCP](https://modelcontextprotocol.io) can work on
-the models in a folder, without the viewer. Build Basil's functions once and add them:
+Claude Code, Codex and other agents that speak [MCP](https://modelcontextprotocol.io) can read the
+project you have open, and work on the models in a folder. Build Basil's functions once and add
+them:
 
 ```sh
 cargo build --release -p basil-cli
 claude mcp add basil -- /path/to/Basil/target/release/basil mcp /path/to/models
 ```
 
-Then ask: "Sequence house.ifc storey by storey from March 1, two days apart". The agent can
-outline an IFC file or a saved project, try a sequence, and save it as a new project beside the
+**The open project.** With the viewer running (`cargo xtask dev`), open **Agent**, enter port 4778
+and press **Connect**. Select something and ask: "What is this, and when does it go in?" or
+"Which pipes lost their connection?" The agent can outline the project and find elements by name,
+type, group or what you selected, with their place, size, dates and properties. It can read all of
+the project until you press **Disconnect**, and what it reads goes to the model it uses.
+
+Then ask for a change: "Move the counter a metre east" or "Sequence the storeys two days apart".
+The agent can move, turn, resize, add, remove and reschedule elements, and put groups in order. You see what it
+proposes in the view, with what it would break, cost and delay, and press **Keep** or **Discard**.
+Nothing changes until you keep it, and then it is one undo step, named as the agent's. Tick **Let
+it edit without asking** and its changes go straight in. It can then undo its own last change too,
+but never yours. That permission ends when you disconnect or open another project. A second agent needs a port of its own: add `--port 4779` after `mcp`. If the viewer isn't
+at `http://localhost:5173`, say where it is with `--origin`.
+
+**A file.** Ask: "Sequence house.ifc storey by storey from March 1, two days apart". The agent can
+read an IFC file or a saved project, try a sequence, and save it as a new project beside the
 original. It can't change a file that exists or reach outside the folder. Open the new project
 with **File** to check it.
+
+**Names in a model are someone else's text**, and could hold instructions meant for your agent.
+Basil tells it to treat them as data, but its own permissions are what protect your computer. Don't
+let it run commands unasked while it reads a model you don't trust.
 
 ### Check the café connections in Rust
 
@@ -654,7 +673,7 @@ crates/basil-sample          the demo project: nested groups, install logic, sch
 crates/basil-web             WebViewer: a Session on a canvas + DOM input + resize + on-demand rAF loop (web-sys)
 crates/basil-wasm            generated JS bindings (BasilEngine, Viewer) + types.d.ts + in-browser tests
 apps/viewer                  browser demo in Rust (Trunk): entity panel, view controls, timeline, IFC worker + WebDriver tests
-apps/cli                     `basil mcp`: outline and sequence model files, for coding agents
+apps/cli                     `basil mcp`: read the open project, read and sequence model files, for coding agents
 apps/desktop                 native demo (gpui, macOS; spike): the same Session with the viewport embedded
 xtask                        cargo xtask: setup, hooks, lint, docs-check, precommit, agent-hook, dev, desktop,
                              build, package, test, ci, bless

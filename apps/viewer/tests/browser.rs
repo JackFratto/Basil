@@ -32,6 +32,8 @@ mod import;
 mod phase;
 #[path = "browser/routes.rs"]
 mod routes;
+#[path = "browser/tools.rs"]
+mod tools;
 
 // ------------------------------------------------------------------ static file server
 

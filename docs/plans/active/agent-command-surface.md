@@ -1,7 +1,7 @@
 # Let agents work on the open project
 
 - Status: Approved by Nick on 2026-12-25 (AGENT-01)
-- Owner: unassigned
+- Owner: Nick, with Claude Code
 - Epic: [AGENT](../../backlog/agent.md)
 - Links: [ADR 0007](../../decisions/0007-ai-acts-through-commands.md),
   [vision](../../vision.md)
@@ -29,7 +29,7 @@ What exists:
 - The viewer can connect to a program on the person's computer
   ([personal agent](../../personal-agent.md), `apps/viewer/src/agent.rs`). There, Basil asks and
   the agent answers. Here the agent asks.
-- `crates/basil-session/src/design.rs` already turns an agent's steps (`move`, `turn`, `resize`,
+- `crates/basil-session/src/design/mod.rs` already turns an agent's steps (`move`, `turn`, `resize`,
   `add`, `remove`) into a proposal: checked, drawn as ghosts, described by its effects, worked
   out again when the project changes, and kept as one undo step.
 - `Command` and `Action` have about 90 variants between them. Most actions are about the view
@@ -95,9 +95,23 @@ agents, the page can offer the same module's tools and the link can go.
    - Test: a scripted MCP client gets the same outline from the open project in Chrome as from
      its saved file. A page from another origin is refused. A viewer tab behind another window
      still answers.
+   - Built as planned. The viewer keeps one request waiting at `basil mcp`, because Chrome slows
+     a hidden tab's timers but not a reply that arrives. The contract is in
+     [personal-agent.md](../../personal-agent.md#letting-an-agent-work-on-the-open-project).
+   - `find` follows Anthropic's
+     [advice on tools](https://www.anthropic.com/engineering/writing-tools-for-agents): 20
+     elements unless asked for more, properties only on request, at most 40,000 characters, and an
+     answer that left some out says how to get them. An error says what would work.
 2. **An agent can propose a change** (AGENT-06).
    - `sequence` and `change` make proposals, with the setting for direct edits and `undo`.
    - Test: the goal's four checks, the last by comparing scenes.
+   - Built as planned, in `crates/basil-session/src/design/propose.rs`: a proposal is a round of
+     options with one option, so it is drawn, checked and kept as those are. `undo` without direct
+     edits only withdraws a proposal that waits, since undoing a kept one would change the project
+     unasked. A sequence moves nothing to draw, so its card lists the groups with their dates.
+   - Added `schedule`, a step that dates single elements. Asked to phase a real house, Claude Code
+     saw that the file puts the ground floor and the roof in one group, and had no way to give them
+     different days.
 3. **Try it on real models** (AGENT-08) before adding tools.
 
 ## Risks and open questions

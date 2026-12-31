@@ -211,8 +211,8 @@ sets it to `Done`.
 | [AGENT-02](agent.md) | Generate JSON Schemas for commands and actions | agent-ready | M | AGENT-01 | Dropped |
 | [AGENT-03](agent.md) | Add a headless command-line host that replays fixtures | agent-ready | S | AGENT-01 | Dropped |
 | [AGENT-04](agent.md) | Print a project's outline from the command line | agent-ready | S | AGENT-03, SAVE-02 | Dropped |
-| [AGENT-05](agent.md) | Let an agent look at the open project | agent-ready | M | AGENT-01 | Todo |
-| [AGENT-06](agent.md) | Let an agent propose changes to the open project | agent-ready | M | AGENT-05, PHASE-03 | Todo |
+| [AGENT-05](agent.md) | Let an agent look at the open project | agent-ready | M | AGENT-01 | Done |
+| [AGENT-06](agent.md) | Let an agent propose changes to the open project | agent-ready | M | AGENT-05, PHASE-03 | Done |
 | [AGENT-07](agent.md) | Decide how a change records that a model made it | needs-decision | S | AGENT-01 | Todo |
 | [AGENT-08](agent.md) | Measure whether a model can phase a real building | needs-plan | S | AGENT-06, IFC-06 | Todo |
 | [SHARE-01](share.md) | Refuse edits in a read-only session | agent-ready | S | none | Todo |
