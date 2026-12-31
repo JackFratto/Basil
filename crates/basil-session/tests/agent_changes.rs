@@ -137,8 +137,19 @@ fn a_proposal_can_be_discarded_replaced_or_outdated() {
     assert_eq!(outcome(&mut s), "discarded");
     assert!(s.designs().is_none());
 
+    // A press meant for one proposal never keeps another that took its place.
+    let look = Action::ShowOption { index: Some(0) };
     call(&mut s, "change", &slide(1.0));
+    call(&mut s, "change", &slide(3.0));
+    s.perform(&Action::KeepOption).unwrap();
+    assert_eq!(s.engine().scene(), &before);
+    s.perform(&look).unwrap();
+    call(&mut s, "undo", &json!({}));
     call(&mut s, "change", &slide(2.0));
+    s.perform(&Action::KeepOption).unwrap();
+    assert_eq!(s.engine().scene(), &before);
+    assert_eq!(outcome(&mut s), "waiting");
+    s.perform(&look).unwrap();
     s.perform(&Action::KeepOption).unwrap();
     let sink = |scene: &basil_core::Scene| scene.get(COUNTER[1]).unwrap().origin.x;
     assert!((sink(s.engine().scene()) - sink(&before) - 2.0).abs() < 1e-9);
@@ -289,6 +300,7 @@ fn without_direct_edits_undo_only_withdraws_a_proposal() {
     assert!(s.designs().is_none());
 
     call(&mut s, "change", &slide(1.0));
+    s.perform(&Action::ShowOption { index: Some(0) }).unwrap();
     s.perform(&Action::KeepOption).unwrap();
     refused(&mut s, "undo", &json!({}), "ask them to press Undo");
 }

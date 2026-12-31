@@ -167,6 +167,12 @@ async fn an_agent_proposes_a_change_and_edits_once_it_may() {
     page.click_css("#agent-toggle").await;
     page.save_screenshot("agent-proposes.png").await;
     assert!(near(moved().await, 0.0) && page.disabled("undo").await);
+    // One that takes its place has to be looked at before it can be kept.
+    mcp.call("change", &slide(1.0)).unwrap();
+    page.await_text("design-facts", "Press the change to see it")
+        .await;
+    assert!(page.hidden("design-keep").await);
+    page.click_css("#design-options button:nth-child(2)").await;
     page.click_css("#design-keep").await;
     assert!(near(moved().await, 1.0));
     let found = mcp.call("outline", &json!({})).unwrap();

@@ -60,6 +60,10 @@ pub fn sync(s: &Session, note: &str) {
             "It no longer fits: something it changes is different now. Ask your agent again.".into()
         }
         (Some([]), _) => "Those parts have changed since. Ask again for new options.".into(),
+        (Some(_), None) if proposal => {
+            "This is the project as it is now. Press the change to see it before you keep it."
+                .into()
+        }
         (Some(_), None) => "The layout as it is now.".into(),
         (Some(options), Some(i)) => options.get(i).map_or(String::new(), |o| {
             let effects = o.effects().describe();

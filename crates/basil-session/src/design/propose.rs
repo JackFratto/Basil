@@ -164,7 +164,12 @@ impl Session {
             Outcome::Kept
         } else {
             round.options = Some(vec![design]);
-            round.shown = Some(0);
+            // The person may be about to keep the one before. They look at this one first.
+            let undecided = self.board.latest.as_ref().is_some_and(|l| {
+                use Outcome::{Outdated, Waiting, Withdrawn};
+                matches!(l.outcome, Waiting | Outdated | Withdrawn)
+            });
+            round.shown = (!undecided).then_some(0);
             self.board.round = Some(round);
             Outcome::Waiting
         };

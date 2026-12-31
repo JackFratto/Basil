@@ -150,4 +150,5 @@ The viewer runs only the tools in `crates/basil-session/src/tools.rs`. `outline`
 without asking** ticked they edit at once, and `undo` takes back the agent's own last change. No
 tool can tick it. Once an agent has proposed something, each answer has `yourLastChange`, whose
 `outcome` is `waiting`, `kept`, `discarded`, `outdated` (what it touches changed first), `undone` or
-`withdrawn`. A proposal stays for the person to choose after its agent stops.
+`withdrawn`. A proposal stays for the person to choose after its agent stops. One that
+replaces another they hadn't decided on has to be opened before it can be kept.
